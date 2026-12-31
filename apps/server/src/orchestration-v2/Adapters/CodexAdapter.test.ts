@@ -1338,7 +1338,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           confirmCodex: () => Effect.succeed(reason),
           textRules: () => Effect.succeed([]),
           report: () => Effect.void,
+          forget: () => Effect.void,
           status: () => Effect.die("unused"),
+          statusStream: () => Stream.die("unused"),
         },
         client: {
           onTurnStart: ({ threadId, turnId, controller }) =>

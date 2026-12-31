@@ -4,12 +4,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
-import { ProviderInstanceId } from "@dume/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as ServerConfig from "../config.ts";
@@ -19,6 +21,7 @@ import * as DenyList from "./DenyList.ts";
 
 const instance = ProviderInstanceId.make("codex");
 const cwd = "/work";
+const codex = ProviderDriverKind.make("codex");
 
 const layerOn = (host: Layer.Layer<never>) =>
   DenyList.layer.pipe(
@@ -49,6 +52,43 @@ const listing = (
   } as unknown as CodexSchema.V2HooksListResponse);
 
 describe("DenyList", () => {
+  it.live("claims nothing for an agent that has not confirmed it, and follows changes", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const claude = ProviderDriverKind.make("claudeAgent");
+      const rows = [
+        { instanceId: ProviderInstanceId.make("claude"), driverKind: claude },
+        {
+          instanceId: ProviderInstanceId.make("agy"),
+          driverKind: ProviderDriverKind.make("antigravity"),
+        },
+      ];
+      const seen = yield* Queue.unbounded<ReadonlyArray<string | null>>();
+      yield* denyList.statusStream(Stream.make(rows)).pipe(
+        Stream.runForEach(({ providers }) =>
+          Queue.offer(
+            seen,
+            providers.map((row) => row.status?.["force-push"].state ?? null),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      expect(yield* Queue.take(seen)).toEqual([null, "not-enforced"]);
+
+      const blocked = DenyList.blockedExceptReads("reads");
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      expect(yield* Queue.take(seen)).toEqual(["blocked", "not-enforced"]);
+      // The same report again sends nothing, so the next row is the one after forgetting.
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      yield* denyList.forget(rows[0]!.instanceId);
+      expect(yield* Queue.take(seen)).toEqual([null, "not-enforced"]);
+
+      // A report from the agent an instance ID used to run says nothing about this one.
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      expect(yield* denyList.status(rows[0]!.instanceId, codex)).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.live("reports Codex blocked only while it runs a trusted hook that answers", () =>
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
@@ -64,18 +104,20 @@ describe("DenyList", () => {
         Effect.fail("no answer"),
       ]) {
         expect(yield* confirm(hooks)).toBeTypeOf("string");
-        expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+        expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe(
+          "not-enforced",
+        );
       }
 
       expect(yield* confirm(listing(command))).toBeUndefined();
-      const status = yield* denyList.status(instance);
+      const status = (yield* denyList.status(instance, codex))!;
       expect(status["force-push"]).toEqual({
         state: "partly",
         reason: "Text typed into a program that is already running is not checked.",
       });
       expect(status["credential-files"]).toMatchObject({
         state: "partly",
-        reason: expect.stringContaining("Only reads a command makes are checked."),
+        reason: expect.stringContaining("Review guides skip the check"),
       });
     }).pipe(Effect.provide(layer)),
   );
@@ -89,9 +131,9 @@ describe("DenyList", () => {
         cwd: "/once",
         hooks: Effect.fail("timeout"),
       });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe("not-enforced");
       yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+      expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe("partly");
 
       // A real answer stays until that folder answers otherwise.
       yield* denyList.confirmCodex({
@@ -100,7 +142,7 @@ describe("DenyList", () => {
         hooks: listing(undefined),
       });
       yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe("not-enforced");
     }).pipe(Effect.provide(layer)),
   );
 
@@ -116,9 +158,9 @@ describe("DenyList", () => {
           withoutHook: true,
         }),
       ).toContain("started without it");
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe("not-enforced");
       yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+      expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe("partly");
     }).pipe(Effect.provide(layer)),
   );
 
@@ -142,7 +184,7 @@ describe("DenyList", () => {
       expect(
         yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
       ).toBe(DenyList.CODEX_ON_WINDOWS);
-      expect((yield* denyList.status(instance))["force-push"]).toEqual({
+      expect((yield* denyList.status(instance, codex))?.["force-push"]).toEqual({
         state: "not-enforced",
         reason: DenyList.CODEX_ON_WINDOWS,
       });
@@ -154,7 +196,7 @@ describe("DenyList", () => {
       const denyList = yield* DenyList.DenyList;
       const settings = yield* ServerSettings.ServerSettingsService;
       expect((yield* denyList.textRules(instance, "2.x")).length).toBeGreaterThan(0);
-      const status = yield* denyList.status(instance);
+      const status = (yield* denyList.status(instance, ProviderDriverKind.make("opencode")))!;
       expect(status["force-push"].state).toBe("partly");
       expect(status["protected-branches"]).toMatchObject({
         reason: expect.stringContaining("plain `git push` while on a protected branch"),

@@ -7358,12 +7358,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   );
   // Optional so standalone adapter layers in tests build without it.
   const denyList = yield* Effect.serviceOption(DenyList.DenyList);
-  if (Option.isSome(denyList)) {
-    yield* denyList.value.report(
-      adapterOptions.instanceId,
-      DenyList.blockedExceptReads("A recursive search can still reach a .env file."),
-    );
-  }
+  // Nothing is confirmed until a session starts with the callback.
+  if (Option.isSome(denyList)) yield* denyList.value.forget(adapterOptions.instanceId);
   const denyListContext = yield* Effect.context<never>();
   const denyListHook = makeClaudeDenyListHook({
     readGroups: () =>
@@ -17691,6 +17687,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : Effect.void,
             ),
           );
+          // Claude now runs with the deny list callback.
+          if (Option.isSome(denyList)) {
+            yield* denyList.value.report(
+              adapterOptions.instanceId,
+              CLAUDE_PROVIDER,
+              DenyList.blockedExceptReads("A recursive search can still reach a .env file."),
+            );
+          }
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {

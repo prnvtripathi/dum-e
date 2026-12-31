@@ -9,10 +9,11 @@ import * as NodeURL from "node:url";
 import {
   type DenyListGroupStatus,
   type DenyListStatus,
+  type DenyListStatusSnapshot,
   DenyListSettings,
 } from "@dume/contracts/denyList";
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
-import type { ProviderInstanceId } from "@dume/contracts/providerInstance";
+import { ProviderDriverKind, type ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { DenyTextRule, OpenCodeLine } from "@dume/provider-core/server/ProviderHost";
 import { writeFileStringAtomically } from "@dume/shared/atomicWrite";
 import * as HostProcess from "@dume/shared/HostProcess";
@@ -21,9 +22,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as ServerConfig from "../config.ts";
@@ -57,10 +58,18 @@ const CODEX: DenyListStatus = {
   ...uniform({ state: "partly", reason: CODEX_STDIN }),
   "credential-files": {
     state: "partly",
-    reason: `Only reads a command makes are checked. ${CODEX_STDIN}`,
+    // Review guides run Codex with hooks off, in a sandbox that can read any file.
+    reason: `Only reads a command makes are checked. ${CODEX_STDIN} Review guides skip the check, so they can read .env and other credential files.`,
   },
 };
 export const CODEX_ON_WINDOWS = "Dum-E cannot check Codex's calls on Windows yet.";
+
+const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
+/** The agents whose adapters report here. No other agent is checked at all. */
+const ENFORCING = new Set([CLAUDE_DRIVER, CODEX_DRIVER, OPENCODE_DRIVER]);
+const UNSUPPORTED = notEnforced("Dum-E cannot check this agent's calls yet.");
 
 const TEXT_MISSES =
   "Text rules miss variants of a command, and shell commands that read or write files.";
@@ -119,9 +128,27 @@ export class DenyList extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
     readonly report: (
       instanceId: ProviderInstanceId,
+      driver: ProviderDriverKind,
       status: DenyListStatus,
     ) => Effect.Effect<void>;
-    readonly status: (instanceId: ProviderInstanceId) => Effect.Effect<DenyListStatus>;
+    /** Drops what an earlier adapter for this instance confirmed. */
+    readonly forget: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+    /** Null until something confirms it, for an agent the deny list can cover. */
+    readonly status: (
+      instanceId: ProviderInstanceId,
+      driver: ProviderDriverKind,
+    ) => Effect.Effect<DenyListStatus | null>;
+    /** The rows for these instances, now and after each change to them or to their statuses. */
+    readonly statusStream: <E, R>(
+      instances: Stream.Stream<
+        ReadonlyArray<{
+          readonly instanceId: ProviderInstanceId;
+          readonly driverKind: ProviderDriverKind;
+        }>,
+        E,
+        R
+      >,
+    ) => Stream.Stream<DenyListStatusSnapshot, E, R>;
   }
 >()("dume/denyList/DenyList") {}
 
@@ -171,9 +198,29 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  const statuses = yield* Ref.make(new Map<ProviderInstanceId, DenyListStatus>());
-  const report = (instanceId: ProviderInstanceId, status: DenyListStatus) =>
-    Ref.update(statuses, (current) => new Map(current).set(instanceId, status));
+  type Reported = ReadonlyMap<
+    ProviderInstanceId,
+    { readonly driver: ProviderDriverKind; readonly status: DenyListStatus }
+  >;
+  const statuses = yield* SubscriptionRef.make<Reported>(new Map());
+  const report = (
+    instanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+    status: DenyListStatus,
+  ) =>
+    SubscriptionRef.update(statuses, (current) =>
+      new Map(current).set(instanceId, { driver, status }),
+    );
+  // An instance ID can move to another agent, whose report is not the old one's.
+  const statusIn = (
+    current: Reported,
+    instanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+  ): DenyListStatus | null => {
+    if (!ENFORCING.has(driver)) return UNSUPPORTED;
+    const reported = current.get(instanceId);
+    return reported?.driver === driver ? reported.status : null;
+  };
 
   // Folders where Codex answered that it does not run the hook, such as a project that turns hooks
   // off. A check that got no answer is not kept: nothing might ever ask about that folder again.
@@ -196,11 +243,11 @@ const make = Effect.gen(function* () {
           Effect.map((current) => (Object.values(current).some(Boolean) ? reason : undefined)),
         );
       if (selfTestCommand === undefined) {
-        yield* report(input.instanceId, notEnforced(CODEX_ON_WINDOWS));
+        yield* report(input.instanceId, CODEX_DRIVER, notEnforced(CODEX_ON_WINDOWS));
         return yield* warning(CODEX_ON_WINDOWS);
       }
       const unanswered = (reason: string) =>
-        report(input.instanceId, notEnforced(`${reason} (${input.cwd})`)).pipe(
+        report(input.instanceId, CODEX_DRIVER, notEnforced(`${reason} (${input.cwd})`)).pipe(
           Effect.andThen(warning(reason)),
         );
       if (input.withoutHook === true) {
@@ -228,20 +275,39 @@ const make = Effect.gen(function* () {
       if (reason === undefined) folders.delete(input.cwd);
       else folders.set(input.cwd, `${reason} (${input.cwd})`);
       const [first] = folders.values();
-      yield* report(input.instanceId, first === undefined ? CODEX : notEnforced(first));
+      yield* report(
+        input.instanceId,
+        CODEX_DRIVER,
+        first === undefined ? CODEX : notEnforced(first),
+      );
       return reason === undefined ? undefined : yield* warning(reason);
     }),
     textRules: Effect.fn("DenyList.textRules")(function* (instanceId, opencode) {
-      yield* report(instanceId, TEXT_RULES);
+      yield* report(instanceId, OPENCODE_DRIVER, TEXT_RULES);
       return denyTextRules(yield* groups, { homeDir, stateDir }, opencode);
     }),
     report,
-    status: Effect.fn("DenyList.status")(function* (instanceId) {
-      return (
-        (yield* Ref.get(statuses)).get(instanceId) ??
-        notEnforced("Dum-E does not enforce the deny list for this agent.")
-      );
+    forget: Effect.fn("DenyList.forget")(function* (instanceId) {
+      uncovered.delete(instanceId);
+      yield* SubscriptionRef.update(statuses, (current) => {
+        const next = new Map(current);
+        next.delete(instanceId);
+        return next;
+      });
     }),
+    status: Effect.fn("DenyList.status")(function* (instanceId, driver) {
+      return statusIn(yield* SubscriptionRef.get(statuses), instanceId, driver);
+    }),
+    statusStream: (instances) =>
+      Stream.zipLatestWith(instances, SubscriptionRef.changes(statuses), (list, current) => ({
+        providers: list.map(({ instanceId, driverKind }) => ({
+          instanceId,
+          status: statusIn(current, instanceId, driverKind),
+        })),
+      })).pipe(
+        // Every Codex turn reports again, mostly the same thing.
+        Stream.changes,
+      ),
   });
 });
 

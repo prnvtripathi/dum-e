@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { ProviderInstanceId } from "./providerInstance.ts";
+
 /** Actions agents are blocked from in every permission mode. */
 export const DenyListGroup = Schema.Literals([
   "force-push",
@@ -45,3 +47,16 @@ export const DenyListStatus = Schema.Struct({
   "agent-rules": DenyListGroupStatus,
 });
 export type DenyListStatus = typeof DenyListStatus.Type;
+
+/** One provider instance's row. A null status means nothing has confirmed it since the server started. */
+export const DenyListProviderStatus = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  status: Schema.NullOr(DenyListStatus),
+});
+export type DenyListProviderStatus = typeof DenyListProviderStatus.Type;
+
+/** Every enabled provider instance, sent again whenever one of them changes. */
+export const DenyListStatusSnapshot = Schema.Struct({
+  providers: Schema.Array(DenyListProviderStatus),
+});
+export type DenyListStatusSnapshot = typeof DenyListStatusSnapshot.Type;

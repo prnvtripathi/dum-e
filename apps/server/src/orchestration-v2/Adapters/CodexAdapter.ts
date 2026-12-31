@@ -2656,11 +2656,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const { denyList } = adapterOptions;
   if (denyList !== undefined) {
-    const reason =
-      denyList.codexHookCommand === undefined
-        ? DenyList.CODEX_ON_WINDOWS
-        : "Not checked yet. Dum-E checks when a Codex turn starts.";
-    yield* denyList.report(adapterOptions.instanceId, DenyList.notEnforced(reason));
+    // On Windows there is no hook to check. Elsewhere nothing is known until a turn starts.
+    if (denyList.codexHookCommand === undefined) {
+      yield* denyList.report(
+        adapterOptions.instanceId,
+        CODEX_PROVIDER,
+        DenyList.notEnforced(DenyList.CODEX_ON_WINDOWS),
+      );
+    } else {
+      yield* denyList.forget(adapterOptions.instanceId);
+    }
   }
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
