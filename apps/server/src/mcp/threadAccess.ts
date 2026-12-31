@@ -159,7 +159,7 @@ export const unavailable = () =>
     message: "The operation could not be completed.",
   });
 
-/** Tells the caller that everything is stopped, instead of "unavailable". */
+/** Tells the caller why nothing may start (a stop or a run limit), instead of "unavailable". */
 export const stopRefusal = (error: unknown) => {
   const refusal = RunGate.findRunRefusal(error);
   return refusal === undefined

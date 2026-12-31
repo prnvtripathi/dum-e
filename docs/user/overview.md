@@ -13,4 +13,4 @@ The Overview page lists what your threads need from you and what your agents hav
 
 After an [overnight run](./overnight.md#the-morning), a card above the sections shows how it ended.
 
-Archived, side chat and subagent threads are not listed. Use the project menu at the top to show one project. An environment on an older Dum-E lists its threads without the text under each row.
+Archived, side chat and subagent threads are not listed. Use the project menu at the top to show one project, which also shows its [notes](./project-notes.md). An environment on an older Dum-E lists its threads without the text under each row.

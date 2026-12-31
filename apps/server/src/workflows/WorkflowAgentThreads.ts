@@ -20,6 +20,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -46,6 +47,7 @@ const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 // A message refused before it was stored says why (such as its length), so the script can fix it.
 const isRejected = Schema.is(OrchestratorCommandRejectedError);
 const isLaunchError = Schema.is(ThreadLaunch.ThreadLaunchError);
+const isRunRefused = Schema.is(RunGate.RunRefusedError);
 const refusalOf = (cause: unknown): string | undefined =>
   isRejected(cause)
     ? typeof cause.cause === "string"
@@ -55,9 +57,15 @@ const refusalOf = (cause: unknown): string | undefined =>
       ? refusalOf(cause.cause)
       : undefined;
 
+const atAgentLimit = (cause: unknown): boolean =>
+  isRunRefused(cause)
+    ? cause.reason === "agents"
+    : typeof cause === "object" && cause !== null && "cause" in cause && atAgentLimit(cause.cause);
+
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${refusalOf(cause) ?? (cause instanceof Error ? cause.message : String(cause))}`,
+    ...(atAgentLimit(cause) ? { full: true } : {}),
   });
 
 const make = Effect.gen(function* () {

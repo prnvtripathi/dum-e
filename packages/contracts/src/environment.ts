@@ -114,6 +114,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPreviews: Schema.optionalKey(Schema.Boolean),
   /** Serves `workflows.nightReport`; the Overview shows no night card where absent. */
   nightReport: Schema.optionalKey(Schema.Boolean),
+  /** Serves the `projectNotes.*` calls; the Overview asks to update where absent. */
+  projectNotes: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),
@@ -128,6 +130,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   databaseStorage: Schema.optionalKey(Schema.Boolean),
   /** Honors the denyList setting. Older servers block nothing, so hide the switches where absent. */
   denyList: Schema.optionalKey(Schema.Boolean),
+  /** Enforces the runLimits setting. */
+  runLimits: Schema.optionalKey(Schema.Boolean),
   /** Serves Stop everything and its release. */
   runStop: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeDenyListStatus`. */

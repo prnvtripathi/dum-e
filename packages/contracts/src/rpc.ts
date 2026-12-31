@@ -370,6 +370,14 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
+import {
+  ProjectNote,
+  ProjectNotesDeleteInput,
+  ProjectNotesError,
+  ProjectNotesListInput,
+  ProjectNotesListResult,
+  ProjectNotesSaveInput,
+} from "./projectNotes.ts";
 import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
 import {
   ServerConfigStreamEvent,
@@ -751,6 +759,9 @@ export const WS_METHODS = {
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
+  projectNotesList: "projectNotes.list",
+  projectNotesSave: "projectNotes.save",
+  projectNotesDelete: "projectNotes.delete",
   runStopStop: "runStop.stop",
   runStopRelease: "runStop.release",
   subscribeRunStop: "subscribeRunStop",
@@ -2371,6 +2382,23 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
   stream: true,
 });
 
+const WsProjectNotesListRpc = Rpc.make(WS_METHODS.projectNotesList, {
+  payload: ProjectNotesListInput,
+  success: ProjectNotesListResult,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectNotesSaveRpc = Rpc.make(WS_METHODS.projectNotesSave, {
+  payload: ProjectNotesSaveInput,
+  success: ProjectNote,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectNotesDeleteRpc = Rpc.make(WS_METHODS.projectNotesDelete, {
+  payload: ProjectNotesDeleteInput,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
 const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
   payload: RunStopInput,
   success: RunStopResult,
@@ -2834,6 +2862,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewStopLocalServerRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsSubscribeServerConfigRpc,
+  WsProjectNotesListRpc,
+  WsProjectNotesSaveRpc,
+  WsProjectNotesDeleteRpc,
   WsRunStopStopRpc,
   WsRunStopReleaseRpc,
   WsSubscribeRunStopRpc,
