@@ -38,7 +38,8 @@ const makeService = (
           ...gate,
         }),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          getRecoveryThreadIds: () => Effect.succeed(threads?.ids ?? []),
+          getRecoveryThreadIds: (kind: string) =>
+            Effect.succeed(kind === "runtime" ? (threads?.ids ?? []) : []),
           getLimitRecoveryCandidates: () => Effect.succeed([]),
         } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
         Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
