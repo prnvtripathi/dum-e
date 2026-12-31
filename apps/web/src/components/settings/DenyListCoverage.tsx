@@ -51,10 +51,10 @@ export function DenyListCoverage({
       entry.displayName,
     ]),
   );
-  const rows = (snapshot?.providers ?? []).map((row) => ({
-    ...row,
-    name: names.get(row.instanceId) ?? row.instanceId,
-  }));
+  // The server lists a rebuilt instance last, which would move rows while the page is open.
+  const rows = (snapshot?.providers ?? [])
+    .map((row) => ({ ...row, name: names.get(row.instanceId) ?? row.instanceId }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const labels: Record<DenyListCell["state"], string> = {
     blocked: gt`Blocked`,
     partly: gt`Partly`,
@@ -92,7 +92,7 @@ export function DenyListCoverage({
               {rows.map((row) => (
                 <TableRow key={row.instanceId}>
                   <TableHead scope="row">
-                    <span className="block max-w-40 whitespace-normal wrap-anywhere">
+                    <span className="block max-w-40 whitespace-normal wrap-break-word">
                       <bdi>{row.name}</bdi>
                     </span>
                   </TableHead>
