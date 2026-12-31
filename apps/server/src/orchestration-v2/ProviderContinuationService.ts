@@ -227,6 +227,23 @@ export const layer = Layer.effectDiscard(
             })
             .pipe(
               Effect.catchTags({
+                // Waiting out a stop would start the parent at release. Stopping it instead drops
+                // the delivery, and its next turn is told what was dropped.
+                RunRefusedError: () =>
+                  ids.allocate
+                    .command({ fixtureName: "delegated-completion", commandName: "stop-refused" })
+                    .pipe(
+                      Effect.flatMap((stopCommandId) =>
+                        threads.dispatch({
+                          type: "thread.stop",
+                          commandId: stopCommandId,
+                          threadId: request.threadId,
+                          reason: "Everything was stopped.",
+                          stopAll: true,
+                        }),
+                      ),
+                      Effect.andThen(clearWake(request)),
+                    ),
                 ThreadManagementProviderInstanceDisabledError: (error) =>
                   Effect.logInfo(
                     "orchestration-v2.provider-continuation.delegated-completion-disabled",

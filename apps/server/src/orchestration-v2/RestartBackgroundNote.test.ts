@@ -241,6 +241,24 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
     });
 
   assert.deepEqual(pending([spawning]), [stopped]);
+  // A finished task whose result Stop everything dropped is owed a note too.
+  const stoppedAll = {
+    ...spawning,
+    delegatedCompletion: { ...spawning.delegatedCompletion!, stopAll: true as const },
+  };
+  const unheard = task("unheard", { status: "completed" });
+  assert.deepEqual(
+    pendingStoppedDelegatedTasks({
+      providerThreadId: claudeThread,
+      runs: [stoppedAll],
+      providerTurns: [turnFor(spawning)],
+      attempts: [{ id: spawning.activeAttemptId!, runId: spawning.id }],
+      subagents: [unheard],
+      compactionMessageIds: new Set(),
+    }),
+    [unheard],
+  );
+  assert.include(stoppedDelegatedTasksNote([unheard]), "dropped their results");
   // A /clear turn starts a fresh provider thread that never saw the stopped tasks.
   assert.deepEqual(pending([spawning], codexThread), []);
   assert.equal(stoppedDelegatedTasksNote([stopped]).split("\n")[1], "- Build A (task stopped)");

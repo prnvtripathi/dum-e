@@ -5207,6 +5207,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           disposition: cohort?.disposition === "disposed" ? "disposed" : input.disposition,
           nextGeneration: cohort?.nextGeneration ?? 1,
           delivery: null,
+          ...(cohort?.stopAll || (input.command.type === "thread.stop" && input.command.stopAll)
+            ? { stopAll: true as const }
+            : {}),
         } as const);
     yield* emitEvent({
       type: "run.updated",

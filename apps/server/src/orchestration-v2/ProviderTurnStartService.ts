@@ -2303,7 +2303,7 @@ export const layer: Layer.Layer<
           ? []
           : (yield* projectionStore.getThreadRecords(projection.thread.id, ["subagents"], {
               subagentRunIds: stoppedRunIds,
-              subagentStatuses: ["interrupted"],
+              subagentStatuses: ["interrupted", "completed", "failed"],
             })).subagents;
       const pendingTasks = (
         records: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,

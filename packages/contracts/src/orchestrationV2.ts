@@ -913,6 +913,8 @@ export const OrchestrationV2DelegatedCompletionCohort = Schema.Struct({
   disposition: Schema.Literals(["open", "stopped", "disposed"]),
   /** Reopened for a follow-up after a Stop; the tasks that Stop interrupted still need the Stop note. */
   reopenedAfterStop: Schema.optionalKey(Schema.Literal(true)),
+  /** Stop everything dropped results here, so finished tasks need the Stop note too. */
+  stopAll: Schema.optionalKey(Schema.Literal(true)),
   nextGeneration: PositiveInt,
   delivery: Schema.NullOr(OrchestrationV2DelegatedCompletionDelivery),
 });
@@ -3708,6 +3710,8 @@ export const OrchestrationV2Command = Schema.Union([
      * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
      */
     stopDelegatedTasks: Schema.optional(Schema.Boolean),
+    /** Part of Stop everything, which no person sends message by message. */
+    stopAll: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),

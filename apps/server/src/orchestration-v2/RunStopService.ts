@@ -104,6 +104,7 @@ const make = Effect.gen(function* () {
       commandId: CommandId.make(`run-stop:${sweepId}:${threadId}`),
       threadId,
       reason: "Everything was stopped.",
+      stopAll: true,
     });
     return { threadId, queued, working };
   });

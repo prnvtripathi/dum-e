@@ -241,7 +241,7 @@ function lastCompletedTurnRequestMs(input: {
 }
 
 /**
- * Delegated tasks a Stop on this provider thread interrupted, until a turn requested after they
+ * Delegated tasks a Stop on this provider thread interrupted, or whose results it dropped, until a turn requested after they
  * ended completes. A run's turn start reads tasks after its request, but can record startedAt
  * later. A fresh context starts a new provider thread, so it never inherits the note.
  */
@@ -255,13 +255,18 @@ export function pendingStoppedDelegatedTasks(input: {
 }): ReadonlyArray<OrchestrationV2Subagent> {
   const stoppedRunIds = new Set(stoppedRunIdsOnProviderThread(input.runs, input.providerThreadId));
   if (stoppedRunIds.size === 0) return [];
+  const droppedResults = new Set(
+    input.runs.filter((run) => run.delegatedCompletion?.stopAll === true).map((run) => run.id),
+  );
   const lastToldRequest = lastCompletedTurnRequestMs(input);
   return input.subagents.filter(
     (task) =>
       task.origin === "app_owned" &&
       task.runId !== null &&
       stoppedRunIds.has(task.runId) &&
-      task.status === "interrupted" &&
+      (task.status === "interrupted" ||
+        ((task.status === "completed" || task.status === "failed") &&
+          droppedResults.has(task.runId))) &&
       task.cancelledRunId === undefined &&
       task.completionDelivery?.state === "disposed" &&
       task.completedAt !== null &&
@@ -270,21 +275,36 @@ export function pendingStoppedDelegatedTasks(input: {
 }
 
 export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Subagent>): string {
-  const omitted = tasks.length - MAX_NOTE_ENTRIES;
+  const list = (heading: string, entries: ReadonlyArray<OrchestrationV2Subagent>) => {
+    if (entries.length === 0) return [];
+    const omitted = entries.length - MAX_NOTE_ENTRIES;
+    return [
+      [
+        heading,
+        ...entries
+          .slice(0, MAX_NOTE_ENTRIES)
+          .map(
+            (task) =>
+              `- ${labelWithId(
+                compactLabel(task.title) === undefined ? task.prompt : task.title,
+                "delegated task",
+                ` (task ${task.id})`,
+              )}`,
+          ),
+        ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+      ].join("\n"),
+    ];
+  };
   return [
-    "Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:",
-    ...tasks
-      .slice(0, MAX_NOTE_ENTRIES)
-      .map(
-        (task) =>
-          `- ${labelWithId(
-            compactLabel(task.title) === undefined ? task.prompt : task.title,
-            "delegated task",
-            ` (task ${task.id})`,
-          )}`,
-      ),
-    ...(omitted > 0 ? [`- and ${omitted} more`] : []),
-  ].join("\n");
+    ...list(
+      "Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:",
+      tasks.filter((task) => task.status === "interrupted"),
+    ),
+    ...list(
+      "Note: these delegated tasks finished, but Stop on this thread dropped their results before they reached you. Read them with task_status:",
+      tasks.filter((task) => task.status !== "interrupted"),
+    ),
+  ].join("\n\n");
 }
 
 /**
