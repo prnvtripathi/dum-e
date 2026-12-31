@@ -29,13 +29,13 @@ export interface ProviderCredentials {
   readonly remove: Effect.Effect<void, ProviderCredentialError>;
 }
 
+/** The two OpenCode lines name files differently in permission rules. */
+export type OpenCodeLine = "1.x" | "2.x";
+
 /**
  * A deny list rule for agents that only match text, in `*` and `?` wildcards. The last matching rule
  * wins, so each `except` follows every `deny`; it gives back whatever the mode allowed.
  */
-/** The two OpenCode lines name files differently in permission rules. */
-export type OpenCodeLine = "1.x" | "2.x";
-
 export interface DenyTextRule {
   readonly action: "shell" | "read" | "edit";
   readonly pattern: string;
