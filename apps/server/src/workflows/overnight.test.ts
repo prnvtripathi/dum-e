@@ -30,12 +30,14 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
 import * as NightReport from "./NightReport.ts";
 import { Quota } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
+import * as WorkflowReads from "./WorkflowReads.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -189,7 +191,7 @@ const safe = Checks.of({
   secrets: () => Effect.succeed({ ok: true as const }),
 });
 
-const startRuntime = Effect.fnUntraced(function* (
+const nightRuntime = Effect.fnUntraced(function* (
   agents: WorkflowAgents["Service"],
   quota = room,
   checks = safe,
@@ -210,23 +212,25 @@ const startRuntime = Effect.fnUntraced(function* (
     ),
     database,
   );
-  const context = yield* Layer.build(
-    Layer.effectContext(
-      WorkflowRuntime.make(
-        Effect.succeed((definitions, before) =>
-          WorkflowEngine.layer(definitions, undefined, before).pipe(
-            Layer.provide(Layer.succeed(WorkflowAgents, agents)),
-            Layer.provide(Layer.succeed(Quota, quota)),
-            Layer.provide(Layer.succeed(Checks, checks)),
-            Layer.provide(database),
-            Layer.provide(NodeCrypto.layer),
-          ),
-        ),
-        NIGHT,
-        Effect.succeed(true),
+  const runtime = WorkflowRuntime.make(
+    Effect.succeed((definitions, before) =>
+      WorkflowEngine.layer(definitions, undefined, before).pipe(
+        Layer.provide(Layer.succeed(WorkflowAgents, agents)),
+        Layer.provide(Layer.succeed(Quota, quota)),
+        Layer.provide(Layer.succeed(Checks, checks)),
+        Layer.provide(database),
+        Layer.provide(NodeCrypto.layer),
       ),
     ),
+    NIGHT,
+    Effect.succeed(true),
   );
+  return { runtime, database };
+});
+
+const startRuntime = Effect.fnUntraced(function* (...input: Parameters<typeof nightRuntime>) {
+  const { runtime } = yield* nightRuntime(...input);
+  const context = yield* Layer.build(Layer.effectContext(runtime));
   return Context.get(context, Workflows.Workflows);
 });
 
@@ -239,9 +243,14 @@ const input = (project: string, tasks: ReadonlyArray<object>) => ({
 
 const app = { label: "laptop", sessionId: "session-laptop" };
 
-const morning = (workflows: Workflows.Workflows["Service"]) =>
+const morning = (workflows: Workflows.Workflows["Service"], stoppedBy?: string) =>
   NightReport.latest().pipe(
     Effect.provideService(Workflows.Workflows, workflows),
+    Effect.provideService(RunGate.RunGate, {
+      current: Effect.succeed(
+        stoppedBy === undefined ? null : { stoppedAt: "2027-01-01T00:00:00.000Z", stoppedBy },
+      ),
+    } as unknown as RunGate.RunGate["Service"]),
     Effect.provide(VcsProcess.layer),
   );
 
@@ -1141,5 +1150,67 @@ it.live("the planning skill's example input reaches the Start question", () =>
     assert.include(body, "(after 1)");
     assert.include(body, "May change: `package.json`");
     assert.include(body, "Up to 6 hours");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("while everything is stopped the runs are still read, and nothing starts", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const { runtime, database } = yield* nightRuntime(builders([], writes({ one: { a: "a" } })));
+    // Open for as long as the server is.
+    const sql = yield* Layer.build(database);
+    let held: string | null = null;
+    const gated = yield* WorkflowRuntime.gate(
+      runtime,
+      NIGHT,
+      Effect.sync(() => held),
+      (reason) => WorkflowReads.stopped(reason).pipe(Effect.provide(sql)),
+    );
+    const workflows = Context.get(gated.context, Workflows.Workflows);
+    const night = (key: string) =>
+      workflows.start("overnight", input(root, [task("one")]), { idempotencyKey: key });
+    const hold = (reason: string | null) => {
+      held = reason;
+      return gated.turn(true);
+    };
+    yield* hold(null);
+    const finished = yield* night("finished");
+    yield* workflows.waitFor(finished.runId, (run) => run.detail === "start-1");
+    yield* workflows.answer(finished.runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+    yield* workflows.waitFor(finished.runId, (run) => run.status === "completed");
+
+    yield* hold("Everything is stopped.");
+    const done = (yield* morning(workflows, "phone"))!;
+    assert.equal(done.state, "finished");
+    assert.equal(done.ready.length, 1);
+    assert.deepStrictEqual(done.needsDecision, []);
+
+    yield* hold(null);
+    // The same date's branches are in the way of a second night.
+    git(root, "branch", "--quiet", "-m", done.branch!.name, "kept/night");
+    for (const branch of taskBranch(root).split("\n"))
+      git(root, "branch", "-m", branch, `kept/${branch}`);
+    const open = yield* night("open");
+    yield* workflows.waitFor(open.runId, (run) => run.detail === "start-1");
+
+    yield* hold("Everything is stopped.");
+    const paused = (yield* morning(workflows, "phone"))!;
+    assert.equal(paused.runId, open.runId);
+    assert.equal(paused.state, "paused");
+    assert.deepStrictEqual(
+      paused.needsDecision.map((each) => [each.kind, each.text]),
+      [
+        ["paused", "Everything is stopped, from phone."],
+        ["start", paused.needsDecision[1]!.text],
+      ],
+    );
+    assert.equal((yield* workflows.list()).length, 2);
+    assert.equal((yield* workflows.get(finished.runId)).run.status, "completed");
+    const refused = yield* Effect.flip(night("third"));
+    assert.equal(refused.message, "Everything is stopped.");
+    const unanswered = yield* Effect.flip(
+      workflows.answer(open.runId, "start-1", { choice: "Start" }, Effect.succeed(app)),
+    );
+    assert.equal(unanswered.message, "Everything is stopped.");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -38,6 +38,7 @@ import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
+import type * as WorkflowReads from "./WorkflowReads.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
@@ -954,13 +955,17 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
   where: string,
   /** Why workflows may not run just now whatever the switch says, or null. */
   held: Effect.Effect<string | null> = Effect.succeed(null),
+  /** The service while `held` says why nothing may run: by default it refuses reads too. */
+  heldService: (reason: string) => Effect.Effect<Workflows.Workflows["Service"], never, R> = (
+    reason,
+  ) => Effect.succeed(Workflows.offWith(reason)),
 ) {
   const path = yield* Path.Path;
   const outer = yield* Scope.Scope;
   const services = yield* Effect.context<R>();
   const target = path.resolve(where);
   const single = DEFINITION_FILE.test(path.basename(target));
-  const offContext = (message: string) => {
+  const offContext = (message: string, workflows = Workflows.offWith(message)) => {
     const off = { message };
     const definitions = WorkflowDefinitions.of({
       read: Effect.succeed({
@@ -978,7 +983,7 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
         return yield* Effect.succeed({ changed: false, problems: [off] });
       }),
     });
-    return Context.make(Workflows.Workflows, Workflows.offWith(message)).pipe(
+    return Context.make(Workflows.Workflows, workflows).pipe(
       Context.add(WorkflowDefinitions, definitions),
     );
   };
@@ -1019,7 +1024,21 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
         }
       }
       offMessage = message;
-      if (scope === undefined) yield* Deferred.succeed(next, offContext(message));
+      if (scope === undefined) {
+        const reading =
+          wanted && reason !== null
+            ? yield* heldService(reason).pipe(
+                Effect.provideContext(services),
+                // Without a reader the stop still holds; only the runs are not shown.
+                Effect.catchDefect((defect) =>
+                  Effect.logWarning("Could not read workflows while stopped", defect).pipe(
+                    Effect.as(undefined),
+                  ),
+                ),
+              )
+            : undefined;
+        yield* Deferred.succeed(next, offContext(message, reading));
+      }
       yield* SubscriptionRef.update(turns, (count) => count + 1);
       yield* Effect.logInfo(scope === undefined ? "Workflows are off" : "Workflows are on");
     },
@@ -1181,6 +1200,11 @@ export const layer = Layer.effectContext(
         Effect.as(null),
         Effect.catch((refusal) => Effect.succeed(refusal.message)),
       ),
+      (reason) =>
+        Effect.flatMap(
+          Effect.promise((): Promise<typeof WorkflowReads> => import("./WorkflowReads.ts")),
+          (reads) => reads.stopped(reason),
+        ).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
     );
     const enabled = settings.getSettings.pipe(
       Effect.map((current) => current.workflowsEnabled),

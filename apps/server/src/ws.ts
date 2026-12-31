@@ -3317,6 +3317,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const workflows = yield* Workflows.Workflows;
         const vcsProcess = yield* VcsProcess.VcsProcess;
+        const runGate = yield* RunGate.RunGate;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
@@ -3843,6 +3844,7 @@ const layerWsRpc = (
               Effect.map((night) => ({ night })),
               Effect.provideService(Workflows.Workflows, workflows),
               Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
+              Effect.provideService(RunGate.RunGate, runGate),
             ),
           [WS_METHODS.workflowsAnswer]: (input) =>
             workflows

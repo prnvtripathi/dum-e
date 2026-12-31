@@ -13,6 +13,7 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -255,9 +256,11 @@ const read = Effect.fnUntraced(function* () {
   const grouped = group(outcomes ?? [], planned);
   const ended = run.endedAt !== null;
   const starting = questions.some((question) => question.name.startsWith("start-"));
+  // Stop everything holds every run that has not ended, whether or not it could record its pause.
+  const stop = ended ? null : yield* (yield* RunGate.RunGate).current;
   const state = ended
     ? stateOf(run.status)
-    : run.status === "paused"
+    : stop !== null || run.status === "paused"
       ? "paused"
       : starting
         ? "waiting_for_start"
@@ -269,7 +272,12 @@ const read = Effect.fnUntraced(function* () {
   const decisions: Array<NightReportDecision> = [];
   const add = (kind: NightReportDecision["kind"], text: string | undefined) =>
     decisions.push({ kind, ...(text === undefined ? {} : { text }) });
-  if (state === "paused") add("paused", firstLine(run.detail));
+  if (stop !== null) {
+    const from = stop.unreadable === true ? undefined : line(stop.stoppedBy, TITLE_LENGTH);
+    add("paused", `Everything is stopped${from === undefined ? "" : `, from ${from}`}.`);
+  } else if (state === "paused") {
+    add("paused", firstLine(run.detail));
+  }
   const main = fields(result?.main);
   const moved =
     main?.unchanged === "moved"
