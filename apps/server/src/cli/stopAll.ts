@@ -59,12 +59,14 @@ const RELEASE_HINT = "Release the stop with `dume stop-all --release`.";
 const notRunningStopped = (baseDir: string) =>
   `Dum-E is not running for ${baseDir}, so nothing was running. The stop is saved: it will start stopped. ${RELEASE_HINT}`;
 const notRunningReleased = (baseDir: string) =>
-  `Released the stop. Dum-E is not running for ${baseDir}.`;
-const RELEASED = "Released the stop. No thread was started.";
+  `Released the stop. Dum-E is not running for ${baseDir}. When it starts: ${RESUMES}`;
+const RESUMES =
+  "Workflows and pull request watches go on, except a workflow that was waiting on an agent, which pauses until you resume it. Schedules continue from their next slot.";
+const RELEASED = `Released the stop. No thread was started. ${RESUMES}`;
 
 const stopSummary = (report: RunStopReport) =>
   [
-    `Stopped everything: ${count(report.stoppedThreadIds.length, "thread")} stopped, ${count(report.heldMessages, "message")} held.`,
+    `Stopped everything: ${count(report.stoppedThreadIds.length, "thread")} stopped, ${count(report.heldMessages, "message")} held, ${count(report.pausedWorkflows ?? 0, "workflow")} paused.`,
     ...(report.failures.length === 0
       ? []
       : [

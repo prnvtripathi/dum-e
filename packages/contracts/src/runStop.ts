@@ -14,6 +14,8 @@ export const RunStopReport = Schema.Struct({
   stoppedThreadIds: Schema.Array(ThreadId),
   heldMessages: NonNegativeInt,
   failures: Schema.Array(RunStopFailure),
+  /** Workflow runs that do not move until release. Older servers send none. */
+  pausedWorkflows: Schema.optional(NonNegativeInt),
 });
 export type RunStopReport = typeof RunStopReport.Type;
 

@@ -8,6 +8,8 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -33,6 +35,8 @@ const makeService = (
           check: Effect.void,
           current: Effect.succeed(stop),
           changes: Stream.empty,
+          stops: Effect.succeed(0),
+          onStop: () => Effect.void,
           stop: () => Effect.succeed(stop),
           record: () => Effect.void,
           release: Effect.void,
@@ -57,6 +61,8 @@ const makeService = (
           (threads?.service ?? {}) as ThreadManagementService.ThreadManagementService["Service"],
         ),
         NodeCrypto.layerSecureRandom,
+        ServerSettings.layerTest(),
+        SqlitePersistence.layerMemory,
       ),
     ),
     Effect.map((service) => ({ service, sweeps: () => sweeps })),

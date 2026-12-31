@@ -67,6 +67,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   OrchestratorDispatchError,
@@ -172,6 +173,7 @@ export interface WebhookTriggerRequest extends WebhookRequest {
 }
 
 export type WebhookDeliveryOutcome =
+  | "stopped"
   | "accepted"
   | "duplicate"
   | "coalesced"
@@ -195,6 +197,7 @@ export type WebhookTriggerResult =
   | { readonly _tag: "not_found" }
   | { readonly _tag: "rejected_signature" }
   | { readonly _tag: "disabled" }
+  | { readonly _tag: "stopped" }
   | { readonly _tag: "blocked_by_policy" }
   | {
       readonly _tag: "rate_limited";
@@ -361,6 +364,8 @@ const PREPARATION_RETRY_MAX_MS = 60 * 60 * 1_000;
 const PREPARATION_RETRY_WINDOW_MS = RUN_OUTCOME_WAIT_MS;
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
+const STOPPED_RUN_ERROR = "Missed a scheduled run because everything was stopped.";
+const STOPPED_WEBHOOK_ERROR = "Everything was stopped, so this delivery was not run.";
 const UNSUCCESSFUL_RUN_ERRORS = {
   failed: "The run failed.",
   interrupted: "The run was stopped.",
@@ -569,6 +574,7 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const runGate = yield* RunGate.RunGate;
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -1550,6 +1556,8 @@ export const layer = Layer.effect(
         readonly deliveryId: string;
         readonly prompt: string;
         readonly dispatched: Ref.Ref<boolean>;
+        /** Stops seen when it was accepted: one since means it was held through a stop. */
+        readonly stops: number;
       },
       slot?: DateTime.DateTime,
     ) {
@@ -1557,6 +1565,10 @@ export const layer = Layer.effect(
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
       let persistedWebhook = false;
+      const stopsAtStart = webhook?.stops ?? (yield* runGate.stops);
+      const stoppedSinceStart = Effect.gen(function* () {
+        return (yield* runGate.current) !== null || (yield* runGate.stops) !== stopsAtStart;
+      });
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
         const found = yield* findTaskWithOutcome(task.id);
@@ -1596,6 +1608,16 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        const missedWhileStopped = Effect.gen(function* () {
+          yield* rescheduleMissedRun(
+            active,
+            DateTime.max(startedAt, yield* localNow),
+            "everything was stopped",
+            STOPPED_RUN_ERROR,
+          );
+          return { task: active, threadId: null, dispatchFailed: false };
+        });
+        if (trigger === "scheduled" && (yield* stoppedSinceStart)) return yield* missedWhileStopped;
         // A used one-time task is due again only to prepare its failed run's workspace once
         // more, never to launch or send: the run already holds the prompt. Decided from the
         // row as read, so losing the claim below (the thread's own Retry won) launches nothing.
@@ -1741,7 +1763,17 @@ export const layer = Layer.effect(
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
         if (trigger === "scheduled" && active.gateScript !== undefined) {
-          const gate = yield* checkGate(active, active.gateScript);
+          // A stop ends a script already running.
+          const gate = yield* checkGate(active, active.gateScript).pipe(
+            Effect.raceFirst(
+              runGate.changes.pipe(
+                Stream.filter((stop) => stop !== null),
+                Stream.runHead,
+                Effect.as("skipped" as const),
+              ),
+            ),
+          );
+          if (yield* stoppedSinceStart) return yield* missedWhileStopped;
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
               active,
@@ -1762,8 +1794,9 @@ export const layer = Layer.effect(
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
         if (webhook !== undefined) {
-          const reason =
-            active.createdAt !== task.createdAt
+          const reason = (yield* stoppedSinceStart)
+            ? STOPPED_WEBHOOK_ERROR
+            : active.createdAt !== task.createdAt
               ? "The task was replaced before this delivery ran."
               : active.schedule.type !== "webhook"
                 ? "The task's trigger changed before this delivery ran."
@@ -3112,6 +3145,7 @@ export const layer = Layer.effect(
       task: ScheduledTask,
       deliveryId: string,
       prompt: string,
+      stops: number,
     ) {
       const runOutcome = (outcome: "started" | "skipped" | "failed") =>
         Effect.all([
@@ -3119,7 +3153,7 @@ export const layer = Layer.effect(
           Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
         ]);
       const dispatched = yield* Ref.make(false);
-      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
+      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched, stops }).pipe(
         Effect.flatMap(({ dispatchFailed }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
@@ -3294,6 +3328,17 @@ export const layer = Layer.effect(
               yield* observe("rejected_signature");
               return { _tag: "rejected_signature" as const };
             }
+          }
+          // Read before the check, so a stop between the two is still noticed later.
+          const stops = yield* runGate.stops;
+          if ((yield* runGate.current) !== null) {
+            yield* log("dispatch_failed", {
+              signatureVerified: signature !== null,
+              error: STOPPED_WEBHOOK_ERROR,
+            });
+            yield* Effect.logWarning("Webhook refused: everything is stopped", { taskId: task.id });
+            yield* observe("stopped");
+            return { _tag: "stopped" as const };
           }
           const refundRejectionSlot = Ref.update(webhookRejectedRateWindows, (windows) => {
             const current = windows.get(task.id);
@@ -3496,7 +3541,7 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          yield* runWebhookDelivery(task, deliveryId, rendered.prompt, stops).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
             Effect.forkIn(serviceScope),
@@ -3506,11 +3551,35 @@ export const layer = Layer.effect(
       );
     });
 
+    // A delivery held before a stop does not run at release.
+    const dropHeldWebhooks = Effect.gen(function* () {
+      const held = yield* sql<{ delivery_id: string }>`
+        DELETE FROM scheduled_task_webhook_pending WHERE state IN ('pending', 'dispatching')
+        RETURNING delivery_id
+      `;
+      for (const { delivery_id } of held) {
+        yield* markDeliveryFailed(delivery_id, STOPPED_WEBHOOK_ERROR);
+        yield* releaseFailedDelivery(delivery_id);
+      }
+      if (held.length > 0) {
+        yield* Effect.logInfo("Dropped held webhook deliveries: everything was stopped", {
+          count: held.length,
+        });
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Could not drop held webhook deliveries", { cause }),
+      ),
+    );
+    yield* runGate.onStop(dropHeldWebhooks);
+    if ((yield* runGate.current) !== null) yield* dropHeldWebhooks;
+
     const dispatchPending = Effect.fn("ScheduledTaskService.dispatchPendingWebhooks", {
       attributes: routineSpan,
     })(function* () {
       const now = yield* Clock.currentTimeMillis;
       if (yield* pendingWebhooks.isIdle(now)) return;
+      if ((yield* runGate.current) !== null) return yield* dropHeldWebhooks;
       const readVersion = yield* pendingWebhooks.version;
       yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now}`;
       const tasks = yield* sql<{ task_id: ScheduledTaskId }>`
@@ -3627,7 +3696,9 @@ export const layer = Layer.effect(
                 if (taskJson !== null)
                   yield* sql`UPDATE scheduled_task_webhook_pending SET task_json = ${taskJson} WHERE delivery_id = ${entry.delivery_id}`;
                 yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL, rendered_prompt = ${loggedWebhookPrompt(rendered.prompt)}, missing_fields_json = ${encodeMissingFieldsJson(rendered.missing)} WHERE delivery_id = ${entry.delivery_id}`;
-                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
+                const stops = yield* runGate.stops;
+                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt, stops)))
+                  return;
               }
               yield* remove;
             }

@@ -23,7 +23,9 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -62,6 +64,22 @@ export const make = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const scope = yield* Effect.scope;
   const turn = yield* Semaphore.make(1);
+  const sql = yield* SqlClient.SqlClient;
+  const settings = yield* ServerSettings.ServerSettingsService;
+
+  // With the Labs switch off they were not running before the stop either.
+  const pausedWorkflows = Effect.gen(function* () {
+    if (!(yield* settings.getSettings).workflowsEnabled) return 0;
+    const [row] = yield* sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM workflow_runs
+      WHERE ended_at IS NULL AND status IN ('running', 'waiting')
+    `;
+    return row?.count ?? 0;
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not count the paused workflows", { cause }).pipe(Effect.as(0)),
+    ),
+  );
 
   const candidateThreadIds = Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -227,6 +245,7 @@ export const make = Effect.gen(function* () {
       ),
     );
     const report: RunStopReport = {
+      pausedWorkflows: yield* pausedWorkflows,
       stoppedThreadIds: working,
       heldMessages: done.reduce((total, entry) => total + entry.queued, 0),
       failures: [

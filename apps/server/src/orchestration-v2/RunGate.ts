@@ -84,6 +84,7 @@ const UNREADABLE: RunStop = {
 const mergeReports = (previous: RunStopReport | undefined, next: RunStopReport): RunStopReport => ({
   stoppedThreadIds: [...new Set([...(previous?.stoppedThreadIds ?? []), ...next.stoppedThreadIds])],
   heldMessages: Math.max(previous?.heldMessages ?? 0, next.heldMessages),
+  pausedWorkflows: Math.max(previous?.pausedWorkflows ?? 0, next.pausedWorkflows ?? 0),
   // Only the last sweep knows what is still running.
   failures: next.failures,
 });
@@ -146,6 +147,12 @@ export const make = Effect.gen(function* () {
       Effect.andThen(Effect.fail(new RunStopError({ message }))),
     );
 
+  const onStop = Effect.fn("RunGate.onStop")((hook: Effect.Effect<void>) =>
+    Effect.acquireRelease(
+      Effect.sync(() => void hooks.add(hook)),
+      () => Effect.sync(() => void hooks.delete(hook)),
+    ),
+  );
   const current = SubscriptionRef.get(state);
   return RunGate.of({
     check: Effect.flatMap(current, (stop) =>
@@ -156,11 +163,7 @@ export const make = Effect.gen(function* () {
     current,
     changes: SubscriptionRef.changes(state),
     stops: Effect.sync(() => stopCount),
-    onStop: (hook) =>
-      Effect.acquireRelease(
-        Effect.sync(() => void hooks.add(hook)),
-        () => Effect.sync(() => void hooks.delete(hook)),
-      ),
+    onStop,
     stop: Effect.fn("RunGate.stop")(function* (from) {
       return yield* writes.withPermit(
         Effect.gen(function* () {
