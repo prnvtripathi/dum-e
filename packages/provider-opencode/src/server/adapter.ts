@@ -1294,7 +1294,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const messageIdClock = yield* Ref.make({ epochMillis: -1, counter: 0 });
-  const denyTextRules = host.denyList?.textRules(options.instanceId, "1.x") ?? Effect.succeed([]);
+  const denyTextRules = host.denyList?.textRules("1.x") ?? Effect.succeed([]);
+  const denyRulesAccepted = host.denyList?.accepted(options.instanceId) ?? Effect.void;
+  yield* host.denyList?.forget(options.instanceId) ?? Effect.void;
 
   // The user's skill switches ride along, or a turn would drop them. Subagents
   // get their root thread's.
@@ -3998,6 +4000,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               if (child.parentSubagent?.parentState === target) pending.push(child);
             }
           }
+          // Rules left unchanged were taken when they were sent.
+          yield* denyRulesAccepted;
         });
 
         const resolvePromptParts = Effect.fnUntraced(function* (
@@ -4901,6 +4905,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 client.session.create({ permission }),
               );
               const nativeSession = unwrapData("session.create", response);
+              yield* denyRulesAccepted;
               const createdAt = yield* DateTime.now;
               const created = makeProviderThread({
                 idAllocator,

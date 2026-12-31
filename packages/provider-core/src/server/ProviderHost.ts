@@ -79,11 +79,12 @@ export class ProviderHost extends Context.Service<
       bindingId: string,
     ) => Effect.Effect<ProviderCredentials>;
     readonly denyList?: {
-      /** The rules for the groups now on. Asking marks the instance as partly covered. */
-      readonly textRules: (
-        instanceId: ProviderInstanceId,
-        opencode: OpenCodeLine,
-      ) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
+      /** The rules for the groups now on. */
+      readonly textRules: (opencode: OpenCodeLine) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
+      /** OpenCode took the rules, so the instance is partly covered. */
+      readonly accepted: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+      /** Drops what an earlier adapter for this instance had accepted. */
+      readonly forget: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
     };
     /** A driver declares its minimum version in the policy and asks here, not in a constant. */
     readonly compatibility: ProviderCompatibilityLookup;

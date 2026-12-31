@@ -1337,6 +1337,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           writeSwitches: Effect.void,
           confirmCodex: () => Effect.succeed(reason),
           textRules: () => Effect.succeed([]),
+          accepted: () => Effect.void,
+          openSession: (instanceId) =>
+            Effect.succeed({ instanceId, unprotected: () => Effect.void }),
           report: () => Effect.void,
           forget: () => Effect.void,
           status: () => Effect.die("unused"),

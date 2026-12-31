@@ -67,7 +67,13 @@ export const layer = Layer.effect(
       }),
       ...Option.match(denyList, {
         onNone: () => ({}),
-        onSome: (service) => ({ denyList: { textRules: service.textRules } }),
+        onSome: (service) => ({
+          denyList: {
+            textRules: service.textRules,
+            accepted: service.accepted,
+            forget: service.forget,
+          },
+        }),
       }),
       ...Option.match(portDiscovery, {
         onNone: () => ({}),

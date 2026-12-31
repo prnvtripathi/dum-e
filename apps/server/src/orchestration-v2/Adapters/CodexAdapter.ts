@@ -2730,6 +2730,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                 ),
               );
+        // Opened first, so it closes after the checks that record into it are interrupted.
+        const denyListSession =
+          denyList === undefined
+            ? undefined
+            : yield* denyList.openSession(adapterOptions.instanceId, CODEX_PROVIDER);
         if (denyList !== undefined) yield* denyList.writeSwitches;
         const client = yield* clientFactory.open({
           ...(denyList?.codexHookCommand === undefined
@@ -3632,11 +3637,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const unprotectedThreads = new Set<ThreadId>();
         // Asked on each turn: a project's Codex config can turn hooks off between two of them.
         const confirmDenyList = (context: ActiveCodexTurnContext) => {
-          if (denyList === undefined) return Effect.void;
+          if (denyList === undefined || denyListSession === undefined) return Effect.void;
           const cwd = context.input.runtimePolicy.cwd ?? adapterOptions.serverConfig.cwd;
           return denyList
             .confirmCodex({
-              instanceId: adapterOptions.instanceId,
+              session: denyListSession,
               cwd,
               withoutHook: client.startedWithoutDenyListHook === true,
               hooks: client
