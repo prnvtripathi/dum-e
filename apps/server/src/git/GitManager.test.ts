@@ -6383,6 +6383,65 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
     );
 
+    it.effect("never joins the trailer to a subject that looks like one", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "subject\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: { ...DEFAULT_SERVER_SETTINGS, addThreadToCommits: true },
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-subject",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "fix: thing",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `fix: thing\n\nDume-Thread: ${safeThreadId} (claude, claude-opus-5-6)\n`,
+        );
+      }),
+    );
+
+    it.effect.each([
+      ["anthropic/claude-opus-5-6", "claude-opus-5-6"],
+      ["acme-corp/internal-model", "custom"],
+    ])("publishes only a public model name for OpenCode %s", ([model, published]) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "opencode\n");
+        const { manager } = yield* makeManager({
+          providers: [
+            {
+              ...claudeProvider,
+              driver: ProviderDriverKind.make("opencode"),
+              models: [{ slug: model!, name: model!, isCustom: false, capabilities: null }],
+            },
+          ],
+          serverSettings: { ...DEFAULT_SERVER_SETTINGS, addThreadToCommits: true },
+          seed: seedCommitThread(repoDir, safeThreadId, model!),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-opencode",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "feat: opencode",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `feat: opencode\n\nDume-Thread: ${safeThreadId} (opencode, ${published})\n`,
+        );
+      }),
+    );
+
     it.effect("omits trailer for unsafe imported thread ids", () =>
       Effect.gen(function* () {
         const repoDir = yield* makeTempDir("dume-git-manager-");

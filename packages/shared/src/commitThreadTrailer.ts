@@ -57,7 +57,8 @@ export function formatCommitThreadTrailerValue(input: {
 }
 
 /**
- * The thread id in `%(trailers:key=Dume-Thread,valueonly,unfold,separator=%x1f)`. Anyone can
+ * The thread id in `%(trailers:key=Dume-Thread,valueonly,unfold,separator=%x1f)`, padded or cut to
+ * a fixed width. Anyone can
  * write a commit, so only a well-formed value is read, and only the last one.
  */
 export function parseCommitThreadTrailerField(field: string): string | null {
@@ -70,11 +71,28 @@ export function parseCommitThreadTrailerField(field: string): string | null {
 }
 
 /**
- * Removes every `key` line, with its folded continuations, from the last paragraph. Git's
- * `--if-exists replace` replaces only one, so an edited or reused message could keep a second.
+ * `body` with `key: value` as its only `key` trailer, in the last paragraph when that holds
+ * trailers already. Written here because `git interpret-trailers` rewrites the user's own lines.
+ */
+export function appendCommitTrailer(body: string, key: string, value: string): string {
+  const rest = stripTrailingTrailerKey(body, key);
+  if (rest.length === 0) return `${key}: ${value}`;
+  const lines = rest.split("\n");
+  const paragraph = lines.slice(lines.findLastIndex((line) => line.trim().length === 0) + 1);
+  const holdsTrailers =
+    paragraph.some((line) => /^(?:co-authored-by|signed-off-by):/i.test(line)) ||
+    paragraph.every((line, index) =>
+      index > 0 && /^[ \t]/.test(line) ? true : /^[A-Za-z0-9-]+: /.test(line),
+    );
+  return `${rest}${holdsTrailers ? "\n" : "\n\n"}${key}: ${value}`;
+}
+
+/**
+ * Removes every `key` line, with its folded continuations, from the last paragraph, so an
+ * edited or reused message does not keep an old one.
  */
 export function stripTrailingTrailerKey(body: string, key: string): string {
-  const lines = body.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  const lines = body.trimEnd().split("\n");
   const start = lines.findLastIndex((line) => line.trim().length === 0) + 1;
   const lowerKey = key.toLowerCase();
   let skipping = false;

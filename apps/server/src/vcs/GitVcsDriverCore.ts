@@ -56,7 +56,7 @@ import { isOriginRefShadowedByLocal, refSearchMatcher } from "@dume/shared/git";
 import {
   COMMIT_THREAD_TRAILER_KEY,
   parseCommitThreadTrailerField,
-  stripTrailingTrailerKey,
+  appendCommitTrailer,
 } from "@dume/shared/commitThreadTrailer";
 import { unquoteGitPatchPath } from "@dume/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@dume/shared/AgentScope";
@@ -211,7 +211,7 @@ const REVIEW_BRANCH_COMMIT_LIMIT = 100;
 const REVIEW_BRANCH_SUBJECT_LIMIT = 300;
 const truncateReviewSubject = (subject: string) =>
   graphemePrefix(subject, REVIEW_BRANCH_SUBJECT_LIMIT);
-const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
+const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 160 * 1024;
 // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
 export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
@@ -6921,40 +6921,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
-  const applyCommitTrailers = Effect.fnUntraced(function* (
-    cwd: string,
-    subject: string,
-    body: string,
-    trailers: ReadonlyArray<GitVcsDriver.GitCommitTrailer>,
-  ) {
-    let strippedBody = body;
-    for (const trailer of trailers) {
-      strippedBody = stripTrailingTrailerKey(strippedBody, trailer.key);
-    }
-    const message = strippedBody.length > 0 ? `${subject}\n\n${strippedBody}\n` : `${subject}\n`;
-    const result = yield* executeGit(
-      "GitVcsDriver.commit.trailers",
-      cwd,
-      [
-        "interpret-trailers",
-        // A `---` line in a commit body is text, not the start of a patch.
-        "--no-divider",
-        "--if-exists",
-        "replace",
-        "--if-missing",
-        "add",
-        ...trailers.flatMap((trailer) => ["--trailer", `${trailer.key}: ${trailer.value}`]),
-      ],
-      { stdin: message },
-    );
-    const firstNewline = result.stdout.indexOf("\n");
-    if (firstNewline < 0) return body;
-    return result.stdout
-      .slice(firstNewline + 1)
-      .replace(/^(?:[ \t]*\n)+/, "")
-      .trimEnd();
-  });
-
   const commit: GitVcsDriver.GitVcsDriver["Service"]["commit"] = Effect.fn("commit")(function* (
     cwd,
     subject,
@@ -7061,10 +7027,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           }
           // Staging can take a while, and another client may switch the checkout meanwhile.
           yield* requireExpectedBranch();
-          const finalBody =
-            options?.trailers !== undefined && options.trailers.length > 0
-              ? yield* applyCommitTrailers(cwd, subject, body, options.trailers)
-              : body;
+          const finalBody = (options?.trailers ?? []).reduce(
+            (message, trailer) => appendCommitTrailer(message, trailer.key, trailer.value),
+            body,
+          );
           // Git labels the UTF-8 bytes passed to -m with i18n.commitEncoding without converting them.
           const args = [
             ...(selection ? ["-c", "core.abbrev=no"] : []),
@@ -8800,7 +8766,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--no-notes",
         "--no-show-signature",
         "--encoding=UTF-8",
-        `--format=%H%x00%s%x00%cI%x00%(trailers:key=${COMMIT_THREAD_TRAILER_KEY},valueonly,unfold,separator=%x1f)`,
+        `--format=%H%x00%s%x00%cI%x00%<(300,ltrunc)%(trailers:key=${COMMIT_THREAD_TRAILER_KEY},valueonly,unfold,separator=%x1f)`,
         `--max-count=${REVIEW_BRANCH_COMMIT_LIMIT + 1}`,
         `${mergeBase}..HEAD`,
       ],

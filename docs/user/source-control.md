@@ -44,7 +44,7 @@ Turn on **Add the thread to commits** in **Settings → Source Control**, for al
 Dume-Thread: 0b507eb3-310b-4228-b722-142be6bd2571 (claude, claude-opus-5-6)
 ```
 
-The line is part of the commit, so in a public repository it is public. It holds the thread ID, the agent and the model, and no title, prompt, link, machine or account name. The ID opens nothing without access to your server. A model you added yourself shows as `custom`.
+The line is part of the commit, so in a public repository it is public. It holds the thread ID, the agent and the model, and no title, prompt, link, machine or account name. The ID opens nothing without access to your server. A model you added yourself shows as `custom`, as does an OpenCode or ACP model that Dum-E does not know by name. A device without permission to read threads adds no line and sees no thread.
 
 In the diff panel's **Commits** menu, **Open thread** opens the thread that made a commit. The menu says so instead when the thread was deleted or is on another machine.
 

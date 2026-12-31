@@ -33,6 +33,8 @@ export class ReviewService extends Context.Service<
   {
     readonly getBranchCommits: (
       input: ReviewBranchCommitsInput,
+      /** Whether the caller may learn about threads; without it commits carry none. */
+      options: { readonly canReadThreads: boolean },
     ) => Effect.Effect<ReviewBranchCommitsResult, ReviewDiffPreviewError>;
     readonly getDiffPreview: (
       input: ReviewDiffPreviewInput,
@@ -96,7 +98,7 @@ export const make = Effect.gen(function* () {
 
   const getBranchCommits: ReviewService["Service"]["getBranchCommits"] = Effect.fn(
     "ReviewService.getBranchCommits",
-  )(function* (input) {
+  )(function* (input, { canReadThreads }) {
     yield* assertWorkspaceBoundCwd("ReviewService.getBranchCommits", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
@@ -109,7 +111,9 @@ export const make = Effect.gen(function* () {
       });
     }
     const { commits, truncated } = yield* git.getReviewBranchCommits(input);
-    const threadIds = [...new Set(commits.flatMap((commit) => commit.threadId ?? []))];
+    const threadIds = canReadThreads
+      ? [...new Set(commits.flatMap((commit) => commit.threadId ?? []))]
+      : [];
     // The commit list stands without its thread links.
     const deletions =
       threadIds.length === 0

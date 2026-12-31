@@ -182,10 +182,15 @@ describe("ReviewService", () => {
       commit("gone", gone);
       commit("elsewhere", `${elsewhere} (codex, custom)`);
       commit("forged", "import:someone:session (claude, opus)");
+      commit("huge", "x".repeat(200_000));
 
-      const { commits } = yield* Effect.gen(function* () {
+      const [{ commits }, hidden] = yield* Effect.gen(function* () {
         const review = yield* ReviewService.ReviewService;
-        return yield* review.getBranchCommits({ cwd: workspaceRoot, baseRef: "main" });
+        const input = { cwd: workspaceRoot, baseRef: "main" };
+        return [
+          yield* review.getBranchCommits(input, { canReadThreads: true }),
+          yield* review.getBranchCommits(input, { canReadThreads: false }),
+        ] as const;
       }).pipe(
         Effect.provide(
           layer({
@@ -200,12 +205,14 @@ describe("ReviewService", () => {
       );
 
       assert.deepStrictEqual(Object.fromEntries(commits.map((c) => [c.subject, c.thread])), {
+        huge: undefined,
         forged: undefined,
         elsewhere: { id: ThreadId.make(elsewhere), status: "unavailable" },
         gone: { id: ThreadId.make(gone), status: "deleted" },
         known: { id: ThreadId.make(known), status: "available" },
         none: undefined,
       });
+      assert.isTrue(hidden.commits.every((c) => c.thread === undefined));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

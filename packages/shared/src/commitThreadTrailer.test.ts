@@ -5,6 +5,7 @@ import {
   isSafeCommitTrailerThreadId,
   parseCommitThreadTrailerField,
   stripTrailingTrailerKey,
+  appendCommitTrailer,
 } from "./commitThreadTrailer.ts";
 
 const UUID = "0b507eb3-310b-4228-b722-142be6bd2571";
@@ -192,5 +193,33 @@ describe("stripTrailingTrailerKey", () => {
     expect(
       stripTrailingTrailerKey(`Summary\n\nDume-Thread: ${UUID}\n\n`, COMMIT_THREAD_TRAILER_KEY),
     ).toBe("Summary");
+  });
+});
+
+describe("appendCommitTrailer", () => {
+  const line = `Dume-Thread: ${UUID}`;
+  const add = (body: string) => appendCommitTrailer(body, COMMIT_THREAD_TRAILER_KEY, UUID);
+
+  it.each([
+    "see\nhttps://a.b/1",
+    "foo:bar",
+    "fixes\n#12",
+    "note: prose\nmore prose",
+    "  indented: first",
+    "above\n---\nbelow",
+  ])("keeps %j byte for byte and starts a new paragraph", (body) => {
+    expect(add(body)).toBe(`${body}\n\n${line}`);
+  });
+
+  it.each([
+    "why\n\nCo-Authored-By: A <a@b.c>",
+    "Refs: #12\n  continued",
+    "(cherry picked from commit abc)\nSigned-off-by: A <a@b.c>",
+  ])("joins the trailers of %j", (body) => {
+    expect(add(body)).toBe(`${body}\n${line}`);
+  });
+
+  it("is the whole body of a subject-only message", () => {
+    expect(add("")).toBe(line);
   });
 });
