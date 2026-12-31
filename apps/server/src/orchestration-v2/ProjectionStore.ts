@@ -7793,6 +7793,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                   )
                 )
+                -- A thread a workflow elsewhere started is that workflow's to continue.
+                AND (
+                  json_extract(t.payload_json, '$.workflowRun.runId') IS NULL
+                  OR EXISTS (
+                    SELECT 1 FROM workflow_runs own
+                    WHERE own.run_id = json_extract(t.payload_json, '$.workflowRun.runId')
+                  )
+                )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
                 AND NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_threads parent
@@ -7809,6 +7817,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+            )
+            -- A workflow step waiting on the thread continues it itself, or has not yet said
+            -- that it waits. A paused run waits for nothing.
+            AND NOT EXISTS (
+              SELECT 1 FROM workflow_steps step
+              JOIN workflow_runs waiting ON waiting.run_id = step.run_id
+              WHERE step.thread_id = t.thread_id AND step.kind = 'agent'
+                AND step.status = 'running' AND step.environment_id IS NULL
+                AND waiting.ended_at IS NULL AND waiting.status <> 'paused'
             )`
             }
           ORDER BY t.thread_id

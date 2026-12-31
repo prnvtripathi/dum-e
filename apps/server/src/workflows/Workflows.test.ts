@@ -511,6 +511,26 @@ const holdUntilDone = (id: string) =>
     ),
     Effect.asVoid(wait("done", { returns: Schema.Null })),
   );
+const limited = [
+  /** One agent step that a usage limit may end; `try` reports what it was told. */
+  workflow(
+    "limited",
+    {
+      version: 1,
+      payload: Schema.Struct({ how: Schema.Literals(["agent", "try"]) }),
+      returns: Schema.String,
+    },
+    Effect.fn(function* (payload) {
+      const options = { brief: "Do it.", project: "p1", timeout: "30 minutes" } as const;
+      if (payload.how === "agent") return (yield* agent("work", options)).value;
+      const tried = yield* agent.try("work", options);
+      return tried.outcome === "done"
+        ? tried.value
+        : `${tried.usageLimited} ${tried.resetAt ?? "unknown"}`;
+    }),
+  ),
+];
+
 /** Opened by the test to let a run's cleanup finish. */
 const cleanupGate = { open: Effect.void as Effect.Effect<void> };
 const pooled = [
@@ -649,6 +669,8 @@ const fakeAgents = () => {
     readonly environment?: string | undefined;
     readonly turnId?: string | undefined;
   }> = [];
+  const holds: Array<readonly [string, string]> = [];
+  const starts: Array<Started> = [];
   let threads = 0;
   let refusals = 0;
   const unreadable = new Set<string>();
@@ -675,6 +697,7 @@ const fakeAgents = () => {
           if (input.project === "nowhere" || unstartable.delete(input.key)) {
             return yield* new WorkflowAgentError({ reason: "No project is registered there." });
           }
+          starts.push(input);
           yield* Deferred.succeed(turn(input.key).started, input);
           // As the threads do: the issue a thread is linked to is what its step touched.
           if (input.issue !== undefined && "url" in input.issue) {
@@ -699,6 +722,8 @@ const fakeAgents = () => {
         }
         return once(unanswered) ? Effect.never : Deferred.await(turn(started.turnId).ended);
       },
+      holdForLimit: (waiting, continuesAt) =>
+        Effect.sync(() => void holds.push([waiting.turnId, continuesAt])),
       // Counted per try, so a retry of the same stop uses up a refusal too.
       interrupt: (thread) =>
         Effect.gen(function* () {
@@ -714,6 +739,8 @@ const fakeAgents = () => {
           return ended ? ("ended" as const) : ("stopped" as const);
         }),
     }),
+    holds,
+    starts,
     interrupted,
     /** The next read of a turn with this key fails. */
     unreadableResult: (key: string) => {
@@ -1152,6 +1179,7 @@ const harness = Effect.fnUntraced(function* (
     ...control,
     ...sorted,
     ...pooled,
+    ...limited,
     about,
     aboutFinder,
   ];
@@ -2308,6 +2336,7 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
     const continuation = yield* Deferred.make<AgentResult>();
     const waiting = yield* Deferred.make<void>();
     const agents = WorkflowAgents.of({
+      holdForLimit: () => Effect.void,
       start: () => Effect.die("the agent already started"),
       // Waiting for the original follows its still-running restart continuation.
       result: () =>
@@ -4605,5 +4634,109 @@ it.effect("a forge call in a workflow body reads the server's tables as plain nu
       }),
       [forgeInBody],
     );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+/** A turn a usage limit ended, which resets `ms` from now. */
+const limitedTurn = (ms: number) =>
+  Effect.map(DateTime.now, (now): Partial<AgentResult> => ({
+    ending: "failed",
+    detail: "failed: usage limit",
+    usageLimited: true,
+    resetAt: DateTime.formatIso(DateTime.add(now, { milliseconds: ms })),
+  }));
+
+it.effect("a usage limit is waited out across a restart, then its thread continued once", () =>
+  Effect.gen(function* () {
+    const { boot, agents, clock } = yield* harness();
+    const runId = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "limited",
+          { how: "agent" },
+          { idempotencyKey: "w" },
+        );
+        yield* agents.started(runId, "work/0");
+        yield* clock.close;
+        yield* agents.end(runId, "work/0", yield* limitedTurn(5 * 3_600_000));
+        yield* workflows.waitFor(runId, (run) => run.detail?.includes("usage limit") === true);
+        yield* clock.open;
+        return runId;
+      }),
+    );
+    assert.equal(agents.starts.length, 1);
+    assert.equal(agents.holds.length, 1);
+    yield* TestClock.adjust("6 hours");
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const next = yield* agents.started(runId, "work/0/limit/1");
+        assert.equal(next.prompt, "Continue where you left off.");
+        assert.equal(next.thread, "thread-1");
+        // Past the step's 30 minutes by the clock, and not by the agent's time.
+        yield* agents.end(runId, "work/0/limit/1", { reply: "finished" });
+        const run = yield* workflows.waitFor(runId, status("completed", "paused"));
+        assert.deepStrictEqual([run.status, run.result], ["completed", "finished"]);
+      }),
+    );
+    assert.equal(agents.starts.length, 2);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a usage limit with no near reset, or met by agent.try, is not waited for", () =>
+  Effect.gen(function* () {
+    const { boot, agents } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = (key: string, how: "agent" | "try", result: Partial<AgentResult>) =>
+          Effect.gen(function* () {
+            const { runId } = yield* workflows.start("limited", { how }, { idempotencyKey: key });
+            yield* agents.started(runId, "work/0");
+            yield* agents.end(runId, "work/0", result);
+            return yield* workflows.waitFor(runId, status("completed", "paused"));
+          });
+        const far = yield* run("far", "agent", yield* limitedTurn(7 * 3_600_000));
+        assert.equal(far.status, "paused");
+        const unknown = yield* run("unknown", "agent", {
+          ending: "failed",
+          detail: "failed: usage limit",
+          usageLimited: true,
+        });
+        assert.equal(unknown.status, "paused");
+        const near = yield* limitedTurn(3_600_000);
+        const tried = yield* run("try", "try", near);
+        assert.deepStrictEqual([tried.status, tried.result], ["completed", `true ${near.resetAt}`]);
+      }),
+    );
+    assert.equal(agents.starts.length, 3);
+    assert.equal(agents.holds.length, 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a run cancelled while it waits out a limit sends nothing", () =>
+  Effect.gen(function* () {
+    const { boot, agents, clock } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "limited",
+          { how: "agent" },
+          { idempotencyKey: "c" },
+        );
+        yield* agents.started(runId, "work/0");
+        yield* clock.close;
+        yield* agents.end(runId, "work/0", yield* limitedTurn(3_600_000));
+        yield* workflows.waitFor(runId, (run) => run.detail?.includes("usage limit") === true);
+        yield* workflows.cancel(runId);
+        yield* clock.open;
+        yield* TestClock.adjust("6 hours");
+      }),
+    );
+    assert.equal(agents.starts.length, 1);
+    // Cancelling reaches the limited turn, which lets go of the thread's wait.
+    assert.equal(agents.interrupted[0]?.threadId, "thread-1");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

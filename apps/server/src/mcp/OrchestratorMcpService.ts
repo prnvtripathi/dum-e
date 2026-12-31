@@ -4684,7 +4684,12 @@ const make = Effect.gen(function* () {
           : target.runs
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+              .map((run) => ({
+                ...threadRun(target, run),
+                ...(run.id === shell.latestRunId && shell.usageLimitResetAt != null
+                  ? { usageLimitResetAt: shell.usageLimitResetAt }
+                  : {}),
+              }));
       const pageFor = (read: OrchestratorMcpThreadReadResult) =>
         threadReadPageFor(scope, input, read);
       const { items, start } = timelineItemsWithinBudget(

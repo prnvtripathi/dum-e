@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date
 /**
  * A free ACP agent for dev servers. It plays recorded ACP transcripts with simulated
  * streaming, so the real adapter, orchestration, and UI run without a paid model.
@@ -74,6 +74,8 @@ export const SCENARIOS = [
     file: "./dev-replay/command_output_transcript.ndjson",
   },
   // scripts/metrics/web/client-metrics.ts: a heavy timeline that seeds fast, and a turn that streams for minutes.
+  // Refused with a reset two minutes ahead until it is told to continue.
+  { id: "usage-limit", name: "Usage limit", file: "./dev-replay/showcase_transcript.ndjson" },
   { id: "bench-heavy", name: "Heavy turn", file: "./dev-replay/bench_heavy_transcript.ndjson" },
   { id: "bench-stream", name: "Long stream", file: "./dev-replay/bench_stream_transcript.ndjson" },
 ] as const;
@@ -416,6 +418,16 @@ function runAgent(): void {
         const sessionId = String(params.sessionId);
         const session = sessions.get(sessionId);
         if (session === undefined) throw new Error(`Unknown session ${sessionId}`);
+        if (
+          session.model === "usage-limit" &&
+          !JSON.stringify(params.prompt).includes("Continue where you left off")
+        ) {
+          throw Object.assign(new Error("Replay usage limit reached"), {
+            // ACP's quota error, with the reset the adapter reads.
+            code: -32003,
+            data: { resetsAt: new Date(Date.now() + 2 * 60_000).toISOString() },
+          });
+        }
         const turns = loadTurns(session.model);
         const turn = turns[session.promptCount % Math.max(turns.length, 1)];
         session.promptCount += 1;
@@ -512,8 +524,15 @@ function runAgent(): void {
     const id = message.id;
     handleRequest(message).then(
       (result) => send({ id, result }),
-      (error: Error & { code?: number }) =>
-        send({ id, error: { code: error.code ?? -32603, message: error.message } }),
+      (error: Error & { code?: number; data?: unknown }) =>
+        send({
+          id,
+          error: {
+            code: error.code ?? -32603,
+            message: error.message,
+            ...(error.data === undefined ? {} : { data: error.data }),
+          },
+        }),
     );
   });
 }

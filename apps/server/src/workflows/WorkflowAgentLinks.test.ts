@@ -500,6 +500,37 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
     }
     // A later turn's refusal says nothing about this one.
     assert.deepStrictEqual(refusals, [true, undefined]);
+
+    // A usage limit's reset is waited for only when the environment there says it for the run.
+    const limits = [];
+    for (const perRun of [{ usageLimitResetAt: "2027-01-01T00:00:00.000Z" }, {}]) {
+      const ran = { ...threadRun("turn-1", "failed"), completedAt: "2026-12-31T00:00:00.000Z" };
+      const limited = peer({
+        dume_thread_wait: [{ ...waited, timedOut: false }],
+        dume_thread_read: [
+          {
+            ...page,
+            recentRuns: [{ ...ran, ...perRun }],
+            thread: {
+              ...threadDetail,
+              lastErrorClass: "usage_limit",
+              usageLimitResetAt: "2027-01-01T00:00:00.000Z",
+            },
+          },
+        ],
+      });
+      const out = yield* Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+        ),
+        limited.layer,
+      );
+      limits.push([out.usageLimited, out.resetAt]);
+    }
+    assert.deepStrictEqual(limits, [
+      [true, "2027-01-01T00:00:00.000Z"],
+      [true, undefined],
+    ]);
   }),
 );
 

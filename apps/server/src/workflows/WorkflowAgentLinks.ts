@@ -347,16 +347,25 @@ export const make = Effect.gen(function* () {
         const error = read.items.findLast(
           (item) => item.type === "error" && item.runId === turnId,
         )?.text;
+        // The thread's codes are its latest run's, which may be a later turn than this one.
+        const latest = status === "failed" && read.thread.latestRunId === turnId;
+        const limited = latest && read.thread.lastErrorClass === "usage_limit";
+        const run = read.recentRuns.find((candidate) => candidate.runId === turnId);
+        // Only an environment new enough to say it per run is waited for.
+        const resetAt =
+          limited &&
+          run?.usageLimitResetAt !== undefined &&
+          run.completedAt !== null &&
+          Date.parse(run.usageLimitResetAt) > Date.parse(run.completedAt)
+            ? run.usageLimitResetAt
+            : undefined;
         return {
           ending: status === "failed" ? "failed" : "stopped",
           detail: error ? `${status}: ${error}` : status,
           reply: "",
-          // The thread's code is its latest run's, which may be a later turn than this one.
-          ...(status === "failed" &&
-          read.thread.latestRunId === turnId &&
-          read.thread.lastErrorCode === "refusal"
-            ? { refused: true }
-            : {}),
+          ...(limited ? { usageLimited: true } : {}),
+          ...(resetAt === undefined ? {} : { resetAt }),
+          ...(latest && read.thread.lastErrorCode === "refusal" ? { refused: true } : {}),
         };
       }
       // The wait answered for a turn that has not ended. Asking again at once would spin.

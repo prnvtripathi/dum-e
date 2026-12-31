@@ -63,6 +63,7 @@ const makeInMemoryAgents = () => {
           ...(input.environment === undefined ? {} : { environment: input.environment }),
         };
       }),
+    holdForLimit: () => Effect.void,
     result: (started) => Deferred.await(turn(started.turnId)),
     interrupt: (thread) =>
       Effect.suspend(() => {
@@ -760,6 +761,7 @@ it.effect(
       const started = yield* Deferred.make<void>();
       const { fileSystem, at, runtime } = yield* setup({
         agents: {
+          holdForLimit: () => Effect.void,
           start: (input) =>
             Effect.as(Deferred.succeed(started, undefined), {
               threadId: "thread",
@@ -843,6 +845,7 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
       );
       const { fileSystem, at, runtime } = yield* setup({
         agents: {
+          holdForLimit: () => Effect.void,
           start: (input) =>
             (input.key.endsWith(`/${late}`)
               ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(reply)))
