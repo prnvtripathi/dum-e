@@ -700,9 +700,11 @@ function runAgent(): void {
             await runWorkerTurn({
               cwd: session.cwd,
               sessionId,
+              // Dum-E adds its instructions after the request, and their words would match rules too.
               prompt: (params.prompt as ReadonlyArray<{ text?: string }>)
                 .map((block) => block.text ?? "")
-                .join("\n"),
+                .join("\n")
+                .split("</user_request>")[0]!,
               mcpServers: session.mcpServers,
               signal: controller.signal,
               say: (text) =>

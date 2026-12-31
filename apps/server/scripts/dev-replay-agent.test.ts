@@ -254,7 +254,9 @@ describe("dev-replay-agent Worker", () => {
       ],
     });
     const builder = await openWorker(files);
-    assert.equal((await builder.prompt("Greet the user")).result.stopReason, "end_turn");
+    // As Dum-E sends it: its own instructions must not pick the rule.
+    const request = "<user_request>\nGreet the user\n</user_request>\n\nReview your work.";
+    assert.equal((await builder.prompt(request)).result.stopReason, "end_turn");
     assert.equal(read(files.repo, "src/a.txt"), "wrong");
     assert.match(read(files.repo, "key.txt"), /^key=AKIA[A-Z2-7]{16}$/);
     const first = git(files.repo, "rev-parse", "HEAD");
