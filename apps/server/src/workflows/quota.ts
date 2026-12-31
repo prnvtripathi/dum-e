@@ -44,11 +44,13 @@ export type QuotaResult = typeof QuotaResult.Type;
 export class Quota extends Context.Service<
   Quota,
   { readonly check: (options: QuotaOptions) => Effect.Effect<QuotaResult> }
->()("dume/workflows/quota/Quota") {}
+>()("dume/workflows/quota") {}
 
 /** For an engine built without providers, as in tests: there is no account to vouch for. */
 export const unavailableQuota = Quota.of({
-  check: () => Effect.succeed({ ok: false, reason: "This server cannot check quota." }),
+  check: Effect.fn("Quota.check")(() =>
+    Effect.succeed({ ok: false as const, reason: "This server cannot check quota." }),
+  ),
 });
 
 // A reading serves every check this long, so checks close together start the provider's CLI once.
