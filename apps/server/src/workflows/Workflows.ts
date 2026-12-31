@@ -277,28 +277,31 @@ export const wholeLists = (updates: Stream.Stream<WorkflowRunsUpdate>) =>
 export const OFF =
   'Workflows are off on this server. Turn them on in its Settings → Labs → Workflows, or without a desktop, set "workflowsEnabled": true in userdata/settings.json in its Dum-E home (~/.dume by default).';
 
-const refuseOff = Effect.fn("Workflows.off")(function* () {
-  return yield* new WorkflowInputError({ problem: OFF });
-});
-
 /**
- * The service while workflows are off: every request is refused, and a hook answers as one that
- * is not there.
+ * The service while workflows are off: every request is refused with `problem`, and a hook
+ * answers as one that is not there.
  */
-export const off = Workflows.of({
-  ...disabled,
-  start: refuseOff,
-  signal: refuseOff,
-  answer: refuseOff,
-  resume: refuseOff,
-  cancel: refuseOff,
-  withdraw: refuseOff,
-  get: refuseOff,
-  list: refuseOff,
-  about: refuseOff,
-  questions: refuseOff(),
-  hooks: refuseOff(),
-  stored: refuseOff,
-  storeSet: refuseOff,
-  storeDelete: refuseOff,
-});
+export const offWith = (problem: string) => {
+  const refuse = Effect.fn("Workflows.off")(function* () {
+    return yield* new WorkflowInputError({ problem });
+  });
+  return Workflows.of({
+    ...disabled,
+    start: refuse,
+    signal: refuse,
+    answer: refuse,
+    resume: refuse,
+    cancel: refuse,
+    withdraw: refuse,
+    get: refuse,
+    list: refuse,
+    about: refuse,
+    questions: refuse(),
+    hooks: refuse(),
+    stored: refuse,
+    storeSet: refuse,
+    storeDelete: refuse,
+  });
+};
+
+export const off = offWith(OFF);

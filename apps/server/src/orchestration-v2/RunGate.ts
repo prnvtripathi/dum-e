@@ -3,9 +3,11 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import type * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -51,6 +53,13 @@ export class RunGate extends Context.Service<
     /** Fails when nothing may start. */
     readonly check: Effect.Effect<void, RunRefusedError>;
     readonly current: Effect.Effect<RunStop | null>;
+    /** Stops since this server started, so work can tell that one came and went while it waited. */
+    readonly stops: Effect.Effect<number>;
+    /**
+     * Runs `hook` on each stop, before `stop` returns and so before threads are swept. It is not
+     * run for a stop already in force when added: check `current` for that.
+     */
+    readonly onStop: (hook: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>;
     /** The current stop, then each change. */
     readonly changes: Stream.Stream<RunStop | null>;
     /** Saves the stop. An existing one keeps its time, device and counts. */
@@ -61,6 +70,7 @@ export class RunGate extends Context.Service<
   }
 >()("dume/orchestration-v2/RunGate") {}
 
+const HOOK_TIMEOUT = Duration.seconds(10);
 const ReportJson = Schema.fromJsonString(RunStopReport);
 const decodeReport = Schema.decodeUnknownEffect(ReportJson);
 const encodeReport = Schema.encodeEffect(ReportJson);
@@ -106,6 +116,24 @@ export const make = Effect.gen(function* () {
   );
   const state = yield* SubscriptionRef.make<RunStop | null>(yield* load);
 
+  let stopCount = 0;
+  const hooks = new Set<Effect.Effect<void>>();
+  // Forked, so one that cannot be interrupted still does not hold the stop past its time.
+  const runHooks = Effect.suspend(() =>
+    Effect.forEach(
+      hooks,
+      (hook) =>
+        Effect.forkDetach(
+          hook.pipe(
+            Effect.catchCause((cause) => Effect.logWarning("A stop hook failed", { cause })),
+          ),
+        ).pipe(
+          Effect.flatMap((fiber) => Fiber.join(fiber).pipe(Effect.timeoutOption(HOOK_TIMEOUT))),
+        ),
+      { concurrency: "unbounded", discard: true },
+    ),
+  );
+
   const save = Effect.fn("RunGate.save")(function* (stop: RunStop) {
     const report = stop.report === undefined ? null : yield* encodeReport(stop.report);
     yield* sql`
@@ -127,6 +155,12 @@ export const make = Effect.gen(function* () {
     ),
     current,
     changes: SubscriptionRef.changes(state),
+    stops: Effect.sync(() => stopCount),
+    onStop: (hook) =>
+      Effect.acquireRelease(
+        Effect.sync(() => void hooks.add(hook)),
+        () => Effect.sync(() => void hooks.delete(hook)),
+      ),
     stop: Effect.fn("RunGate.stop")(function* (from) {
       return yield* writes.withPermit(
         Effect.gen(function* () {
@@ -137,8 +171,10 @@ export const make = Effect.gen(function* () {
             stoppedBy: from,
           };
           // In force even when it cannot be saved: a failing disk must not keep agents running.
+          stopCount += 1;
           yield* SubscriptionRef.set(state, stop);
           yield* save(stop).pipe(
+            Effect.ensuring(runHooks),
             Effect.catchCause(
               failed(
                 "Everything is stopped, but the stop could not be saved, so a restart would release it.",

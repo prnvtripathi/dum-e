@@ -22,6 +22,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -129,6 +130,7 @@ export const ProjectSetupScriptRunnerError = Schema.Union([
   ProjectSetupScriptOperationError,
   ProjectSetupScriptProjectNotFoundError,
   ProjectSetupScriptUnsupportedShellError,
+  RunGate.RunRefusedError,
 ]);
 export type ProjectSetupScriptRunnerError = typeof ProjectSetupScriptRunnerError.Type;
 
@@ -292,6 +294,40 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const serviceScope = yield* Effect.scope;
+  const runGate = yield* RunGate.RunGate;
+  const isStopped = Effect.map(runGate.current, (stop) => stop !== null);
+  // Script terminals that may still be running, which a stop ends. `observed` ones leave this map
+  // when their command finishes; for the others only the terminal says whether it is busy.
+  const scriptTerminals = new Map<
+    string,
+    { readonly threadId: string; readonly terminalId: string; readonly observed: boolean }
+  >();
+  yield* runGate.onStop(
+    Effect.gen(function* () {
+      const busy = new Set(
+        (yield* terminalManager.listMetadata).flatMap((terminal) =>
+          terminal.hasRunningSubprocess ? [`${terminal.threadId}\0${terminal.terminalId}`] : [],
+        ),
+      );
+      yield* Effect.forEach(
+        [...scriptTerminals],
+        ([key, { threadId, terminalId, observed }]) =>
+          observed || busy.has(key)
+            ? terminalManager.close({ threadId, terminalId }).pipe(
+                Effect.tap(() => Effect.sync(() => scriptTerminals.delete(key))),
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not end a project script on stop", {
+                    threadId,
+                    terminalId,
+                    cause,
+                  }),
+                ),
+              )
+            : Effect.void,
+        { concurrency: 8, discard: true },
+      );
+    }),
+  );
 
   const observeTerminalCompletion = Effect.fn("ProjectSetupScriptRunner.observeTerminalCompletion")(
     function* (input: {
@@ -305,6 +341,7 @@ export const make = Effect.gen(function* () {
        */
       readonly echoedWrapperLines: ReadonlyArray<string>;
       readonly onOutputLine: ((line: string) => Effect.Effect<void>) | undefined;
+      readonly onSettled: () => void;
     }) {
       const startedAtMs = yield* Clock.currentTimeMillis;
       const done = yield* Deferred.make<ProjectSetupScriptCompletion>();
@@ -322,6 +359,7 @@ export const make = Effect.gen(function* () {
         Effect.suspend(() => {
           if (settled) return Effect.void;
           settled = true;
+          input.onSettled();
           return Clock.currentTimeMillis.pipe(
             Effect.flatMap((nowMs) =>
               Deferred.succeed(done, {
@@ -473,6 +511,7 @@ export const make = Effect.gen(function* () {
       ...(input.projectCwd === undefined ? {} : { projectCwd: input.projectCwd }),
     };
     // A thread whose origin cannot be read might be a link's: run nothing.
+    yield* runGate.check;
     const thread = yield* threads.getThreadShell(ThreadId.make(input.threadId)).pipe(
       Effect.mapError(
         (cause) =>
@@ -574,6 +613,7 @@ export const make = Effect.gen(function* () {
     const observe = input.observeCompletion;
     const completionToken = observe ? (yield* random.uuidV4()).replaceAll("-", "") : null;
     const echoedWrapperLines: string[] = [];
+    const terminalKey = `${input.threadId}\0${terminalId}`;
     // Subscribe before opening so neither startup activity nor the sentinel can race the listeners.
     const observed =
       observe && completionToken
@@ -584,6 +624,7 @@ export const make = Effect.gen(function* () {
             sentinelPattern: completionSentinelPattern(completionToken),
             echoedWrapperLines,
             onOutputLine: observe.onOutputLine,
+            onSettled: () => scriptTerminals.delete(terminalKey),
           })
         : undefined;
     const readiness = yield* watchShellReadiness({
@@ -621,6 +662,11 @@ export const make = Effect.gen(function* () {
           ),
         );
       const { shell } = opened;
+      scriptTerminals.set(terminalKey, {
+        threadId: input.threadId,
+        terminalId,
+        observed: observed !== undefined,
+      });
       if (shell === null) {
         yield* observed?.abandon() ?? Effect.void;
         return { completionShell: null, commandLine: null, shellPid: null };
@@ -675,11 +721,22 @@ export const make = Effect.gen(function* () {
                 ? `\x1b[200~ ${commandLine.replaceAll("\r", "\n")}\x1b[201~\r`
                 : projectScriptTerminalInput(commandLine),
           };
+          // A stop can land while the shell starts.
           if (input.canWriteCommand === undefined) {
+            if (yield* isStopped) {
+              yield* observed?.abandon(true) ?? Effect.void;
+              return false;
+            }
             yield* terminalManager.write(writeInput);
             return true;
           }
-          const written = yield* terminalManager.writeAuthorized(writeInput, input.canWriteCommand);
+          const canWrite = input.canWriteCommand;
+          const written = yield* terminalManager.writeAuthorized(
+            writeInput,
+            Effect.flatMap(isStopped, (stopped) =>
+              stopped ? Effect.succeed(false) : canWrite,
+            ),
+          );
           if (!written) yield* observed?.abandon(true) ?? Effect.void;
           return written;
         }),
