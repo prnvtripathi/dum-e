@@ -240,6 +240,7 @@ export const make = Effect.gen(function* () {
       threadPreviews: true,
       nightReport: true,
       projectNotes: true,
+      decisionLog: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,

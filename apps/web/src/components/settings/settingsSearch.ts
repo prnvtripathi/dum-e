@@ -31,6 +31,7 @@ export type SettingsPath =
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/deny-list"
+  | "/settings/decision-log"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -111,6 +112,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
   "/settings/deny-list": msg("Deny list"),
+  "/settings/decision-log": msg("Decision log"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -157,6 +159,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/providers",
       "/settings/tools",
       "/settings/deny-list",
+      "/settings/decision-log",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -561,6 +564,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
     environmentOnly: true,
     scope: "environment-defaults",
+  },
+  {
+    id: "decision-log",
+    title: msg("Decision log"),
+    to: "/settings/decision-log",
+    searchTerms: [msg("approvals audit history who allowed denied blocked export")],
   },
   {
     id: "deny-list-force-push",
@@ -1771,6 +1780,7 @@ const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id,
 
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
   "/settings/diagnostics": "environment",
+  "/settings/decision-log": "environment",
   "/settings/projects": "project",
   "/settings/general": null,
   "/settings/appearance": null,

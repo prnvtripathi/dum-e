@@ -31,7 +31,7 @@ export type DenyListVerdict =
 
 const ALLOWED: DenyListVerdict = { allowed: true };
 
-const GROUP_NAMES: Record<DenyListGroup, string> = {
+export const GROUP_NAMES: Record<DenyListGroup, string> = {
   "force-push": "force push",
   "protected-branches": "protected branches",
   "destroy-infrastructure": "destroying infrastructure",

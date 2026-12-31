@@ -8,6 +8,7 @@ import * as NodeURL from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 
 import { codexToolActions } from "./codexHook.ts";
+import { readCodexBlock } from "./codexBlock.ts";
 import { codexHookCommand } from "./codexLaunch.ts";
 
 const entrypoint = NodeURL.fileURLToPath(new URL("../bin.ts", import.meta.url));
@@ -45,6 +46,11 @@ describe("Codex hook program", () => {
     const denied = await answer(bash("git push --force origin feature"));
     expect(denied.code).toBe(2);
     expect(denied.stderr).toContain("force push");
+    // What the decision log reads back from Codex's `hook/completed` feedback.
+    expect(readCodexBlock(denied.stderr)).toEqual({
+      group: "force-push",
+      call: "git push --force origin feature",
+    });
     expect(await answer(bash("git push origin feature"))).toEqual({
       code: 0,
       stderr: "",

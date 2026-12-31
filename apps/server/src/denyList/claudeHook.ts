@@ -1,5 +1,5 @@
 import type { HookCallback, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
-import type { DenyListSettings } from "@dume/contracts/denyList";
+import type { DenyListGroup, DenyListSettings } from "@dume/contracts/denyList";
 
 import {
   checkDenyList,
@@ -65,21 +65,29 @@ export const makeClaudeDenyListHook =
     readonly readGroups: () => Promise<DenyListSettings>;
     readonly facts: DenyListFacts;
     readonly onError: (cause: unknown) => void;
+    /** Told of each call denied by a rule, for the decision log. Never changes the answer. */
+    readonly onBlock?: (action: DenyListAction, group: DenyListGroup | undefined) => void;
   }): HookCallback =>
   async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    let actions: ReadonlyArray<DenyListAction> = [];
     try {
-      const actions = claudeToolActions(input);
+      actions = claudeToolActions(input);
       if (actions.length === 0) return {};
       const groups = await options.readGroups();
       for (const action of actions) {
         const verdict = await checkDenyList(action, groups, options.facts);
-        if (!verdict.allowed) return denial(denyListMessage(verdict));
+        if (!verdict.allowed) {
+          options.onBlock?.(action, verdict.group);
+          return denial(denyListMessage(verdict));
+        }
       }
       return {};
     } catch (cause) {
       // Claude runs the tool when a callback throws.
       options.onError(cause);
+      const [first] = actions;
+      if (first !== undefined) options.onBlock?.(first, undefined);
       return denial("Dum-E could not check this call against its deny list, so it was blocked.");
     }
   };

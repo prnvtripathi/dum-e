@@ -159,6 +159,9 @@ import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironm
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { readCodexBlock } from "../../denyList/codexBlock.ts";
+import * as DecisionLog from "../../decisionLog/DecisionLog.ts";
+import { denyListDecision } from "../../decisionLog/denyListDecision.ts";
 import * as DenyList from "../../denyList/DenyList.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import {
@@ -2652,6 +2655,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const recordDecision = yield* DecisionLog.recorder;
   // The elicitation handler shows Dum-E's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const { denyList } = adapterOptions;
@@ -6753,6 +6757,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 .map((entry) => terminalOutputPlainText(entry.text).trim())
                 .filter(Boolean)
                 .join("\n");
+            // Only Dum-E's own hook arrives as a session flag, so only its blocks are recorded.
+            if (
+              payload.run.status === "blocked" &&
+              payload.run.eventName === "preToolUse" &&
+              payload.run.source === "sessionFlags"
+            ) {
+              const { group, call } = readCodexBlock(entryText("feedback"));
+              yield* recordDecision(denyListDecision(context.projectionThreadId, call, group));
+            }
             const source = payload.run.source === undefined ? "" : ` (${payload.run.source})`;
             const hookLabel = `${payload.run.eventName} hook${source}`;
             const warning = entryText("warning");

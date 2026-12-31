@@ -52,6 +52,8 @@ export const isAutomaticWake = (
 
 export interface RunLimitHit {
   readonly limit: RunLimit;
+  /** The limit and its value, as the decision log names it. */
+  readonly label: string;
   readonly title: string;
   readonly detail: string;
   /** The agent limit's detail for a message that waits, where `detail` answers a caller. */
@@ -66,24 +68,28 @@ const describeRunLimit = (limit: RunLimit, settings: RunLimitsSettings): RunLimi
     case "time":
       return {
         limit,
+        label: `Working time, ${count(settings.workingMinutes, "minute")}`,
         title: "Working time limit reached",
         detail: `This thread worked for ${count(settings.workingMinutes, "minute")} since your last message, which is the limit. ${ASK}`,
       };
     case "turns":
       return {
         limit,
+        label: `Turns without you, ${count(settings.turns, "turn")}`,
         title: "Turn limit reached",
         detail: `${count(settings.turns, "turn")} started without you since your last message, which is the limit. ${ASK}`,
       };
     case "tokens":
       return {
         limit,
+        label: `Tokens, ${count(settings.tokens, "token")}`,
         title: "Token limit reached",
         detail: `This thread used ${count(settings.tokens, "token")} or more since your last message, which is the limit. ${ASK}`,
       };
     case "agents":
       return {
         limit,
+        label: `Agents at once, ${count(settings.agents, "agent")}`,
         title: "Agent limit reached",
         detail: `${count(settings.agents, "agent")} already running on this server, which is the limit. Start this again when one finishes, or change the limit in Settings.`,
         waitingDetail: `${count(settings.agents, "agent")} already running on this server, which is the limit. This thread goes on by itself when one finishes, or change the limit in Settings.`,

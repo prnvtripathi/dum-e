@@ -41,6 +41,7 @@ import { Route as ChatSettingsGeneralRouteImport } from './routes/_chat.settings
 import { Route as ChatSettingsDiffsRouteImport } from './routes/_chat.settings.diffs'
 import { Route as ChatSettingsDiagnosticsRouteImport } from './routes/_chat.settings.diagnostics'
 import { Route as ChatSettingsDenyListRouteImport } from './routes/_chat.settings.deny-list'
+import { Route as ChatSettingsDecisionLogRouteImport } from './routes/_chat.settings.decision-log'
 import { Route as ChatSettingsConnectionsRouteImport } from './routes/_chat.settings.connections'
 import { Route as ChatSettingsChatRouteImport } from './routes/_chat.settings.chat'
 import { Route as ChatSettingsBrowserRouteImport } from './routes/_chat.settings.browser'
@@ -217,6 +218,11 @@ const ChatSettingsDenyListRoute = ChatSettingsDenyListRouteImport.update({
   path: '/deny-list',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsDecisionLogRoute = ChatSettingsDecisionLogRouteImport.update({
+  id: '/decision-log',
+  path: '/decision-log',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsConnectionsRoute = ChatSettingsConnectionsRouteImport.update({
   id: '/connections',
   path: '/connections',
@@ -300,6 +306,7 @@ export interface FileRoutesByFullPath {
   '/settings/browser': typeof ChatSettingsBrowserRoute
   '/settings/chat': typeof ChatSettingsChatRoute
   '/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/settings/decision-log': typeof ChatSettingsDecisionLogRoute
   '/settings/deny-list': typeof ChatSettingsDenyListRoute
   '/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -344,6 +351,7 @@ export interface FileRoutesByTo {
   '/settings/browser': typeof ChatSettingsBrowserRoute
   '/settings/chat': typeof ChatSettingsChatRoute
   '/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/settings/decision-log': typeof ChatSettingsDecisionLogRoute
   '/settings/deny-list': typeof ChatSettingsDenyListRoute
   '/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -390,6 +398,7 @@ export interface FileRoutesById {
   '/_chat/settings/browser': typeof ChatSettingsBrowserRoute
   '/_chat/settings/chat': typeof ChatSettingsChatRoute
   '/_chat/settings/connections': typeof ChatSettingsConnectionsRoute
+  '/_chat/settings/decision-log': typeof ChatSettingsDecisionLogRoute
   '/_chat/settings/deny-list': typeof ChatSettingsDenyListRoute
   '/_chat/settings/diagnostics': typeof ChatSettingsDiagnosticsRoute
   '/_chat/settings/diffs': typeof ChatSettingsDiffsRoute
@@ -436,6 +445,7 @@ export interface FileRouteTypes {
     | '/settings/browser'
     | '/settings/chat'
     | '/settings/connections'
+    | '/settings/decision-log'
     | '/settings/deny-list'
     | '/settings/diagnostics'
     | '/settings/diffs'
@@ -480,6 +490,7 @@ export interface FileRouteTypes {
     | '/settings/browser'
     | '/settings/chat'
     | '/settings/connections'
+    | '/settings/decision-log'
     | '/settings/deny-list'
     | '/settings/diagnostics'
     | '/settings/diffs'
@@ -525,6 +536,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/browser'
     | '/_chat/settings/chat'
     | '/_chat/settings/connections'
+    | '/_chat/settings/decision-log'
     | '/_chat/settings/deny-list'
     | '/_chat/settings/diagnostics'
     | '/_chat/settings/diffs'
@@ -782,6 +794,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsDenyListRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/decision-log': {
+      id: '/_chat/settings/decision-log'
+      path: '/decision-log'
+      fullPath: '/settings/decision-log'
+      preLoaderRoute: typeof ChatSettingsDecisionLogRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/connections': {
       id: '/_chat/settings/connections'
       path: '/connections'
@@ -871,6 +890,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsBrowserRoute: typeof ChatSettingsBrowserRoute
   ChatSettingsChatRoute: typeof ChatSettingsChatRoute
   ChatSettingsConnectionsRoute: typeof ChatSettingsConnectionsRoute
+  ChatSettingsDecisionLogRoute: typeof ChatSettingsDecisionLogRoute
   ChatSettingsDenyListRoute: typeof ChatSettingsDenyListRoute
   ChatSettingsDiagnosticsRoute: typeof ChatSettingsDiagnosticsRoute
   ChatSettingsDiffsRoute: typeof ChatSettingsDiffsRoute
@@ -900,6 +920,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsBrowserRoute: ChatSettingsBrowserRoute,
   ChatSettingsChatRoute: ChatSettingsChatRoute,
   ChatSettingsConnectionsRoute: ChatSettingsConnectionsRoute,
+  ChatSettingsDecisionLogRoute: ChatSettingsDecisionLogRoute,
   ChatSettingsDenyListRoute: ChatSettingsDenyListRoute,
   ChatSettingsDiagnosticsRoute: ChatSettingsDiagnosticsRoute,
   ChatSettingsDiffsRoute: ChatSettingsDiffsRoute,

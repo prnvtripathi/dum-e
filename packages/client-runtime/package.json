@@ -149,6 +149,7 @@
     "./state/presentation": "./src/state/presentation.ts",
     "./state/deny-list": "./src/state/denyList.ts",
     "./state/project-notes": "./src/state/projectNotes.ts",
+    "./state/decision-log": "./src/state/decisionLog.ts",
     "./state/run-stop": "./src/state/runStop.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",

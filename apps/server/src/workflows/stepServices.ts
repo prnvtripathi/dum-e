@@ -1,5 +1,6 @@
 // What a step's own code may use besides plain Effect: state shared between runs, and a way to
 // wake a run that waits. Both touch the world, so they are for inside `step` and `onEnd`.
+import { DecisionActor } from "../decisionLog/DecisionActor.ts";
 import type { WorkflowRunSubject } from "@dume/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -295,7 +296,9 @@ export const forStep = (
         }),
         withdraw: Effect.fn("Runs.withdraw")(function* (target, wait, reason) {
           const engine = yield* engineOf(link);
-          return yield* engine.withdraw(target, wait, { by: `run ${runId}`, reason });
+          return yield* engine
+            .withdraw(target, wait, { by: `run ${runId}`, reason })
+            .pipe(Effect.provideService(DecisionActor, { kind: "rule", name: "Workflow run" }));
         }),
         list: Effect.fn("Runs.list")(function* (filter) {
           const engine = yield* engineOf(link);

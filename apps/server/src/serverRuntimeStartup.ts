@@ -10,6 +10,7 @@ import {
 } from "@dume/contracts/settings";
 import { replaceHiddenModel } from "@dume/shared/listedModels";
 import { resolveProjectSettings } from "@dume/shared/projectSettings";
+import { DecisionActor } from "./decisionLog/DecisionActor.ts";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Clock from "effect/Clock";
@@ -123,9 +124,11 @@ export const makeCommandGate = Effect.gen(function* () {
     }
 
     const result = yield* Deferred.make<A, E | ServerRuntimeStartupError>();
+    // The worker runs it in its own fiber, which knows nothing of who asked.
+    const actor = yield* DecisionActor;
     yield* Queue.offer(commandQueue, {
       run: Deferred.await(commandReady).pipe(
-        Effect.flatMap(() => effect),
+        Effect.flatMap(() => Effect.provideService(effect, DecisionActor, actor)),
         Effect.exit,
         Effect.flatMap((exit) => settleQueuedCommand(result, exit)),
       ),

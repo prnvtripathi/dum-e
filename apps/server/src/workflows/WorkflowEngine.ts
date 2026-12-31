@@ -1,5 +1,7 @@
 // The workflow service on Effect's workflow engine. Loaded only when workflows are enabled: the
 // engine's modules are not worth their load time on a server that registers none.
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
+import { workflowDecision } from "../decisionLog/workflowDecision.ts";
 import * as Cause from "effect/Cause";
 import * as ClusterWorkflowEngine from "effect/cluster/ClusterWorkflowEngine";
 import * as EntityAddress from "effect/cluster/EntityAddress";
@@ -146,6 +148,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     () => unavailableNightData,
   );
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
+  const recordDecision = yield* DecisionLog.recorder;
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const scope = yield* Scope.Scope;
@@ -1126,6 +1129,19 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
     });
+  /** A question someone answered or took back; other waits are not decisions. */
+  const decided = (
+    wait: { readonly run_id: string; readonly token: string; readonly request_json: string | null },
+    decision: { readonly outcome: "answered" | "withdrawn"; readonly answer: unknown },
+  ) =>
+    wait.request_json === null
+      ? Effect.void
+      : recordDecision(
+          workflowDecision(
+            { runId: wait.run_id, token: wait.token, request: wait.request_json },
+            decision,
+          ),
+        );
   /** With `grant`, the pool letting a queued step in; nothing else wakes one. */
   const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
     address: Parameters<Workflows["Service"]["signal"]>[0],
@@ -1170,6 +1186,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         });
       }
       if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
+        yield* decided(wait, { outcome: "answered", answer: value });
         yield* wake(wait, answered ?? woke);
         return "delivered" as const;
       }
@@ -1205,6 +1222,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, answered);
       if (outcome === "delivered") {
+        yield* decided(late, { outcome: "answered", answer: value });
         yield* wake(late, answered);
         return "delivered" as const;
       }
@@ -1255,6 +1273,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         withdrawn: { by: options.by, reason: options.reason ?? null },
       };
       if (!(yield* store.waitSignalled(runId, name, woke))) return "not_open" as const;
+      yield* decided(wait, { outcome: "withdrawn", answer: options.reason });
       yield* wake(wait, woke);
       return "withdrawn" as const;
     },
@@ -1271,6 +1290,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
       if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) continue;
+      yield* decided(wait, { outcome: "answered", answer: value });
       yield* wake(wait, woke);
       woken++;
     }

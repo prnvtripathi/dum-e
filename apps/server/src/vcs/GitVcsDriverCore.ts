@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- index swaps hold Git's lock, review copies need ctime, and checkout defaults read host CPU parallelism
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
+import { pushAnywayDecision, pushBlockedDecision } from "../decisionLog/pushDecision.ts";
 import { graphemePrefix } from "@dume/shared/graphemes";
 import * as NodeBuffer from "node:buffer";
 import * as NodeFS from "node:fs";
@@ -1710,6 +1712,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
+  const recordDecision = yield* DecisionLog.recorder;
   const serviceScope = yield* Effect.scope;
   // Keyed by worktree path: a refresh writes beside the index, so removal stops it first.
   const indexRefreshes = yield* FiberMap.make<string>();
@@ -2063,6 +2066,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.catchDefect(() => Effect.fail(failed("The scan stopped unexpectedly."))),
     );
     if (scanned._tag === "push") return scanned;
+    yield* recordDecision(pushBlockedDecision(input.cwd, input.args, scanned.scan));
     return yield* new GitCommandError({
       ...gitCommandContext(input),
       reason: "push_secrets_found",
@@ -2261,6 +2265,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             stdoutLength: stdout.text.length,
             stderrLength: stderr.text.length,
           });
+        }
+
+        if (exitCode === 0 && scanned?.allowed !== undefined) {
+          yield* recordDecision(
+            pushAnywayDecision(commandInput.cwd, commandInput.args, scanned.allowed),
+          );
         }
 
         if (exitCode === 0 && scanned?.fullScanKey) {

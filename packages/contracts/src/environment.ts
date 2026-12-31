@@ -116,6 +116,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   nightReport: Schema.optionalKey(Schema.Boolean),
   /** Serves the `projectNotes.*` calls; the Overview asks to update where absent. */
   projectNotes: Schema.optionalKey(Schema.Boolean),
+  /** Serves `decisionLog.list`; Settings asks to update where absent. */
+  decisionLog: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),

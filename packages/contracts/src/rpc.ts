@@ -370,6 +370,7 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
+import { DecisionLogError, DecisionLogListInput, DecisionLogListResult } from "./decisionLog.ts";
 import {
   ProjectNote,
   ProjectNotesDeleteInput,
@@ -762,6 +763,7 @@ export const WS_METHODS = {
   projectNotesList: "projectNotes.list",
   projectNotesSave: "projectNotes.save",
   projectNotesDelete: "projectNotes.delete",
+  decisionLogList: "decisionLog.list",
   runStopStop: "runStop.stop",
   runStopRelease: "runStop.release",
   subscribeRunStop: "subscribeRunStop",
@@ -2399,6 +2401,12 @@ const WsProjectNotesDeleteRpc = Rpc.make(WS_METHODS.projectNotesDelete, {
   error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
 });
 
+const WsDecisionLogListRpc = Rpc.make(WS_METHODS.decisionLogList, {
+  payload: DecisionLogListInput,
+  success: DecisionLogListResult,
+  error: Schema.Union([DecisionLogError, EnvironmentAuthorizationError]),
+});
+
 const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
   payload: RunStopInput,
   success: RunStopResult,
@@ -2865,6 +2873,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectNotesListRpc,
   WsProjectNotesSaveRpc,
   WsProjectNotesDeleteRpc,
+  WsDecisionLogListRpc,
   WsRunStopStopRpc,
   WsRunStopReleaseRpc,
   WsSubscribeRunStopRpc,

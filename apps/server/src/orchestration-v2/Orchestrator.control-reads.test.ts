@@ -42,6 +42,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@dume/shared/Quiescence";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
@@ -488,7 +489,37 @@ it.effect(
           },
         ],
       );
-    }).pipe(Effect.provide(layerTest)),
+      // The same command again answers from its receipt and must not be logged twice.
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId: RuntimeRequestId.make("child"),
+        decision: "decline",
+        feedback,
+      });
+      const log = yield* DecisionLog.DecisionLog;
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete:approval-feedback"),
+        threadId,
+      });
+      yield* log.drain;
+      assert.deepEqual(
+        (yield* log.list({})).entries.map((entry) => [
+          entry.kind,
+          entry.outcome,
+          entry.threadTitle,
+          entry.threadExists,
+          entry.actor.kind,
+        ]),
+        [["approval", "denied", "Parent", false, "unknown"]],
+      );
+    }).pipe(
+      Effect.provide(
+        layerTest.pipe(Layer.provideMerge(DecisionLog.layer), Layer.provideMerge(layerDatabase)),
+      ),
+    ),
 );
 
 it.effect("a change to a thread's tool overrides waits for its work and replaces its session", () =>
