@@ -94,7 +94,7 @@ const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
  * Dev servers run from source keep a free ACP agent that replays recorded turns, so UI checks
  * need no paid model. Bundled servers, such as desktop dev, have no agent script and skip it.
  */
-const seedDevReplayInstance = Effect.fn("ProviderInstanceRegistryHydration.seedDevReplayInstance")(
+export const seedDevReplayInstance = Effect.fn("ProviderInstanceRegistryHydration.seedDevReplayInstance")(
   function* () {
     const config = yield* ServerConfig.ServerConfig;
     if (config.devUrl === undefined) return;

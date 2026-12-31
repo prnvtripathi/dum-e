@@ -6,16 +6,19 @@ import {
   SecretProviderKind,
   type ServerSettings,
 } from "@dume/contracts/settings";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
+import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
   deriveProviderInstanceConfigMap,
   layerSettingsWatcher,
+  seedDevReplayInstance,
 } from "./ProviderInstanceRegistryHydration.ts";
 import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
 
@@ -106,5 +109,32 @@ describe("layerSettingsWatcher", () => {
         yield* change(yield* settings.updateSettings({ secretProviders: provider("Renamed") }));
         expect(reloads()).toBe(1);
       }).pipe(Effect.scoped, Effect.provide(ServerSettingsService.layerTest())),
+  );
+});
+
+describe("seedDevReplayInstance", () => {
+  const seeded = (devUrl: URL | undefined) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      yield* seedDevReplayInstance().pipe(
+        Effect.provideService(ServerConfig.ServerConfig, { ...config, devUrl }),
+      );
+      const settings = yield* (yield* ServerSettingsService).getSettings;
+      return settings.providerInstances[ProviderInstanceId.make("devReplay")];
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest(),
+          ServerConfig.layerTest(process.cwd(), { prefix: "dume-dev-replay-seed-" }),
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    );
+
+  // Replay runs scripts that write and commit, so no installed server may offer it.
+  effectIt.effect("adds the Replay agent to dev servers only", () =>
+    Effect.gen(function* () {
+      expect(yield* seeded(undefined)).toBeUndefined();
+      expect((yield* seeded(new URL("http://127.0.0.1:5733")))?.displayName).toBe("Replay (dev)");
+    }),
   );
 });
