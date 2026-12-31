@@ -9,8 +9,7 @@ import { buildOverview, nextOverviewRow, overviewWalkOrder, type OverviewRow } f
 
 const environmentId = EnvironmentId.make("env");
 const NOW = "2026-06-20T12:00:00.000Z";
-const hoursAgo = (hours: number) =>
-  DateTime.makeUnsafe(Date.parse(NOW) - hours * 60 * 60 * 1000);
+const hoursAgo = (hours: number) => DateTime.makeUnsafe(Date.parse(NOW) - hours * 60 * 60 * 1000);
 
 function shell(id: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) {
   const threadId = ThreadId.make(id);
@@ -126,7 +125,10 @@ describe("buildOverview", () => {
   });
 
   it("drops a run completed 25 hours before now and keeps one completed 23 hours before", () => {
-    const result = overview(shell("old", run("completed", 25)), shell("recent", run("completed", 23)));
+    const result = overview(
+      shell("old", run("completed", 25)),
+      shell("recent", run("completed", 23)),
+    );
     expect(ids(result.done)).toEqual(["recent"]);
   });
 

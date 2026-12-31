@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@dume/contracts/environment";
+import * as DateTime from "effect/DateTime";
 
 import {
   resolveThreadWorkingStartedAt,
@@ -41,10 +42,7 @@ type Placement = { readonly section: keyof Overview; readonly row: OverviewRow }
 
 function place(thread: EnvironmentThreadShell, now: string): Placement | null {
   if (thread.archivedAt !== null || thread.deletedAt !== null) return null;
-  if (
-    thread.lineage.relationshipToParent === "subagent" ||
-    thread.lineage.sideChat === true
-  ) {
+  if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
     return null;
   }
 
@@ -66,7 +64,7 @@ function place(thread: EnvironmentThreadShell, now: string): Placement | null {
         "needsYou",
         status,
         asked
-          ? new Date(asked.createdAt.epochMilliseconds).toISOString()
+          ? DateTime.formatIso(asked.createdAt)
           : (thread.pendingUserInputAt ?? completedAt ?? thread.updatedAt),
       );
     }
