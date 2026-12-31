@@ -5,6 +5,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { type M, T, useGT, useMessages } from "gt-react";
 import { PanelLeftCloseIcon, PanelLeftIcon } from "lucide-react";
 import * as React from "react";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { Input, type InputProps } from "~/components/ui/input";
@@ -796,7 +797,32 @@ function SidebarInput({ className, ...props }: Omit<InputProps, "unstyled" | "va
   );
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
+/** A notice every page shows above its content, such as a server-wide state. */
+const SidebarInsetNoticeContext = React.createContext<React.ReactNode>(null);
+
+/**
+ * Draws a notice above an area's content and publishes its height as `--notice-height` on the
+ * area, for controls positioned against the window, which the notice does not push down.
+ */
+function AreaNotice({ children }: { children: React.ReactNode }) {
+  const [measureRef] = React.useState(
+    () => (element: HTMLDivElement | null) =>
+      element === null
+        ? undefined
+        : observeResize(element, ([entry]) => {
+            const height = entry?.borderBoxSize[0]?.blockSize ?? element.offsetHeight;
+            element.parentElement?.style.setProperty("--notice-height", `${height}px`);
+          }),
+  );
+  return (
+    <div ref={measureRef} className="shrink-0">
+      {children}
+    </div>
+  );
+}
+
+function SidebarInset({ className, children, ...props }: React.ComponentProps<"main">) {
+  const notice = React.use(SidebarInsetNoticeContext);
   return (
     <main
       className={cn(
@@ -806,7 +832,10 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
       )}
       data-slot="sidebar-inset"
       {...props}
-    />
+    >
+      {notice ? <AreaNotice>{notice}</AreaNotice> : null}
+      {children}
+    </main>
   );
 }
 
@@ -1041,6 +1070,7 @@ function SidebarMenuSubButton({
 }
 
 export {
+  AreaNotice,
   SidebarInput,
   Sidebar,
   SidebarContent,
@@ -1048,6 +1078,7 @@ export {
   SidebarGroup,
   SidebarHeader,
   SidebarInset,
+  SidebarInsetNoticeContext,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
