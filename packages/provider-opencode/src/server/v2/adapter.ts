@@ -936,6 +936,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
+  yield* host.denyList?.forget(instanceId) ?? Effect.void;
+  const denyRulesAccepted = host.denyList?.accepted(instanceId) ?? Effect.void;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
@@ -5467,7 +5469,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             .filter((name) => !mcpServers.includes(name)),
           disabledSkills: tools?.disabledSkills ?? [],
         },
-        host.denyList === undefined ? [] : yield* host.denyList.textRules(instanceId, "2.x"),
+        host.denyList === undefined ? [] : yield* host.denyList.textRules("2.x"),
       );
     });
 
@@ -5481,6 +5483,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.rules = rules;
       }
+      // Rules left unchanged were taken when they were sent.
+      yield* denyRulesAccepted;
       state.policy = policy;
     });
 
@@ -6686,6 +6690,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             model,
             permissions,
           });
+          yield* denyRulesAccepted;
           const createdAt = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
             ...(threadInput.existingProviderThread ?? {

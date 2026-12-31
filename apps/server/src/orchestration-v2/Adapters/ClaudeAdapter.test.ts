@@ -105,6 +105,8 @@ import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
+import * as DenyList from "../../denyList/DenyList.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -2242,6 +2244,50 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       yield* fileSystem.makeDirectory(remoteFile);
       assert.equal((yield* openWith()).permissionMode, "auto");
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    ["the --bare launch argument", "--bare", {}, "not-enforced"],
+    ["CLAUDE_CODE_SIMPLE", "", { CLAUDE_CODE_SIMPLE: " Yes " }, "not-enforced"],
+    ["a settings env", `--settings '{"env":{"CLAUDE_CODE_SIMPLE":"1"}}'`, {}, "not-enforced"],
+    ["CLAUDE_CODE_SIMPLE off", "", { CLAUDE_CODE_SIMPLE: "0" }, "blocked"],
+  ] as const)("claims the deny list for %s only if its callback runs", ([, args, env, state]) =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const h = yield* makeClaudeHarness({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: args },
+        environment: env,
+      });
+      for (const text of ["Hello.", "Again."]) {
+        yield* h.startTurn(text);
+        yield* h.finishTurn();
+      }
+      const status = yield* denyList.status(
+        ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        ProviderDriverKind.make("claudeAgent"),
+      );
+      assert.equal(status?.["force-push"].state, state);
+      const notices = h.harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "system_notice" && turnItem.title === "Deny list not enforced"
+            ? [turnItem]
+            : [],
+        );
+      assert.lengthOf(notices, state === "blocked" ? 0 : 1);
+      if (state !== "blocked") {
+        assert.equal(notices[0]!.level, "warning");
+        assert.include(notices[0]!.message, "Claude was started in bare mode");
+      }
+    }).pipe(
+      Effect.provide(
+        DenyList.layer.pipe(
+          Layer.provideMerge(Layer.merge(layerAdapterTest, ServerSettings.layerTest())),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "claude-deny-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    ),
   );
 
   it.effect("blocks deny-listed tool calls in every mode, for subagents and after a switch", () =>
