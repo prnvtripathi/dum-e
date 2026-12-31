@@ -128,6 +128,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   denyList: Schema.optionalKey(Schema.Boolean),
   /** Serves Stop everything and its release. */
   runStop: Schema.optionalKey(Schema.Boolean),
+  /** Serves `subscribeDenyListStatus`. */
+  denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),
   /** Settings patches take `{ update }` text generator entries; older servers reject them. */
   textGeneratorUpdates: Schema.optionalKey(Schema.Boolean),

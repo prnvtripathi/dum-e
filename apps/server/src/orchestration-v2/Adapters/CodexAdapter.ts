@@ -2656,11 +2656,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const { denyList } = adapterOptions;
   if (denyList !== undefined) {
-    const reason =
-      denyList.codexHookCommand === undefined
-        ? DenyList.CODEX_ON_WINDOWS
-        : "Not checked yet. Dum-E checks when a Codex turn starts.";
-    yield* denyList.report(adapterOptions.instanceId, DenyList.notEnforced(reason));
+    // On Windows there is no hook to check. Elsewhere nothing is known until a turn starts.
+    if (denyList.codexHookCommand === undefined) {
+      yield* denyList.report(
+        adapterOptions.instanceId,
+        CODEX_PROVIDER,
+        DenyList.notEnforced(DenyList.CODEX_ON_WINDOWS),
+      );
+    } else {
+      yield* denyList.forget(adapterOptions.instanceId);
+    }
   }
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
@@ -2725,6 +2730,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                 ),
               );
+        // Opened first, so it closes after the checks that record into it are interrupted.
+        const denyListSession =
+          denyList === undefined
+            ? undefined
+            : yield* denyList.openSession(adapterOptions.instanceId, CODEX_PROVIDER);
         if (denyList !== undefined) yield* denyList.writeSwitches;
         const client = yield* clientFactory.open({
           ...(denyList?.codexHookCommand === undefined
@@ -3627,11 +3637,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const unprotectedThreads = new Set<ThreadId>();
         // Asked on each turn: a project's Codex config can turn hooks off between two of them.
         const confirmDenyList = (context: ActiveCodexTurnContext) => {
-          if (denyList === undefined) return Effect.void;
+          if (denyList === undefined || denyListSession === undefined) return Effect.void;
           const cwd = context.input.runtimePolicy.cwd ?? adapterOptions.serverConfig.cwd;
           return denyList
             .confirmCodex({
-              instanceId: adapterOptions.instanceId,
+              session: denyListSession,
               cwd,
               withoutHook: client.startedWithoutDenyListHook === true,
               hooks: client

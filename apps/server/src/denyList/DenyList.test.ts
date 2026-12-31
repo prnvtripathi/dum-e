@@ -4,12 +4,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
-import { ProviderInstanceId } from "@dume/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as ServerConfig from "../config.ts";
@@ -19,6 +24,7 @@ import * as DenyList from "./DenyList.ts";
 
 const instance = ProviderInstanceId.make("codex");
 const cwd = "/work";
+const codex = ProviderDriverKind.make("codex");
 
 const layerOn = (host: Layer.Layer<never>) =>
   DenyList.layer.pipe(
@@ -28,6 +34,18 @@ const layerOn = (host: Layer.Layer<never>) =>
     Layer.provideMerge(NodeServices.layer),
   );
 const layer = layerOn(Layer.empty);
+
+const session = Effect.gen(function* () {
+  const denyList = yield* DenyList.DenyList;
+  const scope = yield* Scope.make();
+  const opened = yield* denyList.openSession(instance, codex).pipe(Scope.provide(scope));
+  return { ...opened, close: Scope.close(scope, Exit.void), opened };
+});
+
+const forcePush = Effect.gen(function* () {
+  const denyList = yield* DenyList.DenyList;
+  return yield* denyList.status(instance, codex);
+}).pipe(Effect.map((status) => status?.["force-push"]));
 
 const listing = (
   command: string | undefined,
@@ -49,11 +67,49 @@ const listing = (
   } as unknown as CodexSchema.V2HooksListResponse);
 
 describe("DenyList", () => {
+  it.live("claims nothing for an agent that has not confirmed it, and follows changes", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const claude = ProviderDriverKind.make("claudeAgent");
+      const rows = [
+        { instanceId: ProviderInstanceId.make("claude"), driverKind: claude },
+        {
+          instanceId: ProviderInstanceId.make("agy"),
+          driverKind: ProviderDriverKind.make("antigravity"),
+        },
+      ];
+      const seen = yield* Queue.unbounded<ReadonlyArray<string | null>>();
+      yield* denyList.statusStream(Stream.make(rows)).pipe(
+        Stream.runForEach(({ providers }) =>
+          Queue.offer(
+            seen,
+            providers.map((row) => row.status?.["force-push"].state ?? null),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      expect(yield* Queue.take(seen)).toEqual([null, "not-enforced"]);
+
+      const blocked = DenyList.blockedExceptReads("reads");
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      expect(yield* Queue.take(seen)).toEqual(["blocked", "not-enforced"]);
+      // The same report again sends nothing, so the next row is the one after forgetting.
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      yield* denyList.forget(rows[0]!.instanceId);
+      expect(yield* Queue.take(seen)).toEqual([null, "not-enforced"]);
+
+      // A report from the agent an instance ID used to run says nothing about this one.
+      yield* denyList.report(rows[0]!.instanceId, claude, blocked);
+      expect(yield* denyList.status(rows[0]!.instanceId, codex)).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.live("reports Codex blocked only while it runs a trusted hook that answers", () =>
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
+      const { opened } = yield* session;
       const confirm = (hooks: Effect.Effect<CodexSchema.V2HooksListResponse, string>) =>
-        denyList.confirmCodex({ instanceId: instance, cwd, hooks });
+        denyList.confirmCodex({ session: opened, cwd, hooks });
       const command = denyList.codexHookCommand!;
 
       for (const hooks of [
@@ -64,74 +120,117 @@ describe("DenyList", () => {
         Effect.fail("no answer"),
       ]) {
         expect(yield* confirm(hooks)).toBeTypeOf("string");
-        expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+        expect((yield* denyList.status(instance, codex))?.["force-push"].state).toBe(
+          "not-enforced",
+        );
       }
 
       expect(yield* confirm(listing(command))).toBeUndefined();
-      const status = yield* denyList.status(instance);
+      const status = (yield* denyList.status(instance, codex))!;
       expect(status["force-push"]).toEqual({
         state: "partly",
         reason: "Text typed into a program that is already running is not checked.",
       });
       expect(status["credential-files"]).toMatchObject({
         state: "partly",
-        reason: expect.stringContaining("Only reads a command makes are checked."),
+        reason: expect.stringContaining("Review guides skip the check"),
       });
     }).pipe(Effect.provide(layer)),
   );
 
-  it.live("forgets a check that got no answer once another folder is confirmed", () =>
+  it.live("stays not enforced while any session is unprotected", () =>
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
       const command = denyList.codexHookCommand!;
-      yield* denyList.confirmCodex({
-        instanceId: instance,
-        cwd: "/once",
-        hooks: Effect.fail("timeout"),
-      });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
-      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+      const without = yield* session;
+      const silent = yield* session;
+      const off = yield* session;
+      const good = yield* session;
+      const confirm = (
+        from: typeof good,
+        folder: string,
+        hooks: Effect.Effect<CodexSchema.V2HooksListResponse, string>,
+      ) => denyList.confirmCodex({ session: from.opened, cwd: folder, hooks });
 
-      // A real answer stays until that folder answers otherwise.
       yield* denyList.confirmCodex({
-        instanceId: instance,
-        cwd: "/off",
+        session: without.opened,
+        cwd: "/a",
         hooks: listing(undefined),
+        withoutHook: true,
       });
-      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      yield* confirm(silent, "/b", Effect.fail("timeout"));
+      yield* confirm(off, "/gone", listing(undefined));
+      expect(yield* confirm(good, cwd, listing(command))).toBeUndefined();
+      expect(yield* forcePush).toEqual({
+        state: "not-enforced",
+        reason:
+          "In /a: Dum-E could not add its check when this Codex session started. Start a new session to try again.",
+      });
+
+      // A session that started without the hook stays unprotected for life.
+      yield* confirm(without, "/a", listing(command));
+      expect((yield* forcePush)?.state).toBe("not-enforced");
+      yield* without.close;
+      expect(yield* forcePush).toMatchObject({ reason: "In /b: Codex did not list its hooks." });
+
+      // Only the session that got no answer can settle it.
+      yield* confirm(good, cwd, listing(command));
+      expect((yield* forcePush)?.state).toBe("not-enforced");
+      yield* confirm(silent, "/b", listing(command));
+      expect(yield* forcePush).toMatchObject({
+        reason:
+          "In /gone: Codex is not running Dum-E's check. Its settings or launch arguments turn hooks off.",
+      });
+
+      // A folder that no longer exists goes with its session.
+      yield* off.close;
+      expect((yield* forcePush)?.state).toBe("partly");
     }).pipe(Effect.provide(layer)),
   );
 
-  it.live("does not keep a session that started without the hook as turned off", () =>
+  it.live("removes a switches file it cannot write, and says when it cannot do that either", () =>
     Effect.gen(function* () {
-      const denyList = yield* DenyList.DenyList;
-      const command = denyList.codexHookCommand!;
-      expect(
-        yield* denyList.confirmCodex({
-          instanceId: instance,
-          cwd: "/once",
-          hooks: listing(undefined),
-          withoutHook: true,
-        }),
-      ).toContain("started without it");
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
-      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
-    }).pipe(Effect.provide(layer)),
+      for (const canRemove of [true, false]) {
+        const broken = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.map(FileSystem.FileSystem, (files) => ({
+            ...files,
+            rename: () => Effect.die("disk full"),
+            remove: (...args: Parameters<typeof files.remove>) =>
+              canRemove ? files.remove(...args) : Effect.die("read only"),
+          })),
+        ).pipe(Layer.provide(NodeServices.layer));
+        yield* Effect.gen(function* () {
+          const denyList = yield* DenyList.DenyList;
+          const files = yield* FileSystem.FileSystem;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const switches = `${stateDir}/deny-list.json`;
+          yield* files.writeFileString(switches, `{"force-push":false}`);
+          const { opened } = yield* session;
+          yield* denyList.confirmCodex({
+            session: opened,
+            cwd,
+            hooks: listing(denyList.codexHookCommand),
+          });
+          yield* denyList.writeSwitches;
+          expect(yield* files.exists(switches)).toBe(!canRemove);
+          expect((yield* forcePush)?.state).toBe(canRemove ? "partly" : "not-enforced");
+        }).pipe(Effect.provide(layerOn(broken as Layer.Layer<never>)));
+      }
+    }),
   );
 
   it.live("does not take a hook that cannot start for a denial", () =>
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
+      const { opened } = yield* session;
       expect(
         yield* denyList.confirmCodex({
-          instanceId: instance,
+          session: opened,
           cwd,
           hooks: listing(denyList.codexHookCommand),
         }),
-      ).toBe("Dum-E's hook program does not answer.");
+      ).toBe("Dum-E's check did not respond.");
     }).pipe(Effect.provide(layerOn(Layer.succeed(HostProcess.ExecutablePath, "/no/such/node")))),
   );
 
@@ -139,10 +238,11 @@ describe("DenyList", () => {
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
       expect(denyList.codexHookCommand).toBeUndefined();
+      const { opened } = yield* session;
       expect(
-        yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
+        yield* denyList.confirmCodex({ session: opened, cwd, hooks: listing(undefined) }),
       ).toBe(DenyList.CODEX_ON_WINDOWS);
-      expect((yield* denyList.status(instance))["force-push"]).toEqual({
+      expect((yield* denyList.status(instance, codex))?.["force-push"]).toEqual({
         state: "not-enforced",
         reason: DenyList.CODEX_ON_WINDOWS,
       });
@@ -153,11 +253,17 @@ describe("DenyList", () => {
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
       const settings = yield* ServerSettings.ServerSettingsService;
-      expect((yield* denyList.textRules(instance, "2.x")).length).toBeGreaterThan(0);
-      const status = yield* denyList.status(instance);
+      expect((yield* denyList.textRules("2.x")).length).toBeGreaterThan(0);
+      // Nothing is claimed until OpenCode takes the rules.
+      expect(yield* denyList.status(instance, ProviderDriverKind.make("opencode"))).toBeNull();
+      yield* denyList.accepted(instance);
+      const status = (yield* denyList.status(instance, ProviderDriverKind.make("opencode")))!;
       expect(status["force-push"].state).toBe("partly");
       expect(status["protected-branches"]).toMatchObject({
-        reason: expect.stringContaining("plain `git push` while on a protected branch"),
+        reason: expect.stringContaining("Only main and master are recognised."),
+      });
+      expect(status["force-push"]).toMatchObject({
+        reason: expect.stringContaining("Switch changes apply from its next turn."),
       });
 
       expect(status["credential-files"]).toMatchObject({
@@ -168,9 +274,10 @@ describe("DenyList", () => {
         Object.keys(DEFAULT_SERVER_SETTINGS.denyList).map((group) => [group, false]),
       );
       yield* settings.updateSettings({ denyList: off });
-      expect(yield* denyList.textRules(instance, "2.x")).toEqual([]);
+      expect(yield* denyList.textRules("2.x")).toEqual([]);
+      const { opened } = yield* session;
       expect(
-        yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
+        yield* denyList.confirmCodex({ session: opened, cwd, hooks: listing(undefined) }),
       ).toBeUndefined();
     }).pipe(Effect.provide(layer)),
   );
