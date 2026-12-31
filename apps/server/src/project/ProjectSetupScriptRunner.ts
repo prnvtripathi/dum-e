@@ -733,9 +733,7 @@ export const make = Effect.gen(function* () {
           const canWrite = input.canWriteCommand;
           const written = yield* terminalManager.writeAuthorized(
             writeInput,
-            Effect.flatMap(isStopped, (stopped) =>
-              stopped ? Effect.succeed(false) : canWrite,
-            ),
+            Effect.flatMap(isStopped, (stopped) => (stopped ? Effect.succeed(false) : canWrite)),
           );
           if (!written) yield* observed?.abandon(true) ?? Effect.void;
           return written;

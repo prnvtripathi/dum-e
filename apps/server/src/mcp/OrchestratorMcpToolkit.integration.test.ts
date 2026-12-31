@@ -45,6 +45,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -223,6 +224,7 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(layerSecrets),
         Layer.provideMerge(layerThreads),
+        Layer.provideMerge(RunGate.layer.pipe(Layer.provide(layerDatabase))),
         Layer.provide(FetchHttpClient.layer),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
