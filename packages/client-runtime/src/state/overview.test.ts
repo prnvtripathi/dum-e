@@ -1,0 +1,165 @@
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@dume/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@dume/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import { presentThreadShell } from "./models.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { buildOverview, nextOverviewRow, overviewWalkOrder, type OverviewRow } from "./overview.ts";
+
+const environmentId = EnvironmentId.make("env");
+const NOW = "2026-06-20T12:00:00.000Z";
+const hoursAgo = (hours: number) =>
+  DateTime.makeUnsafe(Date.parse(NOW) - hours * 60 * 60 * 1000);
+
+function shell(id: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) {
+  const threadId = ThreadId.make(id);
+  return presentThreadShell(environmentId, {
+    ...v2ThreadShell,
+    id: threadId,
+    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+    ...overrides,
+  });
+}
+
+const run = (
+  status: OrchestrationV2ThreadShell["status"],
+  completedHoursAgo: number | null,
+): Partial<OrchestrationV2ThreadShell> => ({
+  latestRunId: RunId.make("run"),
+  activeRunId: completedHoursAgo === null ? RunId.make("run") : null,
+  status,
+  latestRunStartedAt: hoursAgo((completedHoursAgo ?? 0) + 1),
+  latestRunCompletedAt: completedHoursAgo === null ? null : hoursAgo(completedHoursAgo),
+});
+
+const request = (
+  kind: "user_input" | "command",
+  askedHoursAgo: number,
+): Partial<OrchestrationV2ThreadShell> => ({
+  ...run("running", null),
+  pendingRuntimeRequest: {
+    id: RuntimeRequestId.make("request"),
+    kind,
+    createdAt: hoursAgo(askedHoursAgo),
+  },
+});
+
+const ids = (rows: ReadonlyArray<OverviewRow>) => rows.map((row) => row.thread.id as string);
+const overview = (...threads: Array<ReturnType<typeof shell>>) =>
+  buildOverview(threads, { now: NOW });
+
+describe("buildOverview", () => {
+  it("lists a waiting approval and question, oldest first, failed last", () => {
+    const result = overview(
+      shell("failed", run("failed", 5)),
+      shell("question", request("user_input", 1)),
+      shell("approval", request("command", 2)),
+    );
+    expect(ids(result.needsYou)).toEqual(["approval", "question", "failed"]);
+    expect(result.needsYou.map((row) => row.reason)).toEqual(["approval", "input", "failed"]);
+    expect(result.needsYou[0]?.since).toBe(DateTime.formatIso(hoursAgo(2)));
+  });
+
+  it("leaves out archived, subagent and side chat threads", () => {
+    const parent = ThreadId.make("parent");
+    const result = overview(
+      shell("archived", { ...run("completed", 1), archivedAt: hoursAgo(1) }),
+      shell("subagent", {
+        ...run("completed", 1),
+        lineage: {
+          rootThreadId: parent,
+          parentThreadId: parent,
+          relationshipToParent: "subagent",
+        },
+      }),
+      shell("side", {
+        ...run("completed", 1),
+        lineage: {
+          rootThreadId: parent,
+          parentThreadId: parent,
+          relationshipToParent: "fork",
+          sideChat: true,
+        },
+      }),
+    );
+    expect([...result.needsYou, ...result.working, ...result.done]).toEqual([]);
+  });
+
+  it("keeps a snoozed or settled thread out of needsYou but lists a settled finished run under done", () => {
+    const result = overview(
+      shell("snoozed", {
+        ...run("completed", 3),
+        interactionMode: "plan",
+        hasActionableProposedPlan: true,
+        snoozedAt: hoursAgo(2),
+        snoozedUntil: DateTime.makeUnsafe("2026-06-21T12:00:00.000Z"),
+      }),
+      shell("settled", { ...run("failed", 2), settledOverride: "settled" }),
+    );
+    expect(result.needsYou).toEqual([]);
+    expect(ids(result.done)).toEqual(["settled", "snoozed"]);
+    expect(result.done[0]?.reason).toBe("failed");
+  });
+
+  it("lists a ready plan under needsYou", () => {
+    const result = overview(
+      shell("plan", {
+        ...run("completed", 1),
+        interactionMode: "plan",
+        hasActionableProposedPlan: true,
+      }),
+    );
+    expect(result.needsYou.map((row) => row.reason)).toEqual(["plan"]);
+  });
+
+  it("moves a failed run to done once it has been visited", () => {
+    const result = overview(shell("seen", { ...run("failed", 2), lastVisitedAt: hoursAgo(1) }));
+    expect(result.needsYou).toEqual([]);
+    expect(result.done.map((row) => row.reason)).toEqual(["failed"]);
+  });
+
+  it("puts a running thread under working", () => {
+    const result = overview(shell("running", run("running", null)));
+    expect(ids(result.working)).toEqual(["running"]);
+    expect(result.working[0]?.since).toBe(DateTime.formatIso(hoursAgo(1)));
+  });
+
+  it("drops a run completed 25 hours before now and keeps one completed 23 hours before", () => {
+    const result = overview(shell("old", run("completed", 25)), shell("recent", run("completed", 23)));
+    expect(ids(result.done)).toEqual(["recent"]);
+  });
+
+  it("marks a completion newer than lastVisitedAt as unread", () => {
+    const result = overview(
+      shell("unread", { ...run("completed", 1), lastVisitedAt: hoursAgo(2) }),
+      shell("read", { ...run("completed", 3), lastVisitedAt: hoursAgo(2) }),
+      shell("stopped", { ...run("interrupted", 4), lastVisitedAt: hoursAgo(5) }),
+    );
+    expect(result.done.map((row) => [row.thread.id, row.reason, row.unread])).toEqual([
+      ["unread", "done", true],
+      ["read", "done", false],
+      ["stopped", "stopped", false],
+    ]);
+  });
+});
+
+describe("nextOverviewRow", () => {
+  const rows = overviewWalkOrder(
+    overview(
+      shell("question", request("user_input", 1)),
+      shell("unread", { ...run("completed", 1), lastVisitedAt: hoursAgo(2) }),
+      shell("read", { ...run("completed", 3), lastVisitedAt: hoursAgo(2) }),
+    ),
+  );
+  const ref = (id: string) => ({ environmentId, threadId: ThreadId.make(id) });
+
+  it("walks needsYou then unread done, wraps, and restarts when current is gone", () => {
+    expect(ids(rows)).toEqual(["question", "unread"]);
+    expect(nextOverviewRow(rows, null)?.thread.id).toBe("question");
+    expect(nextOverviewRow(rows, ref("question"))?.thread.id).toBe("unread");
+    expect(nextOverviewRow(rows, ref("unread"))?.thread.id).toBe("question");
+    expect(nextOverviewRow(rows, ref("read"))?.thread.id).toBe("question");
+    expect(nextOverviewRow([], null)).toBeNull();
+  });
+});
