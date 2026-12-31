@@ -170,7 +170,13 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
   }
 }
 
-function isDumeOwn(path: string, states: string[]): boolean {
+/** The overnight workflow's installed files run inside the server. Other workflows are free. */
+const NIGHT_FILES = ["workflows/overnight.ts", "workflows/overnight"];
+
+function isDumeOwn(path: string, states: string[], night: string[]): boolean {
+  // Also the folder that holds them, and another instance's, as with the settings above.
+  if (/\/\.dume\/workflows(\/overnight(\.ts|\/.*)?)?$/.test(path)) return true;
+  if (night.some((file) => within(path, file) || within(file, path))) return true;
   // The settings, and the switches Codex's hook reads.
   if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
   if (/\/\.dume(\/userdata)?$/.test(path)) return true;
@@ -195,6 +201,7 @@ interface Judge {
   readonly facts: DenyListFacts;
   readonly homes: string[];
   readonly states: string[];
+  readonly night: string[];
 }
 
 function checkRead(judge: Judge, path: string, cwd: string | undefined): DenyListVerdict {
@@ -216,7 +223,7 @@ function checkEdit(judge: Judge, path: string, cwd: string | undefined): DenyLis
   }
   if (
     Object.values(judge.groups).some(Boolean) &&
-    all.some((form) => isDumeOwn(form, judge.states))
+    all.some((form) => isDumeOwn(form, judge.states, judge.night))
   ) {
     return deny(
       "agent-rules",
@@ -902,6 +909,10 @@ export async function checkDenyList(
     facts,
     homes: forms(facts.homeDir, facts, undefined).map(lower),
     states: forms(facts.stateDir, facts, undefined).map(lower),
+    // Each on its own, since the installed file may be a link to elsewhere.
+    night: NIGHT_FILES.flatMap((file) =>
+      forms(`${NodePath.dirname(facts.stateDir)}/${file}`, facts, undefined),
+    ).map(lower),
   };
   if (action.kind !== "command") {
     const check = action.kind === "read" ? checkRead : checkEdit;

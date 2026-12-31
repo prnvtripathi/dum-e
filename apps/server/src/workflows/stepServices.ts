@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { Checks } from "./checks.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { Quota } from "./quota.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
@@ -128,7 +129,7 @@ export class Runs extends Context.Service<
   }
 >()("dume/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | Quota | StepReferences;
+export type InStep = KeyValues | Signals | Runs | WorkflowForge | Quota | Checks | StepReferences;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -227,6 +228,7 @@ export const forStep = (
   link: EngineLink["Service"],
   forge: WorkflowForge["Service"],
   quota: Quota["Service"],
+  checks: Checks["Service"],
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
@@ -235,6 +237,7 @@ export const forStep = (
   return Context.make(KeyValues, keyValues).pipe(
     Context.add(WorkflowForge, forge),
     Context.add(Quota, quota),
+    Context.add(Checks, checks),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,

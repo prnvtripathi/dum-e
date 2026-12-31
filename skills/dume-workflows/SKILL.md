@@ -61,7 +61,7 @@ property of `Dume`: take what you use at the top of the file, as the quick start
 `step(…)` without that line is a `ReferenceError`.
 
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
-- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`, `quota.check`
+- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`, `quota.check`, `agents.check`, `secrets.scan`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
 - **Triggers**: `every`, `daily`, `webhook`
 - **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
@@ -277,6 +277,38 @@ if (!room.ok) return yield * stop(room.reason);
 - No: `{ ok: false, reason, resetsAt? }`. Besides a reached cap it says no when the limits cannot be read just now, none applies to the model, the account has none (API key), it can bill past them (extra usage or credits), or it is not an enabled Claude or Codex instance. `resetsAt` comes only with a reached cap.
 - Each step needs its own name, so number them in a loop. A check covers the start of a turn, not all of a long one.
 - `allowUnmetered: true` passes the free Replay (dev) agent and no real provider.
+
+## Unattended agents and secrets
+
+Both go inside a `step`, like `quota.check`, and both answer no when in doubt.
+
+```ts
+const { step, stop, agents, secrets } = Dume;
+
+const able =
+  yield *
+  step(
+    "agent-check/1",
+    { returns: agents.Result },
+    agents.check({ instanceId: "codex", model: "gpt-6.1-terra" }),
+  );
+if (!able.ok && !("notCheckedYet" in able)) return yield * stop(able.reason);
+
+const scan =
+  yield *
+  step(
+    "secret-scan/1",
+    { returns: secrets.Result },
+    secrets.scan({ cwd: "/home/me/app", commit: "my-branch", remote: "origin" }),
+  );
+if (!scan.ok) return yield * stop(scan.reason);
+```
+
+- `agents.check` says whether an agent can be left alone: an enabled, signed-in Claude or Codex instance that lists the model and can run in Auto mode, with all five deny list groups on and none "not enforced" for it. Pass `cwd` (absolute) when the folder's own settings may turn Auto off. It does not tell whether this particular model supports Auto.
+- Yes: `{ ok: true }`. No: `{ ok: false, reason }`.
+- `{ ok: false, reason, notCheckedYet: true }` means only that the instance has had no turn since the server started, so the deny list has nothing to report. Run a turn, then check again under a new step name, and treat any answer but yes as no.
+- `secrets.scan` reads what pushing `commit` to `remote` (default `origin`) would add, and pushes nothing. `cwd` is an absolute path in the repository.
+- Clean: `{ ok: true }`. Found: `{ ok: false, reason, matches: [{ type, file, line }], more }`; `file` is null for a commit message, and the text of a match is never returned. Could not scan, such as with no remote: `{ ok: false, reason }` without `matches`. Only `ok: true` means clean.
 
 ## Store and signals
 

@@ -99,6 +99,10 @@ describe("denyTextRules", () => {
     ["read", ".npmrc", "allow"],
     ["read", "packages/a/.npmrc", "allow"],
     ["edit", "src/userdata/settings.json", "allow"],
+    ["edit", "../.dume/workflows/overnight.ts", "deny"],
+    ["edit", "../../../workflows/overnight/a.ts", "deny"],
+    ["edit", "../.dume/workflows/mine.ts", "allow"],
+    ["edit", "src/workflows/overnight.ts", "allow"],
   ])("in OpenCode 1.x, %s %s", (action, resource, expected) => {
     expect(decide(ALL, action, resource, folders, "1.x")).toBe(expected);
   });
@@ -106,6 +110,8 @@ describe("denyTextRules", () => {
   // 2.x names files in the project relative to the session folder, so `../` stays inside it.
   it.each([
     ["read", "../../.npmrc", "allow"],
+    ["edit", "/home/me/.dume/workflows/overnight.ts", "deny"],
+    ["edit", "../.dume/workflows/overnight/a.ts", "deny"],
     ["read", "../.docker/config.json", "allow"],
     ["edit", "../../userdata/settings.json", "allow"],
     ["read", "/home/me/.npmrc", "deny"],
