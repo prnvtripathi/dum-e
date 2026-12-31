@@ -250,6 +250,7 @@ export const make = Effect.gen(function* () {
       databaseStorage: true,
       denyList: true,
       runStop: true,
+      runLimits: true,
       denyListStatus: true,
       otlpEndpointCheck: true,
       textGeneratorUpdates: true,

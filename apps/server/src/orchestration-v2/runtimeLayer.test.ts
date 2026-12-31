@@ -427,7 +427,8 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
+  // Tests here leave many threads running, past the agent limit's default.
+  Layer.provideMerge(ServerSettings.layerTest({ runLimits: { agents: 0 } })),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
 );
@@ -7516,7 +7517,16 @@ it.layer(Layer.merge(layerTest, SqlitePersistence.layerMemory))(
 
         yield* thread.send("again");
         yield* thread.update("again", { status: "completed" });
+        // The held wake follows the person's message, on the new count.
+        yield* thread.update("wake", { status: "completed" });
+        // A second limit since then is stopped and said again.
+        yield* TestClock.adjust("1 second");
+        yield* setLimits({ turns: 2 });
         yield* thread.send("after", "agent");
+        yield* thread.update("after", { status: "completed" });
+        yield* thread.send("over", "agent").pipe(Effect.flip);
+        yield* sweep();
+        assert.deepEqual(yield* thread.notices, ["Turn limit reached", "Turn limit reached"]);
       }).pipe(Effect.scoped),
     );
 

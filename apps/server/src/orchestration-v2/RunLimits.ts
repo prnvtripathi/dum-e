@@ -55,7 +55,7 @@ export interface RunLimitHit {
 const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"}`;
 const ASK = "Send a message in this thread to start the count again, or change it in Settings.";
 
-export const describeRunLimit = (limit: RunLimit, settings: RunLimitsSettings): RunLimitHit => {
+const describeRunLimit = (limit: RunLimit, settings: RunLimitsSettings): RunLimitHit => {
   switch (limit) {
     case "time":
       return {
@@ -125,16 +125,16 @@ export const make = Effect.gen(function* () {
   /** A person wrote to the thread, so its counts start again. */
   const reset = Effect.fn("RunLimits.reset")(function* (threadId: ThreadId) {
     yield* sql`
-      INSERT OR REPLACE INTO run_limits (thread_id, since, turns, working_ms, hit, stopped)
-      VALUES (${threadId}, ${yield* nowIso}, 0, 0, NULL, 0)
+      INSERT OR REPLACE INTO run_limits (thread_id, since, turns, working_ms, stopped)
+      VALUES (${threadId}, ${yield* nowIso}, 0, 0, 0)
     `.pipe(Effect.orDie);
   });
 
-  /** A turn is starting without a person. */
+  /** A turn is starting without a person, so no limit holds the thread now. */
   const countTurn = Effect.fn("RunLimits.countTurn")(function* (threadId: ThreadId) {
     yield* sql`
       INSERT INTO run_limits (thread_id, since, turns) VALUES (${threadId}, ${yield* nowIso}, 1)
-      ON CONFLICT (thread_id) DO UPDATE SET turns = turns + 1
+      ON CONFLICT (thread_id) DO UPDATE SET turns = turns + 1, hit = NULL, stopped = 0
     `.pipe(Effect.orDie);
   });
 
@@ -187,8 +187,8 @@ export const make = Effect.gen(function* () {
         if (limits.agents === 0) return undefined;
         const rows = yield* sql<{ readonly threadId: ThreadId }>`
           SELECT DISTINCT r.thread_id AS "threadId"
-          FROM orchestration_v2_projection_runs r
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+          FROM orchestration_v2_projection_runs r INDEXED BY orchestration_v2_projection_runs_live_idx
+          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
           WHERE r.status IN ('preparing', 'starting', 'running')
             AND t.deleted_at IS NULL
             AND NOT (
@@ -208,11 +208,17 @@ export const make = Effect.gen(function* () {
 
   const release = (commandId: CommandId) => Effect.sync(() => void held.delete(commandId));
 
-  /** Records that a limit was reached. The first one stays until a person writes to the thread. */
+  /**
+   * Records that a limit was reached, and says whether that is news. A per-thread limit replaces the
+   * agent one, which stops nothing.
+   */
   const markHit = Effect.fn("RunLimits.markHit")(function* (threadId: ThreadId, limit: RunLimit) {
+    const now = yield* nowIso;
     const [row] = yield* sql<{ readonly hit: RunLimit }>`
-      INSERT INTO run_limits (thread_id, since, hit) VALUES (${threadId}, ${yield* nowIso}, ${limit})
-      ON CONFLICT (thread_id) DO UPDATE SET hit = ${limit} WHERE hit IS NULL
+      INSERT INTO run_limits (thread_id, since, hit, hit_at)
+      VALUES (${threadId}, ${now}, ${limit}, ${now})
+      ON CONFLICT (thread_id) DO UPDATE SET hit = ${limit}, hit_at = ${now}, stopped = 0
+      WHERE hit IS NULL OR (hit = 'agents' AND ${limit} != 'agents')
       RETURNING hit
     `.pipe(Effect.orDie);
     return row !== undefined;
@@ -222,11 +228,12 @@ export const make = Effect.gen(function* () {
   const pendingStops = Effect.gen(function* () {
     const rows = yield* sql<{
       readonly threadId: ThreadId;
-      readonly since: string;
+      readonly hitAt: string;
       readonly hit: RunLimit;
     }>`
-      SELECT thread_id AS "threadId", since, hit FROM run_limits
-      WHERE hit IS NOT NULL AND stopped = 0 AND hit != 'agents'
+      SELECT l.thread_id AS "threadId", l.hit_at AS "hitAt", l.hit FROM run_limits l
+      CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = l.thread_id
+      WHERE l.hit IS NOT NULL AND l.stopped = 0 AND l.hit != 'agents' AND t.deleted_at IS NULL
     `.pipe(Effect.orDie);
     const limits = yield* settings;
     return rows.map((row) => ({ ...row, ...describeRunLimit(row.hit, limits) }));
@@ -250,7 +257,8 @@ export const make = Effect.gen(function* () {
     countedThrough = now;
     if (from >= now) return;
     const fromIso = DateTime.formatIso(DateTime.makeUnsafe(from));
-    // A provider's own subagents run inside their parent's turn, so only the parent's time counts.
+    // Live runs and runs that ended since the last count, each read from its own index. A
+    // provider's own subagents run inside their parent's turn, so only the parent's time counts.
     const runs = yield* sql<{
       readonly threadId: ThreadId;
       readonly startedAt: string;
@@ -259,10 +267,17 @@ export const make = Effect.gen(function* () {
       SELECT r.thread_id AS "threadId",
         json_extract(r.payload_json, '$.startedAt') AS "startedAt",
         r.completed_at AS "completedAt"
-      FROM orchestration_v2_projection_runs r
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
-      WHERE (r.status IN ('preparing', 'starting', 'running') OR r.completed_at > ${fromIso})
-        AND json_extract(r.payload_json, '$.startedAt') IS NOT NULL
+      FROM (
+        SELECT thread_id, payload_json, completed_at
+        FROM orchestration_v2_projection_runs INDEXED BY orchestration_v2_projection_runs_live_idx
+        WHERE status IN ('preparing', 'starting', 'running')
+        UNION ALL
+        SELECT thread_id, payload_json, completed_at
+        FROM orchestration_v2_projection_runs
+        WHERE completed_at > ${fromIso} AND status NOT IN ('preparing', 'starting', 'running')
+      ) r
+      CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+      WHERE json_extract(r.payload_json, '$.startedAt') IS NOT NULL
         AND t.deleted_at IS NULL
         AND NOT (
           COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') = 'subagent'

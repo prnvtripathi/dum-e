@@ -3362,14 +3362,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
       };
       const startCommandId = CommandId.make(`command:system:start-queued:${queuedRun.id}`);
-      // A queued message of a person's own is not held by the thread's counts.
-      const countsAsTurn =
+      // A queued message of a person's own is not held by the thread's counts, and starting it
+      // starts them again, so resuming one by hand after a limit does not run uncapped.
+      const fromPerson =
         queuedMessage !== undefined &&
-        queuedMessage.idleCompaction === undefined &&
-        !RunLimits.isPersonMessage({
+        RunLimits.isPersonMessage({
           ...queuedMessage,
           restartContinuationOfRunId: queuedRun.restartContinuationOfRunId,
         });
+      const countsAsTurn =
+        queuedMessage !== undefined && queuedMessage.idleCompaction === undefined && !fromPerson;
+      if (fromPerson) yield* runLimits.reset(threadId);
       const limit =
         (countsAsTurn ? yield* runLimits.reached(threadId) : undefined) ??
         (yield* runLimits.admit(threadId, startCommandId));

@@ -531,6 +531,38 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("usage quota rate limit reset recover continue")],
   },
   {
+    id: "run-limit-time",
+    title: msg("Working time"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-turns",
+    title: msg("Turns without you"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-tokens",
+    title: msg("Tokens per thread"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-agents",
+    title: msg("Agents at once"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
     id: "deny-list-force-push",
     title: msg("Force push"),
     to: "/settings/deny-list",
@@ -1580,6 +1612,10 @@ const SETTINGS_SUBSECTIONS = {
   "usage-limits": {
     title: msg("Usage limits"),
     rows: ["auto-resume-limited-threads", "snooze-limited-threads"],
+  },
+  "run-limits": {
+    title: msg("Run limits"),
+    rows: ["run-limit-time", "run-limit-turns", "run-limit-tokens", "run-limit-agents"],
   },
   "auto-settle": {
     title: msg("Auto-settle"),

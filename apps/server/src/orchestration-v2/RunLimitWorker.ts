@@ -19,14 +19,14 @@ export const makeSweep = Effect.gen(function* () {
 
   const stop = Effect.fn("RunLimitWorker.stop")(function* (pending: {
     readonly threadId: ThreadId;
-    readonly since: string;
+    readonly hitAt: string;
     readonly title: string;
     readonly detail: string;
   }) {
     yield* threads.dispatch({
       type: "thread.stop",
       // One per limit reached, so a retry after a crash stops nothing twice.
-      commandId: CommandId.make(`run-limit:${pending.since}:${pending.threadId}`),
+      commandId: CommandId.make(`run-limit:${pending.hitAt}:${pending.threadId}`),
       threadId: pending.threadId,
       reason: `${pending.title}.`,
       notice: { title: pending.title, detail: pending.detail },

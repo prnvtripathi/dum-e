@@ -12,6 +12,7 @@ export default Effect.gen(function* () {
       turns INTEGER NOT NULL DEFAULT 0,
       working_ms INTEGER NOT NULL DEFAULT 0,
       hit TEXT,
+      hit_at TEXT,
       stopped INTEGER NOT NULL DEFAULT 0
     )
   `;
@@ -23,5 +24,11 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE INDEX orchestration_v2_projection_runs_completed_idx
     ON orchestration_v2_projection_runs(completed_at)
+  `;
+  // Read every few seconds, so finding the live runs must not walk the finished ones.
+  yield* sql`
+    CREATE INDEX orchestration_v2_projection_runs_live_idx
+    ON orchestration_v2_projection_runs(thread_id)
+    WHERE status IN ('preparing', 'starting', 'running')
   `;
 });
