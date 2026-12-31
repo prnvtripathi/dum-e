@@ -64,6 +64,8 @@ const commit = (root: string, files: Readonly<Record<string, string>>) => {
 const makeRepo = (name: string) => {
   const root = NodeFS.mkdtempSync(NodePath.join(scratch, `${name.replaceAll(/\W/g, "")}-`));
   git(root, "init", "--quiet", "-b", "main");
+  git(root, "config", "user.name", "T");
+  git(root, "config", "user.email", "t@test.invalid");
   const base = commit(root, {
     "cart.txt": "empty",
     "tests/cart.txt": "keep",
@@ -702,6 +704,9 @@ it.live("nothing is asked when the unchanged code fails, or the project is Dum-E
     });
     assert.include(yield* refused(shop.root, "failing"), "unchanged code does not pass");
     assert.include(yield* refused(dume.root, "own"), "Dum-E's own repository");
+    const nameless = makeRepo("nameless");
+    git(nameless.root, "config", "user.name", "");
+    assert.include(yield* refused(nameless.root, "nameless"), "no name and email");
     assert.include(yield* refused(taken.root, "taken"), "The branch overnight is already there");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

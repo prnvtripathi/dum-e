@@ -18,7 +18,7 @@ It runs on macOS and Linux. On a Mac, keep the computer awake with `caffeinate -
 
 ## Write the night's input
 
-Add the repository to Dum-E as a project first. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
+Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
 
 ```json
 {

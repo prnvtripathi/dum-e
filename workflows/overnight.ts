@@ -248,6 +248,16 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     }
     const base = yield* promised(() => commitOf(project, input.base ?? "HEAD"));
     if (base === undefined) return refuse(`There is no commit "${input.base ?? "HEAD"}".`);
+    // Git makes no merge commit without one, which would park every task at its last step.
+    const named = yield* promised(() =>
+      git(project, "var", "GIT_COMMITTER_IDENT").then(
+        () => true,
+        () => false,
+      ),
+    );
+    if (!named) {
+      return refuse("Git has no name and email for commits here. Set user.name and user.email.");
+    }
     const manifest = yield* promised(() =>
       git(project, "show", `${base}:package.json`).catch(() => ""),
     );
