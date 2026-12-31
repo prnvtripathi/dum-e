@@ -17,6 +17,7 @@ import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { markdownPlainText } from "../chat/timelineMinimapItems";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
@@ -255,7 +256,8 @@ function useRowText(row: OverviewRow, preview: ThreadPreview | undefined): strin
       case "dynamic_tool":
         return gt`Using ${text}`;
       default:
-        return text;
+        // Messages and plans are Markdown; the row is plain text.
+        return markdownPlainText(text);
     }
   }
   if (reason === "failed") return thread.runtime?.lastError ?? null;
