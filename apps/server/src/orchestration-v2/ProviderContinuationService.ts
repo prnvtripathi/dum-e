@@ -231,20 +231,21 @@ export const layer = Layer.effectDiscard(
               Effect.catchTags({
                 // Waiting out a stop would start the parent at release. Stopping it instead drops
                 // the delivery, and its next turn is told what was dropped.
-                RunRefusedError: Effect.fnUntraced(function* () {
-                  // An unreadable state refuses too, but nobody asked for a stop.
-                  if ((yield* runGate.current)?.unreadable !== true) {
-                    yield* threads.dispatch({
-                      type: "thread.stop",
-                      commandId: yield* ids.allocate.command({
-                        fixtureName: "delegated-completion",
-                        commandName: "stop-refused",
-                      }),
-                      threadId: request.threadId,
-                      reason: "Everything was stopped.",
-                      stopAll: true,
-                    });
-                  }
+                RunRefusedError: Effect.fnUntraced(function* (refusal) {
+                  const stop = yield* runGate.current;
+                  // Released meanwhile, or unreadable: nobody is stopping, so the usual retry
+                  // offers it again.
+                  if (stop === null || stop.unreadable === true) return yield* refusal;
+                  yield* threads.dispatch({
+                    type: "thread.stop",
+                    commandId: yield* ids.allocate.command({
+                      fixtureName: "delegated-completion",
+                      commandName: "stop-refused",
+                    }),
+                    threadId: request.threadId,
+                    reason: "Everything was stopped.",
+                    stopAll: true,
+                  });
                   yield* clearWake(request);
                 }),
                 ThreadManagementProviderInstanceDisabledError: (error) =>

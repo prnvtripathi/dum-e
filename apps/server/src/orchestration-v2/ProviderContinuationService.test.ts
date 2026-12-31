@@ -406,6 +406,8 @@ describe("ProviderContinuationService", () => {
         if (!unreadable) yield* (yield* RunGate.RunGate).stop("test");
         const cleared = yield* Deferred.make<void>();
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        let attempts = 0;
+        const offeredAgain = yield* Deferred.make<void>();
         yield* requests.offer({
           threadId,
           providerThreadId,
@@ -413,16 +415,26 @@ describe("ProviderContinuationService", () => {
           detail: null,
           delivery: "message_text",
           clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+          // Read once each time the request is taken, so the second read is the retry.
+          get delayMs() {
+            if (++attempts === 2) Deferred.doneUnsafe(offeredAgain, Effect.void);
+            return 0;
+          },
           delegatedCompletion: {
             parentRunId,
             generation: 1,
             messageId: delegatedMessageId,
           },
         });
-        yield* Deferred.await(cleared);
+        if (unreadable) {
+          // Nobody asked for a stop, so the same delivery is offered again.
+          yield* Deferred.await(offeredAgain);
+        } else {
+          yield* Deferred.await(cleared);
+        }
 
         // Adjusting time must never retry the disposed delegated completion.
-        yield* TestClock.adjust("1 hour");
+        if (!unreadable) yield* TestClock.adjust("1 hour");
         yield* Effect.yieldNow;
 
         const after = yield* orchestrator.getThreadProjection(threadId);
@@ -442,12 +454,7 @@ describe("ProviderContinuationService", () => {
           ),
         ),
         Effect.scoped,
-        // Reading a state that cannot be read is retried on the clock.
-        (test) =>
-          Effect.all([test, unreadable ? TestClock.adjust("1 second") : Effect.void], {
-            concurrency: 2,
-            discard: true,
-          }),
+        (test) => (unreadable ? TestClock.withLive(test) : test),
       ),
   );
 

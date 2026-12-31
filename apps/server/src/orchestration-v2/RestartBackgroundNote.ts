@@ -270,7 +270,9 @@ export function pendingStoppedDelegatedTasks(input: {
       task.cancelledRunId === undefined &&
       task.completionDelivery?.state === "disposed" &&
       task.completedAt !== null &&
-      lastToldRequest <= DateTime.toEpochMillis(task.completedAt),
+      // A dropped result is news from the drop, which can be long after the task finished.
+      lastToldRequest <=
+        DateTime.toEpochMillis(task.status === "interrupted" ? task.completedAt : task.updatedAt),
   );
 }
 

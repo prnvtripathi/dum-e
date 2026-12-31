@@ -223,6 +223,7 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
       status: "interrupted",
       completionDelivery: { state: "disposed", observedByRunId: null },
       completedAt: at(1),
+      updatedAt: at(1),
       ...extra,
     }) as OrchestrationV2Subagent;
   const stopped = task("stopped", { title: "Build A" });
@@ -274,6 +275,23 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
     [unheard],
   );
   assert.include(stoppedDelegatedTasksNote([unheard]), "dropped their results");
+  // Finished before a later turn, but dropped after it: that turn never saw the result.
+  const droppedLate = task("late", { status: "completed", updatedAt: at(3) });
+  const between = run(2, claudeThread, { requestedAt: at(2) });
+  assert.deepEqual(
+    pendingStoppedDelegatedTasks({
+      providerThreadId: claudeThread,
+      runs: [stoppedAll, between],
+      providerTurns: [turnFor(spawning), turnFor(between)],
+      attempts: [spawning, between].map((source) => ({
+        id: source.activeAttemptId!,
+        runId: source.id,
+      })),
+      subagents: [droppedLate],
+      compactionMessageIds: new Set(),
+    }),
+    [droppedLate],
+  );
   // A /clear turn starts a fresh provider thread that never saw the stopped tasks.
   assert.deepEqual(pending([spawning], codexThread), []);
   assert.equal(stoppedDelegatedTasksNote([stopped]).split("\n")[1], "- Build A (task stopped)");
