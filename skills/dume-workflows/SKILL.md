@@ -61,7 +61,7 @@ property of `Dume`: take what you use at the top of the file, as the quick start
 `step(…)` without that line is a `ReferenceError`.
 
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
-- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
+- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`, `quota.check`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
 - **Triggers**: `every`, `daily`, `webhook`
 - **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
@@ -254,6 +254,29 @@ workflow(
 (`deploy` is your own Effect helper.)
 
 A paused or cancelled run gives its place back at once, so anything of it still finishing, such as the other calls of an `Effect.all` inside the `within`, can overlap with the next holder.
+
+## Quota
+
+A run nobody watches asks before each agent turn whether the account still has room, so it never spends money or uses up the next day's quota. `quota.check` goes inside a `step`; `quota.Result` is the schema of its answer.
+
+```ts
+const { step, agent, stop, quota } = Dume;
+
+const room =
+  yield *
+  step(
+    "quota/1",
+    { returns: quota.Result },
+    quota.check({ instanceId: "claudeAgent", model: "claude-opus-5-6", session: 80, longer: 70 }),
+  );
+if (!room.ok) return yield * stop(room.reason);
+```
+
+- `session` caps the 5-hour limit and `longer` the weekly and monthly ones, in percent used. Give `agent` the same instance and model.
+- Yes: `{ ok: true, windows }`, the limits that apply to the model (`id`, `kind`, `usedPercent`, `resetsAt?`). For a cap counted from the night's first reading, keep that step's `windows`.
+- No: `{ ok: false, reason, resetsAt? }`. Besides a reached cap it says no when the limits cannot be read just now, none applies to the model, the account has none (API key), it can bill past them (extra usage or credits), or it is not an enabled Claude or Codex instance. `resetsAt` comes only with a reached cap.
+- Each step needs its own name, so number them in a loop. A check covers the start of a turn, not all of a long one.
+- `allowUnmetered: true` passes the free Replay (dev) agent and no real provider.
 
 ## Store and signals
 

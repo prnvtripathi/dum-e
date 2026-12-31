@@ -98,7 +98,24 @@ describe("claudeUsageResponseToLimits", () => {
       {
         checkedAt,
         windows: [monthlyWindow],
+        paidUsage: true,
       },
+    );
+    // Unlimited extra usage reports no percent, so the flag is all that says it can bill.
+    const unlimited = {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 12, resets_at: null },
+        extra_usage: {
+          is_enabled: true,
+          monthly_limit: null,
+          used_credits: null,
+          utilization: null,
+        },
+      },
+    };
+    expect(claudeUsageResponseToLimits({ checkedAt, response: unlimited }).limits.paidUsage).toBe(
+      true,
     );
     const response = {
       ...enterpriseResponse,
