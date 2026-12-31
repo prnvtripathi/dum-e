@@ -116,9 +116,10 @@ function usageLimitRecoveryBannerItem(
     heldUntil !== null && !(props.workflowDone ?? Date.parse(heldUntil) <= Date.now())
       ? heldUntil
       : null;
-  const recoveryActions = canSchedule && held === null ? (
-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
-  ) : null;
+  const recoveryActions =
+    canSchedule && held === null ? (
+      <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
+    ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
@@ -130,14 +131,14 @@ function usageLimitRecoveryBannerItem(
           msg`Its workflow continues it at ${{ time: formatUpcomingTimestamp(held, timestampFormat, undefined, undefined, resolve) }}`,
         )
       : props.isRetry && displayPassed
-      ? resolve(msg("Waiting to retry"))
-      : formattedTime !== null
-        ? resumesUpcoming
-          ? resolve(msg`Resumes ${{ time: formattedTime }}`)
-          : resetPassed
-            ? resolve(msg`Reset ${{ time: formattedTime }}`)
-            : resolve(msg`Resets ${{ time: formattedTime }}`)
-        : resolve(msg("Reset time unavailable; retry manually"));
+        ? resolve(msg("Waiting to retry"))
+        : formattedTime !== null
+          ? resumesUpcoming
+            ? resolve(msg`Resumes ${{ time: formattedTime }}`)
+            : resetPassed
+              ? resolve(msg`Reset ${{ time: formattedTime }}`)
+              : resolve(msg`Resets ${{ time: formattedTime }}`)
+          : resolve(msg("Reset time unavailable; retry manually"));
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,

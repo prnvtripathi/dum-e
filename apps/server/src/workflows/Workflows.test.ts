@@ -2336,6 +2336,7 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
     const continuation = yield* Deferred.make<AgentResult>();
     const waiting = yield* Deferred.make<void>();
     const agents = WorkflowAgents.of({
+      holdForLimit: () => Effect.void,
       start: () => Effect.die("the agent already started"),
       // Waiting for the original follows its still-running restart continuation.
       result: () =>
@@ -4691,11 +4692,7 @@ it.effect("a usage limit with no near reset, or met by agent.try, is not waited 
         const workflows = yield* Workflows.Workflows;
         const run = (key: string, how: "agent" | "try", result: Partial<AgentResult>) =>
           Effect.gen(function* () {
-            const { runId } = yield* workflows.start(
-              "limited",
-              { how },
-              { idempotencyKey: key },
-            );
+            const { runId } = yield* workflows.start("limited", { how }, { idempotencyKey: key });
             yield* agents.started(runId, "work/0");
             yield* agents.end(runId, "work/0", result);
             return yield* workflows.waitFor(runId, status("completed", "paused"));
@@ -4710,10 +4707,7 @@ it.effect("a usage limit with no near reset, or met by agent.try, is not waited 
         assert.equal(unknown.status, "paused");
         const near = yield* limitedTurn(3_600_000);
         const tried = yield* run("try", "try", near);
-        assert.deepStrictEqual(
-          [tried.status, tried.result],
-          ["completed", `true ${near.resetAt}`],
-        );
+        assert.deepStrictEqual([tried.status, tried.result], ["completed", `true ${near.resetAt}`]);
       }),
     );
     assert.equal(agents.starts.length, 3);

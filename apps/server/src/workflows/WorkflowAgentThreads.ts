@@ -186,10 +186,10 @@ const make = Effect.gen(function* () {
   );
 
   const agents = WorkflowAgents.of({
-    holdForLimit: (turn, continuesAt) =>
-      elsewhere(turn.environment) === undefined
-        ? holdThread(ThreadId.make(turn.threadId), continuesAt)
-        : Effect.void,
+    holdForLimit: Effect.fn("WorkflowAgentThreads.holdForLimit")(function* (turn, continuesAt) {
+      if (elsewhere(turn.environment) !== undefined) return;
+      yield* holdThread(ThreadId.make(turn.threadId), continuesAt);
+    }),
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = agentMessageId(input.key);
       const environment = elsewhere(input.environment);
@@ -375,8 +375,7 @@ const make = Effect.gen(function* () {
             // A reset that had passed when the turn ended is nothing to wait for.
             ...(failure?.class === "usage_limit" &&
             failure.resetAt != null &&
-            Date.parse(failure.resetAt) >
-              DateTime.toEpochMillis(run.completedAt ?? run.requestedAt)
+            Date.parse(failure.resetAt) > DateTime.toEpochMillis(run.completedAt ?? run.requestedAt)
               ? { resetAt: failure.resetAt }
               : {}),
             // ACP's stop reason, which the Claude adapter reports under the same code.

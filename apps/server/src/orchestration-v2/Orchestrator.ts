@@ -6662,8 +6662,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ? {}
                       : {
                           workflowResumeAt:
-                            command.limitRecovery.workflowResumeAt ??
-                            DateTime.formatIso(now),
+                            command.limitRecovery.workflowResumeAt ?? DateTime.formatIso(now),
                         }),
                     autoResume:
                       command.limitRecovery.autoResume ?? previousRecovery?.autoResume ?? false,

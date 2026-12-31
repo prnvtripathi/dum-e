@@ -34,7 +34,8 @@ export function limitRecoveryCommand(
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
   // A workflow waits for this limit and sends the continuation itself, or its run was stopped.
-  if (recovery?.runId === thread.latestRunId && recovery.workflowResumeAt !== undefined) return null;
+  if (recovery?.runId === thread.latestRunId && recovery.workflowResumeAt !== undefined)
+    return null;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     // A per-thread resume of the run a refused continuation retries still applies.

@@ -447,7 +447,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let stopped = false;
     let died = false;
     let conclusive = false;
-    for (let correction = 0; turn.failed === undefined; ) {
+    for (let correction = 0; turn.failed === undefined;) {
       const result = yield* ended(turn, startedAt, round, correction, waits);
       if (result.ending !== "completed") {
         if (result.usageLimited === true) {
@@ -482,9 +482,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             // Zero once it has passed, which a replay does not sleep for.
             yield* DurableClock.sleep({
               name: `${at}/sleep`,
-              duration: Duration.millis(
-                Math.max(0, wait.until - (yield* Clock.currentTimeMillis)),
-              ),
+              duration: Duration.millis(Math.max(0, wait.until - (yield* Clock.currentTimeMillis))),
               inMemoryThreshold: Duration.zero,
             });
             const continued = yield* journaled(
