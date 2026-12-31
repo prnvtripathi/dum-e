@@ -1,5 +1,5 @@
 import { graphemePrefix } from "@dume/shared/graphemes";
-import type { MessageId, NodeId, RunId } from "@dume/contracts/baseSchemas";
+import type { MessageId, NodeId, RunId, ThreadId } from "@dume/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -305,6 +305,35 @@ export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Su
       tasks.filter((task) => task.status !== "interrupted"),
     ),
   ].join("\n\n");
+}
+
+/** Launched threads whose results Stop everything dropped, until a turn requested after completes. */
+export function pendingDroppedLaunches(input: {
+  readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<Pick<ProviderTurnState, "runAttemptId" | "status">>;
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly compactionMessageIds: ReadonlySet<string>;
+}): ReadonlyArray<ThreadId> {
+  const dropped = input.runs.flatMap((run) =>
+    run.providerThreadId === input.providerThreadId && run.status !== "rolled_back"
+      ? (run.droppedLaunches ?? [])
+      : [],
+  );
+  if (dropped.length === 0) return [];
+  const lastToldRequest = lastCompletedTurnRequestMs(input);
+  return dropped
+    .filter((launch) => lastToldRequest <= DateTime.toEpochMillis(launch.droppedAt))
+    .map((launch) => launch.threadId);
+}
+
+export function droppedLaunchesNote(threadIds: ReadonlyArray<ThreadId>): string {
+  const omitted = threadIds.length - MAX_NOTE_ENTRIES;
+  return [
+    "Note: these threads you launched reported back, but Stop dropped their results before you read them. Read them if you still need them:",
+    ...threadIds.slice(0, MAX_NOTE_ENTRIES).map((threadId) => `- thread ${threadId}`),
+    ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+  ].join("\n");
 }
 
 /**

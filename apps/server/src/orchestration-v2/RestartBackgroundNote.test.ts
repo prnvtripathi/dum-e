@@ -3,6 +3,7 @@ import {
   MessageId,
   NodeId,
   ProviderThreadId,
+  ThreadId,
   RunAttemptId,
   RunId,
   TurnItemId,
@@ -25,6 +26,7 @@ import {
   delegatedDeliveryStartRetry,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
+  pendingDroppedLaunches,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
   previousTurnInterruptedOnFailure,
@@ -239,6 +241,19 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
       subagents,
       compactionMessageIds: new Set(),
     });
+
+  // Launch results Stop everything dropped are named until a later turn completes.
+  const launched = ThreadId.make("thread:launched");
+  const dropped = (droppedAt: DateTime.Utc) =>
+    pendingDroppedLaunches({
+      providerThreadId: claudeThread,
+      runs: [{ ...spawning, droppedLaunches: [{ threadId: launched, droppedAt }] }],
+      providerTurns: [turnFor(spawning)],
+      attempts: [{ id: spawning.activeAttemptId!, runId: spawning.id }],
+      compactionMessageIds: new Set(),
+    });
+  assert.deepEqual(dropped(at(1)), [launched]);
+  assert.deepEqual(dropped(DateTime.makeUnsafe(0)), []);
 
   assert.deepEqual(pending([spawning]), [stopped]);
   // A finished task whose result Stop everything dropped is owed a note too.

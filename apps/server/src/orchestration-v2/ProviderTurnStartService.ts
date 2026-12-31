@@ -126,6 +126,8 @@ import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
+  droppedLaunchesNote,
+  pendingDroppedLaunches,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
   previousTurnInterruptedOnFailure,
@@ -2320,6 +2322,21 @@ export const layer: Layer.Layer<
         candidates.length > 0 && projection.omittedCompletedRuns
           ? pendingTasks(yield* fullTurnRecords)
           : candidates;
+      const launchesFrom = (
+        records: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
+      ) =>
+        pendingDroppedLaunches({
+          ...records,
+          providerThreadId: run.providerThreadId,
+          compactionMessageIds: compactionMessageIds(),
+        });
+      const launchCandidates = compactionMessageIds().has(run.userMessageId)
+        ? []
+        : launchesFrom(projection);
+      const droppedLaunches =
+        launchCandidates.length > 0 && projection.omittedCompletedRuns
+          ? launchesFrom(yield* fullTurnRecords)
+          : launchCandidates;
       const stoppedPullRequestWatches = compactionMessageIds().has(run.userMessageId)
         ? []
         : pendingStoppedPullRequestWatches({
@@ -2339,6 +2356,7 @@ export const layer: Layer.Layer<
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+        droppedLaunches.length === 0 ? "" : droppedLaunchesNote(droppedLaunches),
         stoppedPullRequestWatches.length === 0
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),

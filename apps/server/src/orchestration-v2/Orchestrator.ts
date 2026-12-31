@@ -4606,6 +4606,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.orElseSucceed(() => false),
   );
 
+  const unreadSteerNotice = (
+    run: OrchestrationV2Run,
+    item: OrchestrationV2TurnItem,
+    message: OrchestrationV2ConversationMessage,
+    now: DateTime.Utc,
+  ) => ({
+    id: idAllocator.derive.runSignalTurnItem({
+      runId: run.id,
+      signal: `unread-steer:${message.id}`,
+    }),
+    threadId: run.threadId,
+    runId: run.id,
+    nodeId: item.nodeId,
+    providerThreadId: item.providerThreadId ?? null,
+    providerTurnId: item.providerTurnId ?? null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: item.ordinal,
+    type: "system_notice" as const,
+    status: "completed" as const,
+    title: "Steer delivery not confirmed",
+    message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+  });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -4694,27 +4721,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: {
-              id: idAllocator.derive.runSignalTurnItem({
-                runId: run.id,
-                signal: `unread-steer:${message.id}`,
-              }),
-              threadId,
-              runId: run.id,
-              nodeId: item.nodeId,
-              providerThreadId: item.providerThreadId ?? null,
-              providerTurnId: item.providerTurnId ?? null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: item.ordinal,
-              type: "system_notice" as const,
-              status: "completed" as const,
-              title: "Steer delivery not confirmed",
-              message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
+            payload: unreadSteerNotice(run, item, message, now),
           },
         ]);
         continue;
@@ -17763,6 +17770,163 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /**
+   * Stop everything sends nothing again, not even after release. Results a turn never confirmed
+   * are dropped here, and the thread's next turn is told what it missed.
+   */
+  const dropUnreadResults = Effect.fn("Orchestrator.dropUnreadResults")(function* (input: {
+    readonly command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly now: DateTime.Utc;
+  }) {
+    const { command, events, now } = input;
+    if (command.stopAll !== true) return;
+    const { threadId } = command;
+    const { turnItems } = yield* projectionStore
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["user_message", "notification"],
+        turnItemStatuses: ["pending"],
+      })
+      .pipe(mapDispatchError(command));
+    const written = yield* Ref.get(events);
+    const settled = new Set(
+      written.flatMap((event) => (event.type === "turn-item.updated" ? [event.payload.id] : [])),
+    );
+    const unread = turnItems.flatMap((item) =>
+      item.runId !== null &&
+      !settled.has(item.id) &&
+      (isUnreadSteer(item) || (isDelegatedResultItem(item) && item.status === "pending"))
+        ? [{ item, runId: item.runId }]
+        : [],
+    );
+    if (unread.length === 0) return;
+    const hostRunIds = [...new Set(unread.map((entry) => entry.runId))];
+    const { messages } = yield* projectionStore
+      .getThreadRecords(threadId, ["messages"], {
+        messageRunIds: hostRunIds,
+        messageRoles: ["user"],
+      })
+      .pipe(mapDispatchError(command));
+    const byItem = new Map(
+      messages.map((message) => [
+        idAllocator.derive.userTurnItem({ messageId: message.id }),
+        message,
+      ]),
+    );
+    const parentRunIds = messages.flatMap(
+      (message) => message.delegatedCompletion?.parentRunId ?? [],
+    );
+    const records = yield* projectionStore
+      .getThreadRecords(threadId, ["runs", "subagents"], {
+        runIds: [...hostRunIds, ...parentRunIds],
+        subagentRunIds: parentRunIds,
+      })
+      .pipe(mapDispatchError(command));
+    // As the stop has written them so far.
+    const runs = new Map(records.runs.map((run) => [run.id, run]));
+    const tasks = new Map(records.subagents.map((task) => [task.id, task]));
+    for (const event of written) {
+      if (event.type === "run.updated" && runs.has(event.payload.id)) {
+        runs.set(event.payload.id, event.payload);
+      }
+      if (event.type === "subagent.updated" && tasks.has(event.payload.id)) {
+        tasks.set(event.payload.id, event.payload);
+      }
+    }
+    const emitEvent = emit(events, command);
+    const changedRunIds = new Set<RunId>();
+    const tell = (run: OrchestrationV2Run, launched?: ThreadId) => {
+      changedRunIds.add(run.id);
+      // A stopped cohort is what keeps the run in the next turn's context.
+      runs.set(run.id, {
+        ...run,
+        delegatedCompletion: {
+          ...run.delegatedCompletion,
+          disposition: "stopped",
+          nextGeneration: run.delegatedCompletion?.nextGeneration ?? 1,
+          delivery: null,
+          stopAll: true,
+        },
+        ...(launched === undefined
+          ? {}
+          : {
+              droppedLaunches: [
+                ...(run.droppedLaunches ?? []),
+                { threadId: launched, droppedAt: now },
+              ],
+            }),
+      });
+    };
+    for (const { item, runId } of unread) {
+      const host = runs.get(runId);
+      if (host === undefined) continue;
+      const message = byItem.get(item.id);
+      // A running turn's steer is dropped when the turn ends, once it is known unread.
+      if (item.type === "user_message" && (message === undefined || isActiveRun(host))) continue;
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        providerInstanceId: host.providerInstanceId,
+        occurredAt: now,
+        payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+      });
+      if (item.type === "user_message" && message !== undefined) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          providerInstanceId: host.providerInstanceId,
+          occurredAt: now,
+          payload: unreadSteerNotice(host, item, message, now),
+        });
+        continue;
+      }
+      if (item.type === "notification" && item.source.kind === "system") {
+        if (item.source.launchedThreadId !== undefined) tell(host, item.source.launchedThreadId);
+        continue;
+      }
+      const ownership = message?.delegatedCompletion;
+      const parent = ownership === undefined ? undefined : runs.get(ownership.parentRunId);
+      if (ownership === undefined || parent === undefined) continue;
+      tell(parent);
+      for (const taskId of ownership.taskIds) {
+        const task = tasks.get(taskId);
+        if (task === undefined || task.completionDelivery?.state === "acknowledged") continue;
+        if (task.completionDelivery?.state === "disposed") continue;
+        const disposed = {
+          ...task,
+          completionDelivery: { state: "disposed" as const, observedByRunId: null },
+          updatedAt: now,
+        };
+        tasks.set(task.id, disposed);
+        yield* emitEvent({
+          type: "subagent.updated",
+          threadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          providerInstanceId: task.providerInstanceId,
+          occurredAt: now,
+          payload: disposed,
+        });
+      }
+    }
+    for (const runId of changedRunIds) {
+      const run = runs.get(runId)!;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId,
+        runId,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: run,
+      });
+    }
+  });
+
   const dispatchThreadStop = Effect.fn("Orchestrator.dispatchThreadStop")(function* (
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -17831,6 +17995,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
         yield* cancelIdleOrphans({ command, events, projection });
+        yield* dropUnreadResults({ command, events, now: yield* DateTime.now });
         yield* stopDelegatedTasks;
         return interrupted.value;
       }
@@ -17897,6 +18062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphans({ command, events, projection });
+    yield* dropUnreadResults({ command, events, now });
     yield* stopDelegatedTasks;
     return undefined;
   });

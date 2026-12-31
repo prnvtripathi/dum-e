@@ -405,7 +405,13 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 );
 
 const layerRunStopServiceProvided = RunStopService.layer.pipe(
-  Layer.provide(Layer.mergeAll(layerThreadManagementProvided, layerProviderSessionManagerProvided)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerProviderSessionManagerProvided,
+      EffectOutbox.layer,
+    ),
+  ),
 );
 
 /**

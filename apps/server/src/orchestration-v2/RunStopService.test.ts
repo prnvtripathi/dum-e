@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RunGate from "./RunGate.ts";
@@ -37,6 +38,9 @@ const makeService = (
           release: Effect.void,
           ...gate,
         }),
+        Layer.succeed(EffectOutbox.EffectOutboxV2, {
+          hasPendingRestartContinuation: () => Effect.succeed(false),
+        } as unknown as EffectOutbox.EffectOutboxV2["Service"]),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, {
           getRecoveryThreadIds: (kind: string) =>
             Effect.succeed(kind === "runtime" ? (threads?.ids ?? []) : []),

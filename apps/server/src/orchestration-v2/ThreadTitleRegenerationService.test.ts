@@ -33,6 +33,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as RunGate from "./RunGate.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
@@ -712,40 +713,51 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
-  it.effect("retries an initial title after a transient failure", () =>
-    Effect.gen(function* () {
-      const harness = makeHarness({
-        generateTitle: () =>
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateThreadTitle",
-              detail: "Codex CLI request timed out.",
-            }),
-          ),
-      });
-      yield* Effect.gen(function* () {
-        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
-        const threadId = yield* createThread({
-          command: "command:title:timeout:create",
-          thread: "thread:title:timeout",
+  // A retry that waited out Stop everything would call the model after release.
+  it.effect.each([
+    { refused: false, calls: 3 },
+    { refused: true, calls: 1 },
+  ])(
+    "retries an initial title after a failure unless it was refused: $refused",
+    ({ refused, calls }) =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          generateTitle: () =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generateThreadTitle",
+                detail: "Codex CLI request timed out.",
+                ...(refused
+                  ? {
+                      cause: new RunGate.RunRefusedError({ reason: "stopped", detail: "Stopped." }),
+                    }
+                  : {}),
+              }),
+            ),
         });
-        yield* dispatchUserMessage({
-          command: "command:title:timeout:message",
-          threadId,
-          text: "Fix the flaky login test",
-        });
-        const requestId = yield* armRegeneration({ command: "command:title:timeout", threadId });
-        const messageId = MessageId.make("command:title:timeout:message:message");
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+          const threadId = yield* createThread({
+            command: "command:title:timeout:create",
+            thread: "thread:title:timeout",
+          });
+          yield* dispatchUserMessage({
+            command: "command:title:timeout:message",
+            threadId,
+            text: "Fix the flaky login test",
+          });
+          const requestId = yield* armRegeneration({ command: "command:title:timeout", threadId });
+          const messageId = MessageId.make("command:title:timeout:message:message");
 
-        const fiber = yield* Effect.forkChild(
-          service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
-        );
-        yield* TestClock.adjust("1 minute");
-        yield* Fiber.join(fiber);
+          const fiber = yield* Effect.forkChild(
+            service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
+          );
+          yield* TestClock.adjust("1 minute");
+          yield* Fiber.join(fiber);
 
-        assert.equal(harness.generateThreadTitle.mock.calls.length, 3);
-      }).pipe(Effect.provide(harness.layer));
-    }),
+          assert.equal(harness.generateThreadTitle.mock.calls.length, calls);
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 
   it.effect("clears the initial title marker within a minute when the provider hangs", () =>

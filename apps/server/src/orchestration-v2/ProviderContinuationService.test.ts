@@ -15,6 +15,7 @@ import type {
   OrchestrationV2Notification,
 } from "@dume/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -311,127 +312,143 @@ describe("ProviderContinuationService", () => {
       ),
   );
 
-  it.effect("a wake refused by Stop everything stops its parent, so Release starts nothing", () =>
-    Effect.gen(function* () {
-      yield* createThread(threadId);
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const sink = yield* EventSink.EventSinkV2;
-      const now = yield* DateTime.now;
-      const parentRunId = RunId.make("run:refused-parent");
-      const rootNodeId = NodeId.make("node:refused-root");
-      const firstTaskId = NodeId.make("node:refused-child-1");
-      const secondTaskId = NodeId.make("node:refused-child-2");
-      const delegatedMessageId = MessageId.make("message:refused-delegated");
-      const userMessageId = MessageId.make("message:refused-user");
+  // The stop state cannot be read without its table.
+  const unreadableDatabase = Layer.effectDiscard(
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DROP TABLE run_stop`),
+  ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+  const database = (unreadable: boolean) =>
+    unreadable ? unreadableDatabase : SqlitePersistence.layerMemory;
 
-      yield* sink.write({
-        events: [
-          {
-            id: EventId.make("evt:refused-run"),
-            type: "run.created",
-            threadId,
-            runId: parentRunId,
-            occurredAt: now,
-            payload: {
-              id: parentRunId,
+  it.effect.each([false, true])(
+    "a wake refused by Stop everything stops its parent, so Release starts nothing (unreadable: %s)",
+    (unreadable) =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const parentRunId = RunId.make("run:refused-parent");
+        const rootNodeId = NodeId.make("node:refused-root");
+        const firstTaskId = NodeId.make("node:refused-child-1");
+        const secondTaskId = NodeId.make("node:refused-child-2");
+        const delegatedMessageId = MessageId.make("message:refused-delegated");
+        const userMessageId = MessageId.make("message:refused-user");
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:refused-run"),
+              type: "run.created",
               threadId,
-              ordinal: 1,
-              providerInstanceId: instanceId,
-              modelSelection,
-              providerThreadId: null,
-              userMessageId,
-              rootNodeId,
-              activeAttemptId: null,
-              status: "completed",
-              requestedAt: now,
-              startedAt: now,
-              completedAt: now,
-              checkpointId: null,
-              contextHandoffId: null,
-              delegatedCompletion: {
-                disposition: "open",
-                nextGeneration: 2,
-                delivery: {
-                  generation: 1,
-                  messageId: delegatedMessageId,
-                  taskIds: [firstTaskId, secondTaskId],
+              runId: parentRunId,
+              occurredAt: now,
+              payload: {
+                id: parentRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId,
+                rootNodeId,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: {
+                    generation: 1,
+                    messageId: delegatedMessageId,
+                    taskIds: [firstTaskId, secondTaskId],
+                  },
                 },
               },
             },
-          },
-          ...[firstTaskId, secondTaskId].map((taskId, index) => ({
-            id: EventId.make(`evt:refused-task-${index}`),
-            type: "subagent.updated" as const,
-            threadId,
-            runId: parentRunId,
-            nodeId: taskId,
-            occurredAt: now,
-            payload: {
-              id: taskId,
+            ...[firstTaskId, secondTaskId].map((taskId, index) => ({
+              id: EventId.make(`evt:refused-task-${index}`),
+              type: "subagent.updated" as const,
               threadId,
               runId: parentRunId,
-              parentNodeId: rootNodeId,
-              origin: "app_owned" as const,
-              createdBy: "agent" as const,
-              driver,
-              providerInstanceId: instanceId,
-              providerThreadId: null,
-              childThreadId: null,
-              nativeTaskRef: null,
-              prompt: `Task ${index}`,
-              title: `Task ${index}`,
-              model: null,
-              completionWake: "always" as const,
-              completionDelivery: { state: "claimed" as const, observedByRunId: null },
-              status: "completed" as const,
-              result: "done",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          })),
-        ],
-      });
+              nodeId: taskId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: parentRunId,
+                parentNodeId: rootNodeId,
+                origin: "app_owned" as const,
+                createdBy: "agent" as const,
+                driver,
+                providerInstanceId: instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: `Task ${index}`,
+                title: `Task ${index}`,
+                model: null,
+                completionWake: "always" as const,
+                completionDelivery: { state: "claimed" as const, observedByRunId: null },
+                status: "completed" as const,
+                result: "done",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            })),
+          ],
+        });
 
-      yield* (yield* RunGate.RunGate).stop("test");
-      const cleared = yield* Deferred.make<void>();
-      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      yield* requests.offer({
-        threadId,
-        providerThreadId,
-        driver,
-        detail: null,
-        delivery: "message_text",
-        clearIfCurrent: () => Deferred.succeed(cleared, undefined),
-        delegatedCompletion: {
-          parentRunId,
-          generation: 1,
-          messageId: delegatedMessageId,
-        },
-      });
-      yield* Deferred.await(cleared);
+        if (!unreadable) yield* (yield* RunGate.RunGate).stop("test");
+        const cleared = yield* Deferred.make<void>();
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+          delegatedCompletion: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        yield* Deferred.await(cleared);
 
-      // Adjusting time must never retry the disposed delegated completion.
-      yield* TestClock.adjust("1 hour");
-      yield* Effect.yieldNow;
+        // Adjusting time must never retry the disposed delegated completion.
+        yield* TestClock.adjust("1 hour");
+        yield* Effect.yieldNow;
 
-      const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.lengthOf(after.runs, 1);
-      assert.deepEqual(
-        after.subagents.map((task) => task.completionDelivery?.state),
-        ["disposed", "disposed"],
-      );
-      // What the next turn's note about dropped results is keyed on.
-      assert.isTrue(after.runs[0]?.delegatedCompletion?.stopAll);
-    }).pipe(
-      Effect.provide(
-        Layer.merge(
-          harnessLayer("continuation-run-stop", { databaseLayer: SqlitePersistence.layerMemory }),
-          RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 1);
+        // An unreadable state only refuses: the results stay owed, and no stop is written.
+        assert.deepEqual(
+          after.subagents.map((task) => task.completionDelivery?.state),
+          unreadable ? ["claimed", "claimed"] : ["disposed", "disposed"],
+        );
+        // What the next turn's note about dropped results is keyed on.
+        assert.equal(after.runs[0]?.delegatedCompletion?.stopAll, unreadable ? undefined : true);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            harnessLayer("continuation-run-stop", { databaseLayer: database(unreadable) }),
+            RunGate.layer.pipe(Layer.provide(database(unreadable))),
+          ),
         ),
+        Effect.scoped,
+        // Reading a state that cannot be read is retried on the clock.
+        (test) =>
+          Effect.all([test, unreadable ? TestClock.adjust("1 second") : Effect.void], {
+            concurrency: 2,
+            discard: true,
+          }),
       ),
-      Effect.scoped,
-    ),
   );
 
   it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>

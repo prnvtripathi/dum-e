@@ -1027,6 +1027,10 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
+  /** Launched threads whose results Stop everything dropped unread, so the next turn is told. */
+  droppedLaunches: Schema.optional(
+    Schema.Array(Schema.Struct({ threadId: ThreadId, droppedAt: Schema.DateTimeUtc })),
+  ),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
@@ -3307,6 +3311,9 @@ export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => (
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
+  droppedLaunches: Schema.optional(
+    Schema.Array(Schema.Struct({ threadId: ThreadId, droppedAt: Schema.DateTimeUtcFromString })),
+  ),
 }));
 export type OrchestrationV2RunJson = typeof OrchestrationV2RunJson.Type;
 

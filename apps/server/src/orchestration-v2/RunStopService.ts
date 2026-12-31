@@ -24,6 +24,7 @@ import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RunGate from "./RunGate.ts";
@@ -58,26 +59,30 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const random = yield* SecureRandom.SecureRandom;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
   const scope = yield* Effect.scope;
   const turn = yield* Semaphore.make(1);
 
   const candidateThreadIds = Effect.gen(function* () {
     const now = yield* DateTime.now;
-    const [runtime, queued, armed, limited] = yield* Effect.all([
+    const [runtime, queued, armed, unread, wakes, limited] = yield* Effect.all([
       projections.getRecoveryThreadIds("runtime"),
       projections.getRecoveryThreadIds("queued-runs"),
       projections.getRecoveryThreadIds("armed-resume"),
+      projections.getRecoveryThreadIds("unread-steers"),
+      projections.getRecoveryThreadIds("delegated-completions"),
       projections.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false }),
     ]);
-    const resumable = new Set([...armed, ...limited.map((thread) => thread.id)]);
-    return { ids: [...new Set([...runtime, ...queued, ...resumable])], resumable };
+    // Nothing runs there, but something would start by itself after release.
+    const owed = new Set([...armed, ...unread, ...wakes, ...limited.map((thread) => thread.id)]);
+    return { ids: [...new Set([...runtime, ...queued, ...owed])], owed };
   });
 
   /** Stops one thread if anything there would run or resume. An idle thread is left alone. */
   const stopThread = Effect.fn("RunStopService.stopThread")(function* (
     threadId: ThreadId,
     sweepId: string,
-    resumable: boolean,
+    owed: boolean,
     atStartup: boolean,
   ) {
     const records = yield* threads.getThreadRecords(
@@ -109,7 +114,9 @@ export const make = Effect.gen(function* () {
       )
         ? records.runs.filter((run) => run.status === "queued" && run.queueHeld !== true).length
         : queued;
-    if (!working && toHold === 0 && !resumable) return undefined;
+    // A continuation that failed to start waits minutes to try again, with nothing running.
+    const backingOff = yield* outbox.hasPendingRestartContinuation(threadId);
+    if (!working && toHold === 0 && !owed && !backingOff) return undefined;
     yield* threads.dispatch({
       type: "thread.stop",
       commandId: CommandId.make(`run-stop:${sweepId}:${threadId}`),
@@ -152,7 +159,7 @@ export const make = Effect.gen(function* () {
   const sweep = Effect.fn("RunStopService.sweep")(function* (waitForInterrupts: boolean) {
     const sweepId = yield* random.uuidV4().pipe(Effect.orDie);
     const failures: Array<RunStopFailure> = [];
-    const { ids, resumable } = yield* candidateThreadIds.pipe(
+    const { ids, owed } = yield* candidateThreadIds.pipe(
       Effect.catchCause((cause) =>
         Effect.logError("Could not list the threads to stop", { cause }).pipe(
           Effect.andThen(
@@ -162,7 +169,7 @@ export const make = Effect.gen(function* () {
                 id: "all",
                 message: "Could not list the threads to stop.",
               });
-              return { ids: [], resumable: new Set<ThreadId>() };
+              return { ids: [], owed: new Set<ThreadId>() };
             }),
           ),
         ),
@@ -171,7 +178,7 @@ export const make = Effect.gen(function* () {
     const stopped = yield* Effect.forEach(
       ids,
       (threadId) =>
-        stopThread(threadId, sweepId, resumable.has(threadId), !waitForInterrupts).pipe(
+        stopThread(threadId, sweepId, owed.has(threadId), !waitForInterrupts).pipe(
           Effect.timeout(THREAD_STOP_TIMEOUT),
           Effect.catchCause((cause) =>
             Effect.logWarning("Stop everything could not stop a thread", { threadId, cause }).pipe(
