@@ -17,6 +17,7 @@ import { graphemePrefix } from "@dume/shared/graphemes";
 import * as KeyedLock from "@dume/shared/KeyedLock";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
+import * as RunGate from "./RunGate.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -74,6 +75,7 @@ export const layer = Layer.effectDiscard(
     const retryAttempts = new Map<string, number>();
     const delayedRetryKeys = new Set<string>();
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
+    const runGate = yield* RunGate.RunGate;
 
     const nextRetryDelay = (key: string) => {
       const attempt = retryAttempts.get(key) ?? 0;
@@ -227,6 +229,25 @@ export const layer = Layer.effectDiscard(
             })
             .pipe(
               Effect.catchTags({
+                // Waiting out a stop would start the parent at release. Stopping it instead drops
+                // the delivery, and its next turn is told what was dropped.
+                RunRefusedError: Effect.fnUntraced(function* (refusal) {
+                  const stop = yield* runGate.current;
+                  // Released meanwhile, or unreadable: nobody is stopping, so the usual retry
+                  // offers it again.
+                  if (stop === null || stop.unreadable === true) return yield* refusal;
+                  yield* threads.dispatch({
+                    type: "thread.stop",
+                    commandId: yield* ids.allocate.command({
+                      fixtureName: "delegated-completion",
+                      commandName: "stop-refused",
+                    }),
+                    threadId: request.threadId,
+                    reason: "Everything was stopped.",
+                    stopAll: true,
+                  });
+                  yield* clearWake(request);
+                }),
                 ThreadManagementProviderInstanceDisabledError: (error) =>
                   Effect.logInfo(
                     "orchestration-v2.provider-continuation.delegated-completion-disabled",
@@ -357,4 +378,4 @@ export const layer = Layer.effectDiscard(
       forkParked,
     );
   }),
-);
+).pipe(Layer.provide(RunGate.layer));

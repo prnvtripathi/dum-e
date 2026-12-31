@@ -243,7 +243,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "armed-resume";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -1573,6 +1574,9 @@ function preserveRunRecordedFields(
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
       : {}),
     ...(current.restartNoteRead === true ? { restartNoteRead: true as const } : {}),
+    ...(next.droppedLaunches === undefined && current.droppedLaunches !== undefined
+      ? { droppedLaunches: current.droppedLaunches }
+      : {}),
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
@@ -3730,12 +3734,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   keepRecordedRunField(
                     keepRecordedRunField(
                       keepRecordedRunField(
-                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                        "$.restartCancelledBackgroundWork",
+                        keepRecordedRunField(
+                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                          "$.restartCancelledBackgroundWork",
+                        ),
+                        "$.restartNoteRead",
                       ),
-                      "$.restartNoteRead",
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.droppedLaunches",
                   ),
                 )}
             `);
@@ -7937,6 +7944,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE active.thread_id = queued.thread_id
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
+              `;
+            case "armed-resume":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.limitRecovery.autoResume') IS 1
+                  ELSE 0 END
               `;
             case "unread-steers":
               return sql`

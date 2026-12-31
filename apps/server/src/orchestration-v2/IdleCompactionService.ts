@@ -20,6 +20,7 @@ import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as RunGate from "./RunGate.ts";
 
 function continuesThread(task: ScheduledTask, threadId: ThreadId): boolean {
   return task.enabled && task.threadId === threadId && scheduledTaskThreadMode(task) === "continue";
@@ -44,6 +45,7 @@ export const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const runGate = yield* RunGate.RunGate;
 
   /** When the task behind this message next continues the thread, or null to not compact for it. */
   const scheduledContinuation = Effect.fn("IdleCompactionService.scheduledContinuation")(function* (
@@ -224,10 +226,24 @@ export const make = Effect.gen(function* () {
   const start = Effect.fn("IdleCompactionService.start")(function* () {
     // Keyed by thread: a newer completed run replaces the waiting timer.
     const timers = yield* FiberMap.make<ThreadId>();
+    // A timer armed before Stop everything would otherwise send `/compact` after release.
+    yield* forkParked(
+      Stream.runForEach(runGate.changes, (stop) =>
+        stop === null ? Effect.void : FiberMap.clear(timers),
+      ),
+    );
     yield* forkParked(
       Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
         event.type === "run.updated" && event.payload.status === "completed"
-          ? FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.payload))
+          ? Effect.flatMap(runGate.current, (stop) =>
+              stop === null
+                ? FiberMap.run(
+                    timers,
+                    event.threadId,
+                    compactWhenDue(event.threadId, event.payload),
+                  )
+                : Effect.void,
+            )
           : Effect.void,
       ),
     );

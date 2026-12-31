@@ -52,6 +52,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as RunGate from "./RunGate.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestWatchWakes,
@@ -325,6 +326,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const runGate = yield* RunGate.RunGate;
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -991,6 +993,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     ) {
       return;
     }
+    // Watches pause: nothing is read, so what happens meanwhile still wakes its thread later.
+    if ((yield* runGate.current) !== null) return;
     held.clear();
     const threads = yield* projections.getThreadsWithPullRequests(undefined, {
       watchCandidatesOnly: true,
@@ -1281,4 +1285,4 @@ export const makeFromSource = Effect.flatMap(PullRequestWatchSource, makeWithSou
 /** @public */
 export const make = Effect.flatMap(PullRequestService.PullRequestService, makeWithSource);
 
-export const layer = Layer.effect(PullRequestWatchReactor, make);
+export const layer = Layer.effect(PullRequestWatchReactor, make).pipe(Layer.provide(RunGate.layer));

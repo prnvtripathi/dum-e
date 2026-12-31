@@ -1,5 +1,5 @@
 import { graphemePrefix } from "@dume/shared/graphemes";
-import type { MessageId, NodeId, RunId } from "@dume/contracts/baseSchemas";
+import type { MessageId, NodeId, RunId, ThreadId } from "@dume/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -241,7 +241,7 @@ function lastCompletedTurnRequestMs(input: {
 }
 
 /**
- * Delegated tasks a Stop on this provider thread interrupted, until a turn requested after they
+ * Delegated tasks a Stop on this provider thread interrupted, or whose results it dropped, until a turn requested after they
  * ended completes. A run's turn start reads tasks after its request, but can record startedAt
  * later. A fresh context starts a new provider thread, so it never inherits the note.
  */
@@ -255,34 +255,85 @@ export function pendingStoppedDelegatedTasks(input: {
 }): ReadonlyArray<OrchestrationV2Subagent> {
   const stoppedRunIds = new Set(stoppedRunIdsOnProviderThread(input.runs, input.providerThreadId));
   if (stoppedRunIds.size === 0) return [];
+  const droppedResults = new Set(
+    input.runs.filter((run) => run.delegatedCompletion?.stopAll === true).map((run) => run.id),
+  );
   const lastToldRequest = lastCompletedTurnRequestMs(input);
   return input.subagents.filter(
     (task) =>
       task.origin === "app_owned" &&
       task.runId !== null &&
       stoppedRunIds.has(task.runId) &&
-      task.status === "interrupted" &&
+      (task.status === "interrupted" ||
+        ((task.status === "completed" || task.status === "failed") &&
+          droppedResults.has(task.runId))) &&
       task.cancelledRunId === undefined &&
       task.completionDelivery?.state === "disposed" &&
       task.completedAt !== null &&
-      lastToldRequest <= DateTime.toEpochMillis(task.completedAt),
+      // A dropped result is news from the drop, which can be long after the task finished.
+      lastToldRequest <=
+        DateTime.toEpochMillis(task.status === "interrupted" ? task.completedAt : task.updatedAt),
   );
 }
 
 export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Subagent>): string {
-  const omitted = tasks.length - MAX_NOTE_ENTRIES;
+  const list = (heading: string, entries: ReadonlyArray<OrchestrationV2Subagent>) => {
+    if (entries.length === 0) return [];
+    const omitted = entries.length - MAX_NOTE_ENTRIES;
+    return [
+      [
+        heading,
+        ...entries
+          .slice(0, MAX_NOTE_ENTRIES)
+          .map(
+            (task) =>
+              `- ${labelWithId(
+                compactLabel(task.title) === undefined ? task.prompt : task.title,
+                "delegated task",
+                ` (task ${task.id})`,
+              )}`,
+          ),
+        ...(omitted > 0 ? [`- and ${omitted} more`] : []),
+      ].join("\n"),
+    ];
+  };
   return [
-    "Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:",
-    ...tasks
-      .slice(0, MAX_NOTE_ENTRIES)
-      .map(
-        (task) =>
-          `- ${labelWithId(
-            compactLabel(task.title) === undefined ? task.prompt : task.title,
-            "delegated task",
-            ` (task ${task.id})`,
-          )}`,
-      ),
+    ...list(
+      "Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:",
+      tasks.filter((task) => task.status === "interrupted"),
+    ),
+    ...list(
+      "Note: these delegated tasks finished, but Stop on this thread dropped their results before they reached you. Read them with task_status:",
+      tasks.filter((task) => task.status !== "interrupted"),
+    ),
+  ].join("\n\n");
+}
+
+/** Launched threads whose results Stop everything dropped, until a turn requested after completes. */
+export function pendingDroppedLaunches(input: {
+  readonly providerThreadId: OrchestrationV2Run["providerThreadId"];
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<Pick<ProviderTurnState, "runAttemptId" | "status">>;
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly compactionMessageIds: ReadonlySet<string>;
+}): ReadonlyArray<ThreadId> {
+  const dropped = input.runs.flatMap((run) =>
+    run.providerThreadId === input.providerThreadId && run.status !== "rolled_back"
+      ? (run.droppedLaunches ?? [])
+      : [],
+  );
+  if (dropped.length === 0) return [];
+  const lastToldRequest = lastCompletedTurnRequestMs(input);
+  return dropped
+    .filter((launch) => lastToldRequest <= DateTime.toEpochMillis(launch.droppedAt))
+    .map((launch) => launch.threadId);
+}
+
+export function droppedLaunchesNote(threadIds: ReadonlyArray<ThreadId>): string {
+  const omitted = threadIds.length - MAX_NOTE_ENTRIES;
+  return [
+    "Note: these threads you launched reported back, but Stop dropped their results before you read them. Read them if you still need them:",
+    ...threadIds.slice(0, MAX_NOTE_ENTRIES).map((threadId) => `- thread ${threadId}`),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
   ].join("\n");
 }

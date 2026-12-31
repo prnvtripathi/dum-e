@@ -54,6 +54,8 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
+import * as RunGate from "./RunGate.ts";
+import * as RunStopService from "./RunStopService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
@@ -402,6 +404,16 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
+const layerRunStopServiceProvided = RunStopService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerProviderSessionManagerProvided,
+      EffectOutbox.layer,
+    ),
+  ),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -423,6 +435,9 @@ export const layerCore = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,
   layerThreadTitleRegenerationProvided,
+  layerRunStopServiceProvided,
+  // One gate answers every "may this start?"; the services here and around them share it.
+  RunGate.layer,
 );
 
 const layerLeaves = Layer.mergeAll(

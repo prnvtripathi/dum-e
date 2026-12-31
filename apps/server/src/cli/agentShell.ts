@@ -20,6 +20,19 @@ export class AgentShellCredentialError extends Schema.TaggedError<AgentShellCred
   }
 }
 
+export class AgentShellReleaseError extends Schema.TaggedError<AgentShellReleaseError>()(
+  "AgentShellReleaseError",
+  {},
+) {
+  override get message(): string {
+    return "The stop was not released: this shell belongs to a Dum-E thread on this server, and agents may not release it. A person can run this command in a terminal outside Dum-E.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
 /**
  * Whether this server started the thread or its direct parent, where a delegation is recorded.
  * A `migrate-dev-db` copy keeps thread rows but no receipts, and none of these types is pruned.
@@ -49,6 +62,7 @@ export const ranThread = Effect.fn("cli.ranThread")(function* (threadId: string)
  */
 export const refuseFromAgentShell = Effect.fn("cli.refuseFromAgentShell")(function* (
   dbPath: string,
+  refusal: AgentShellCredentialError | AgentShellReleaseError = new AgentShellCredentialError(),
 ) {
   const threadId = (yield* HostProcess.Environment)[AGENT_THREAD_ENV]?.trim();
   if (!threadId) return;
@@ -57,5 +71,5 @@ export const refuseFromAgentShell = Effect.fn("cli.refuseFromAgentShell")(functi
     Effect.orElseSucceed(() => false),
     Effect.catchDefect(() => Effect.succeed(false)),
   );
-  if (ran) return yield* new AgentShellCredentialError();
+  if (ran) return yield* refusal;
 });

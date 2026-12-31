@@ -3,6 +3,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  NodeId,
   MessageId,
   ProviderSessionId,
   ProviderThreadId,
@@ -39,6 +40,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+import * as RunGate from "./RunGate.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -54,6 +56,7 @@ function makeExecutorLayer(input: {
   readonly continueAfterRestart?: boolean;
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
+  readonly turnStart?: ProviderTurnStartService.ProviderTurnStartServiceV2["Service"];
   readonly decorateThreads: (
     threads: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
@@ -94,10 +97,9 @@ function makeExecutorLayer(input: {
     ),
     Layer.succeed(
       ProviderTurnStartService.ProviderTurnStartServiceV2,
-      ProviderTurnStartService.ProviderTurnStartServiceV2.of({
-        failStartingRun: () => Effect.void,
-        start: () => Effect.void,
-      }),
+      ProviderTurnStartService.ProviderTurnStartServiceV2.of(
+        input.turnStart ?? { failStartingRun: () => Effect.void, start: () => Effect.void },
+      ),
     ),
     Layer.succeed(
       RunFinalizationService.RunFinalizationService,
@@ -304,6 +306,52 @@ it.effect("settles a delegated child once its restart continuation fails for goo
         Exit.isFailure(yield* Effect.exit(executor.execute(effect, { willRetry: false }))),
       );
       assert.deepEqual(yield* Ref.get(recovered), [threadId]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+// A retry that waited out the stop would start the run by itself after release.
+it.effect("fails a run whose start Stop everything refused instead of retrying it", () =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const failed = yield* Ref.make<ReadonlyArray<RunId>>([]);
+    const layer = makeExecutorLayer({
+      decorateThreads: (threads) => threads,
+      turnStart: {
+        start: () =>
+          Effect.fail(
+            new ProviderTurnStartService.ProviderTurnStartError({
+              runId,
+              attemptId: RunAttemptId.make("refused-attempt"),
+              rootNodeId: NodeId.make("refused-node"),
+              cause: {
+                cause: new RunGate.RunRefusedError({ reason: "stopped", detail: "Stopped." }),
+              },
+            }),
+          ),
+        failStartingRun: (input) => Ref.update(failed, (ids) => [...ids, input.runId]),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(
+        {
+          id: `effect:turn-start:${runId}`,
+          commandId: CommandId.make("command:refused-start"),
+          threadId,
+          request: { type: "provider-turn.start", runId },
+          status: "running",
+          attemptCount: 1,
+          availableAt: timestamp,
+          leaseOwner: "test-worker",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          completedAt: null,
+          lastError: null,
+        },
+        { willRetry: true },
+      );
+      assert.deepEqual(yield* Ref.get(failed), [runId]);
     }).pipe(Effect.provide(layer));
   }),
 );

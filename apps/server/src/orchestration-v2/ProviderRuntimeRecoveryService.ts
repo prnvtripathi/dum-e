@@ -32,6 +32,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@dume/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as RunGate from "./RunGate.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
   restartContinuationBlocked,
@@ -233,6 +234,7 @@ const cancelledItem = (
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
+  const runGate = yield* RunGate.RunGate;
   const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -1454,6 +1456,7 @@ export const make = Effect.gen(function* () {
               ),
             );
             const enabled =
+              (yield* runGate.current) === null &&
               continueAfterRestart !== null &&
               resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
                 .continueThreadsAfterServerUpdate;
@@ -1611,4 +1614,6 @@ export const make = Effect.gen(function* () {
   return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
 });
 
-export const layer = Layer.effect(ProviderRuntimeRecoveryService, make);
+export const layer = Layer.effect(ProviderRuntimeRecoveryService, make).pipe(
+  Layer.provide(RunGate.layer),
+);

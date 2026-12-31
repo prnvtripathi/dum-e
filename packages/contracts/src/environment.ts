@@ -126,6 +126,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   databaseStorage: Schema.optionalKey(Schema.Boolean),
   /** Honors the denyList setting. Older servers block nothing, so hide the switches where absent. */
   denyList: Schema.optionalKey(Schema.Boolean),
+  /** Serves Stop everything and its release. */
+  runStop: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeDenyListStatus`. */
   denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),

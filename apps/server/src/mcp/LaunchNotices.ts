@@ -18,6 +18,7 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -51,7 +52,8 @@ interface StoredNotice extends LaunchNotice {
 /**
  * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
  * work it delegated end. Pending notices are stored, so a restart waits for them again. A failed
- * read or write is retried until the notice expires; a refusal drops it.
+ * read or write is retried until the notice expires; a refusal drops it, unless only an unreadable
+ * stop state refused.
  */
 export class LaunchNotices extends Context.Service<
   LaunchNotices,
@@ -68,6 +70,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const forwarding = yield* PeerForwarding.PeerForwarding;
+  const runGate = yield* RunGate.RunGate;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -186,15 +189,27 @@ const make = Effect.gen(function* () {
             ? Effect.map(DateTime.now, DateTime.isLessThan(DateTime.makeUnsafe(notice.expiresAt)))
             : false,
       }),
+      Effect.as(true),
       Effect.catchCause((cause) =>
         Cause.hasInterrupts(cause)
           ? Effect.interrupt
-          : Effect.logWarning("A launch notice was dropped", {
-              threadId: notice.threadId,
-              cause,
+          : Effect.gen(function* () {
+              // Nobody asked for a stop while its state cannot be read, so a restart sends it.
+              const unsent =
+                RunGate.findRunRefusal(Cause.squash(cause)) !== undefined &&
+                (yield* runGate.current)?.unreadable === true;
+              yield* Effect.logWarning(
+                unsent ? "A launch notice waits for a restart" : "A launch notice was dropped",
+                { threadId: notice.threadId, cause },
+              );
+              return !unsent;
             }),
       ),
-      Effect.andThen(sql`DELETE FROM launch_notices WHERE notice_key = ${noticeKey(notice)}`),
+      Effect.flatMap((done) =>
+        done
+          ? sql`DELETE FROM launch_notices WHERE notice_key = ${noticeKey(notice)}`
+          : Effect.void,
+      ),
       Effect.ignoreCause({ log: true }),
       withoutParentSpan,
       Effect.forkIn(waits),
@@ -240,4 +255,4 @@ const make = Effect.gen(function* () {
   return LaunchNotices.of({ watch });
 });
 
-export const layer = Layer.effect(LaunchNotices, make);
+export const layer = Layer.effect(LaunchNotices, make).pipe(Layer.provide(RunGate.layer));

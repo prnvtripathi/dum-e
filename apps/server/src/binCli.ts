@@ -36,6 +36,7 @@ import type { threadCommand } from "./cli/thread.ts";
 import type { traceCommand } from "./cli/trace.ts";
 import type { uninstallCommand } from "./cli/uninstall.ts";
 import type { statusCommand, upCommand } from "./cli/up.ts";
+import type { stopAllCommand } from "./cli/stopAll.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
@@ -104,6 +105,7 @@ type LoadedCliSubcommand =
   | typeof projectCommand
   | typeof threadCommand
   | typeof usageCommand
+  | typeof stopAllCommand
   | typeof workflowCommand
   | typeof upCommand
   | typeof statusCommand
@@ -198,6 +200,11 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       name: "thread",
       description: "Start, message, and read threads on the running server.",
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
+    },
+    {
+      name: "stop-all",
+      description: "Stop every agent and refuse new work until a person releases it.",
+      load: () => import("./cli/stopAll.ts").then((m) => m.stopAllCommand),
     },
     {
       name: "usage",
