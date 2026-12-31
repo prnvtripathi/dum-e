@@ -29,3 +29,19 @@ export const DenyListSettingsPatch = Schema.Struct({
   "credential-files": Schema.optionalKey(Schema.Boolean),
   "agent-rules": Schema.optionalKey(Schema.Boolean),
 });
+
+/** What an agent's adapter can enforce for one group. A switched-off group is not a status. */
+export const DenyListGroupStatus = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("blocked") }),
+  Schema.Struct({ state: Schema.Literals(["partly", "not-enforced"]), reason: Schema.String }),
+]);
+export type DenyListGroupStatus = typeof DenyListGroupStatus.Type;
+
+export const DenyListStatus = Schema.Struct({
+  "force-push": DenyListGroupStatus,
+  "protected-branches": DenyListGroupStatus,
+  "destroy-infrastructure": DenyListGroupStatus,
+  "credential-files": DenyListGroupStatus,
+  "agent-rules": DenyListGroupStatus,
+});
+export type DenyListStatus = typeof DenyListStatus.Type;

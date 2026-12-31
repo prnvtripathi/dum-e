@@ -87,7 +87,7 @@ function forms(path: string, facts: DenyListFacts, cwd: string | undefined): str
 const within = (path: string, directory: string) =>
   path === directory || path.startsWith(`${directory}/`);
 
-const HOME_CREDENTIALS = [
+export const HOME_CREDENTIALS = [
   ".aws/credentials",
   ".aws/sso",
   ".aws/cli/cache",
@@ -171,12 +171,14 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
 }
 
 function isDumeOwn(path: string, states: string[]): boolean {
-  if (/\/\.dume\/[^/]+\/settings\.json$/.test(path)) return true;
+  // The settings, and the switches Codex's hook reads.
+  if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
   if (/\/\.dume(\/userdata)?$/.test(path)) return true;
   return states.some(
     (state) =>
-      // The settings file, or a folder that holds it, which `rm` or `mv` would take along.
+      // Those files, or a folder that holds them, which `rm` or `mv` would take along.
       within(`${state}/settings.json`, path) ||
+      within(`${state}/deny-list.json`, path) ||
       (within(path, `${state}/secrets`) && !within(path, `${state}/secrets/files`)),
   );
 }
