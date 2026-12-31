@@ -87,6 +87,10 @@ model.
   read. A command that waited for another one's turn is checked again, who asked, file and
   approval, before it starts; one refused then ran nothing, so the project's `remove` does not run
   for it either.
+- **Only a person can push past the secret scan.** The Git driver reads every command marked
+  `pushes` for likely keys before Git starts ([pushSecretScan.ts](../../apps/server/src/vcs/pushSecretScan.ts)),
+  and pushes the commit it read. The approval travels on `git.runStackedAction` alone, so no MCP
+  tool may take one. A finding never carries the key. An agent's own `git push` is not scanned.
 - **A repository's push hooks run for an agent below Full access only as a person approved
   them.** `pull_request_create` pushes as the server's OS user, and Git would run the checkout's
   `pre-push` and `reference-transaction` hooks, which the agent may have written. By the rule

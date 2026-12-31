@@ -146,6 +146,11 @@ export const GitRunStackedActionInput = Schema.Struct({
   filePaths: Schema.optional(Schema.Array(GitFilePath).check(Schema.isMinLength(1))),
   threadId: Schema.optional(ThreadId),
   projectId: Schema.optional(ProjectId),
+  /**
+   * A person's "Push anyway": the `approval` of the finding they were shown. No agent tool has
+   * a way to send it.
+   */
+  approvedSecrets: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128))),
 });
 export type GitRunStackedActionInput = typeof GitRunStackedActionInput.Type;
 
@@ -402,12 +407,36 @@ export const GitCommandFailureReason = Schema.Literals([
   "push_hook_failed",
   "push_rejected_by_remote",
   "push_rejected_non_fast_forward",
+  "push_scan_failed",
+  "push_secrets_found",
+  "push_submodules_unpushed",
   "ref_name_conflict",
   "ref_not_found",
   "remote_unreachable",
   "tag_would_be_clobbered",
 ]);
 export type GitCommandFailureReason = typeof GitCommandFailureReason.Type;
+
+/** A likely key in a commit a push would send. The key itself is never included. */
+export const GitPushSecretMatch = Schema.Struct({
+  /** What it looks like, such as "GitHub token". */
+  kind: Schema.String,
+  /** Null for one in the commit message. */
+  path: Schema.NullOr(Schema.String),
+  line: PositiveInt,
+  /** The short commit ID. */
+  commit: Schema.String,
+});
+export type GitPushSecretMatch = typeof GitPushSecretMatch.Type;
+
+export const GitPushSecretScan = Schema.Struct({
+  matches: Schema.Array(GitPushSecretMatch),
+  /** More matched than are listed. */
+  truncated: Schema.Boolean,
+  /** Sent back to push these matches anyway; null when not all of them are listed. */
+  approval: Schema.NullOr(Schema.String),
+});
+export type GitPushSecretScan = typeof GitPushSecretScan.Type;
 
 export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitCommandError", {
   operation: Schema.String,
@@ -421,6 +450,8 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
   reason: ForwardCompatibleOptional(GitCommandFailureReason),
   /** A temporary network failure: the same command can succeed later with nothing changed. */
   retryable: Schema.optional(Schema.Boolean),
+  /** A push stopped before Git started: `detail` says the same in words. */
+  secretScan: Schema.optional(GitPushSecretScan),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {

@@ -7,7 +7,7 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { GitCommandError, type GitCommandFailureReason } from "@dume/contracts/git";
+import { GitCommandError } from "@dume/contracts/git";
 import {
   SourceControlProviderError,
   SourceControlRepositoryError,
@@ -163,12 +163,17 @@ function publishPushFailureDetail(input: {
   readonly urls: SourceControlRepositoryCloneUrls;
   readonly remoteName: string;
   readonly remoteUrl: string;
-  readonly reason: GitCommandFailureReason | undefined;
+  readonly cause: GitCommandError;
 }): string {
   const created = `Created ${input.urls.nameWithOwner} and added it as remote "${input.remoteName}", but the push failed`;
   const switchToHttps = `git remote set-url ${input.remoteName} ${input.urls.url}`;
   const usesSsh = input.remoteUrl === input.urls.sshUrl;
-  switch (input.reason) {
+  switch (input.cause.reason) {
+    // The repository stays; the person pushes from the Git menu, where the finding can be allowed.
+    case "push_secrets_found":
+    case "push_scan_failed":
+    case "push_submodules_unpushed":
+      return `${created}.\n${input.cause.detail}\nThen push from the Git menu.`;
     case "authentication_failed":
       return usesSsh
         ? `${created} because SSH authentication was rejected. Add an SSH key to your account, or switch the remote to HTTPS with "${switchToHttps}", then push again.`
@@ -610,6 +615,7 @@ export const make = Effect.gen(function* () {
         cwd: input.cwd,
         preferredName: input.remoteName?.trim() || "origin",
         url: remoteUrl,
+        newRepository: true,
       });
 
       // Empty repos cannot push HEAD; report partial success because the remote already exists.
@@ -643,10 +649,10 @@ export const make = Effect.gen(function* () {
                 operation: "publishRepository",
                 provider: providerKind,
                 detail: publishPushFailureDetail({
+                  cause,
                   urls,
                   remoteName,
                   remoteUrl: pushUrl,
-                  reason: cause.reason,
                 }),
                 cause,
               }),

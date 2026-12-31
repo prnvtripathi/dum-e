@@ -9,7 +9,9 @@ import {
 } from "@dume/contracts/baseSchemas";
 import {
   GitActionProgressPhase,
+  GitCommandError,
   GitStackedAction,
+  type GitPushSecretScan,
   type GitActionProgressEvent,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
@@ -90,7 +92,21 @@ export interface RunVcsStackedActionInput {
   readonly filePaths?: ReadonlyArray<string>;
   readonly threadId?: ThreadId;
   readonly projectId?: ProjectId;
+  /** "Push anyway" for the secret scan's finding the person was shown. */
+  readonly approvedSecrets?: string;
   readonly onProgress?: (event: GitActionProgressEvent) => void;
+}
+
+const isGitCommandError = Schema.is(GitCommandError);
+
+/** What the secret scan stopped a push on, if that is why an action failed. */
+export function pushSecretScanOf(error: unknown): GitPushSecretScan | null {
+  return isGitCommandError(error) ? (error.secretScan ?? null) : null;
+}
+
+/** What is left to run after a stopped push: the commit is already made. */
+export function actionAfterStoppedPush(action: GitStackedAction): "push" | "create_pr" {
+  return action === "create_pr" || action === "commit_push_pr" ? "create_pr" : "push";
 }
 
 export class VcsActionUnavailableError extends Schema.TaggedError<VcsActionUnavailableError>()(
@@ -534,6 +550,9 @@ export function createVcsActionManager<R, E>(
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
           ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(input.approvedSecrets !== undefined
+            ? { approvedSecrets: input.approvedSecrets }
+            : {}),
         };
         const clearOwnedState = Effect.sync(() => {
           const current = registry.get(stateAtom);

@@ -26,6 +26,16 @@ Web and desktop hide **Git actions** by default, even after an update if you hav
 
 Select **Cancel** during **Push** or **Commit & push** to stop the action. This keeps any completed commits and won't undo a push the remote already accepted.
 
+### Secret scan before a push
+
+Before Dum-E pushes, it reads the added lines and messages of every commit the push would add, looking for common key types (GitHub, Anthropic, OpenAI, AWS, Google, Stripe, Slack, npm and others, and private key files). If something matches, nothing is pushed, no pull request opens and the commit stays on your machine. The message names the type, file, line and commit, never the key.
+
+Remove the key from the commit, not only from the latest version, and replace it if it is real. For a false match, choose **Push anyway**: it allows exactly the matches listed, for that push. Agents see the same list but cannot allow it. Publishing to a new repository scans every commit it sends, even ones another remote already has, until a push there succeeds; if publishing stops, push from Git actions.
+
+It does not catch passwords or keys with no fixed shape. It skips uncommitted files, Git LFS files and binary files (those with NUL bytes, which includes UTF-16 text), and it does not read file names, author names or tag messages, including the message of an annotated tag that `push.followTags` sends along. Commits that a remote-tracking branch already has are not read again, even if that remote's address has changed, unless the remote pushes to a different repository than it fetches from. Over 100 matches cannot be allowed in the app: fix them, or push from a terminal.
+
+Dum-E pushes the commit it read, so a `pre-push` hook gets the commit ID, not the branch name, as the local ref. If Git is set to push submodules along (`submodule.recurse` or `push.recurseSubmodules=on-demand`), push the submodule's commits first. Pushes from a terminal or an agent's own shell are not scanned, so also turn on [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection).
+
 ## Start, clone, or publish a project
 
 - **New project**: Run **New project** from the command palette (`Cmd/Ctrl+K`) or **Add Project** to initialize a new Git repo in `~/.dume/projects/<slug>` with a README, icon, and first commit (optionally creating a private GitHub repo).
@@ -93,5 +103,6 @@ Open **Issues** from the sidebar utility row or **Open issues** in the command p
 - **Not authenticated**: Run the host's CLI login on the server and click **Rescan**.
 - **GitHub verification fails**: Upgrade `gh` to 2.81.0+ or save a token in Settings.
 - **Push fails**: Check Git SSH/HTTPS credentials separately from API auth.
+- **Push stopped: possible secret**: See [Secret scan before a push](#secret-scan-before-a-push).
 - **Background fetch or start from origin cannot authenticate, but `git fetch` works**: These fetches never prompt, so Dum-E clears `GIT_ASKPASS` for them. If a helper that never opens a dialog or waits for input supplies your credentials, set `DUME_GIT_PRESERVE_ASKPASS=1` in the server's environment (for the background service, in [`service.env`](./background-service.md#configure-the-service-environment)).
 - **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.

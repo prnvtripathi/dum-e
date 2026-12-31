@@ -4476,6 +4476,85 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  // Built at run time: a key written out here would stop this repository's own push.
+  const madeUpToken = () => `ghp_${"aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zA".repeat(2).slice(0, 36)}`;
+
+  it.effect("a likely secret stops every push here until a person approves that finding", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("dume-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      const companionDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/leak"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "client.ts"), `${madeUpToken()}\n`);
+      const onOrigin = runGit(repoDir, ["ls-remote", originDir, "refs/heads/feature/leak"]).pipe(
+        Effect.map((result) => result.stdout),
+      );
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: {
+          privateRemote: { url: companionDir, repository: "pingdotgg/codething-mvp.private" },
+          prListOtherwise: [],
+        },
+      });
+      const request = {
+        cwd: repoDir,
+        projectId: ProjectId.make("project-1"),
+        title: "Feature",
+        body: "Body",
+      };
+
+      // An agent opening a pull request has no way to approve, public or private.
+      yield* runGit(repoDir, ["add", "client.ts"]);
+      yield* runGit(repoDir, ["commit", "-m", "Add client"]);
+      for (const isPrivate of [false, true]) {
+        const refused = yield* manager
+          .createPullRequest({ ...request, private: isPrivate })
+          .pipe(Effect.flip);
+        expect(refused.message).toContain("Push stopped: possible secret");
+        expect(refused.message).toContain("client.ts:1");
+        expect(refused.message).not.toContain(madeUpToken());
+        // The Git menu pushes a private branch to the normal remote, so it is never offered.
+        expect(refused.message.includes("with Push anyway")).toBe(!isPrivate);
+        expect(refused.message.includes("normal remote")).toBe(isPrivate);
+        expect(globalThis.JSON.stringify(refused).includes("with Push anyway")).toBe(!isPrivate);
+      }
+      expect(yield* onOrigin).toBe("");
+      expect(providerCalls.filter((call) => call.operation === "createChangeRequest")).toHaveLength(
+        0,
+      );
+      // The stopped private push left the branch pushing where it did.
+      expect((yield* runGit(repoDir, ["config", "--list"])).stdout.toLowerCase()).not.toContain(
+        "branch.feature/leak.pushremote=",
+      );
+
+      const stopped = yield* runStackedAction(manager, { cwd: repoDir, action: "push" }).pipe(
+        Effect.flip,
+      );
+      const approval =
+        stopped._tag === "GitCommandError" ? (stopped.secretScan?.approval ?? "") : "";
+      expect(approval).not.toBe("");
+      expect(yield* onOrigin).toBe("");
+      const phases: Array<string> = [];
+      yield* manager.runStackedAction(
+        { cwd: repoDir, action: "push", actionId: "push-anyway", approvedSecrets: approval },
+        {
+          progressReporter: {
+            publish: (event) =>
+              Effect.sync(() => {
+                if (event.kind === "phase_started") phases.push(event.label);
+              }),
+          },
+        },
+      );
+      expect(phases).toEqual(["Checking for secrets...", "Pushing..."]);
+      expect(yield* onOrigin).toContain(
+        (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+      );
+    }),
+  );
+
   it.effect("createPullRequest pushes to the push remote and never to the base branch", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("dume-git-manager-");
