@@ -133,6 +133,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as RunStopService from "./orchestration-v2/RunStopService.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -149,6 +150,7 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@dume/shared/usageLimits";
 import * as ServerSettings from "./serverSettings.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -504,6 +506,12 @@ const layerConfigSources = makeLayerConfigSources();
 
 const layerServerConfigRpcServices = (id: string) =>
   Layer.mergeAll(
+    // These reads never stop or release anything.
+    Layer.succeed(
+      ServerRuntimeStartup.ServerRuntimeStartup,
+      {} as ServerRuntimeStartup.ServerRuntimeStartup["Service"],
+    ),
+    Layer.succeed(RunStopService.RunStopService, {} as RunStopService.RunStopService["Service"]),
     Layer.succeed(
       ServerEnvironment.ServerEnvironment,
       ServerEnvironment.ServerEnvironment.of({

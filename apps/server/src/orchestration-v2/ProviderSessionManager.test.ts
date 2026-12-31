@@ -1879,7 +1879,10 @@ it.effect("ProviderSessionManagerV2 lets no start survive a stop saved while it 
       yield* gate.stop("MacBook");
       assert.deepEqual(yield* manager.closeAll, []);
       yield* Deferred.succeed(finishHandshake, undefined);
-      assert.instanceOf(yield* Fiber.join(opening), ProviderSessionManager.ProviderSessionOpenError);
+      assert.instanceOf(
+        yield* Fiber.join(opening),
+        ProviderSessionManager.ProviderSessionOpenError,
+      );
       assert.isFalse(yield* manager.isLive(providerSessionId));
       assert.equal((yield* Ref.get(state)).closeCount, 1);
 

@@ -91,6 +91,7 @@ import { ProviderSetupError } from "@dume/contracts/providerSetup";
 import type { UsageLimitSourceSnapshot } from "@dume/contracts/providerUsageLimits";
 import type { PullRequestRef } from "@dume/contracts/pullRequest";
 import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@dume/contracts/rpc";
+import { RunStopError } from "@dume/contracts/runStop";
 import type { ScheduledTaskListResult } from "@dume/contracts/scheduledTask";
 import {
   type CompactServerConfig,
@@ -350,6 +351,7 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as RunGate from "./orchestration-v2/RunGate.ts";
+import * as RunStopService from "./orchestration-v2/RunStopService.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1263,6 +1265,9 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.runStopStop,
+  WS_METHODS.runStopRelease,
+  WS_METHODS.subscribeRunStop,
 ] as const;
 export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_TAGS);
 
@@ -2213,6 +2218,15 @@ export const layerServerConfigWsRpc = (options: {
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const runStops = yield* RunStopService.RunStopService;
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const whenReady = <A>(change: Effect.Effect<A, RunStopError>) =>
+        startup.enqueueCommand(change).pipe(
+          Effect.catchTags({
+            ServerRuntimeStartupError: (cause) =>
+              Effect.fail(new RunStopError({ message: cause.message })),
+          }),
+        );
       const refusedUpdatesRef = yield* ServerSelfUpdate.RefusedUpdates;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
@@ -2386,6 +2400,10 @@ export const layerServerConfigWsRpc = (options: {
       });
 
       return ServerConfigWsRpcGroup.of({
+        [WS_METHODS.runStopStop]: (input) =>
+          whenReady(runStops.stop(input.from ?? "a connected device")),
+        [WS_METHODS.runStopRelease]: (_input) => whenReady(runStops.release),
+        [WS_METHODS.subscribeRunStop]: (_input) => runStops.changes,
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,

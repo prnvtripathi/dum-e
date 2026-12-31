@@ -41,6 +41,8 @@ export const RunStopResult = Schema.Struct({
 });
 export type RunStopResult = typeof RunStopResult.Type;
 
-export class RunStopError extends Schema.TaggedError<RunStopError>()("RunStopError", {
-  message: Schema.String,
-}) {}
+export class RunStopError extends Schema.TaggedError<RunStopError>()(
+  "RunStopError",
+  { message: Schema.String },
+  { httpApiStatus: 500 },
+) {}
