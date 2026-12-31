@@ -104,6 +104,8 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   const turns: Array<AgentTurnInput> = [];
   const asked = new Map<string, AgentTurnInput>();
   const agents = WorkflowAgents.of({
+    // No turn here ends on a usage limit.
+    holdForLimit: () => Effect.void,
     start: Effect.fn("gradeWorkflow.agents.start")(function* (input) {
       if (!asked.has(input.key)) {
         asked.set(input.key, input);
