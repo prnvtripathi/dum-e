@@ -900,31 +900,40 @@ describe("auth pairing create --base-url", () => {
 });
 
 describe("credentials from an agent's shell", () => {
-  /** A database where "parent" was started by a command and has a delegated child. */
+  /**
+   * "parent" was messaged here. "fork" forked an imported thread, which left no commands, and
+   * delegated "child". "copied" is a thread from another server's database.
+   */
   const seedServerDatabase = Effect.fn(function* (baseDir: string) {
     // Listing creates and migrates the database without adding a credential.
     yield* runCli(["auth", "pairing", "list", "--base-dir", baseDir, "--json"]);
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      for (const [threadId, rootThreadId] of [
-        ["parent", "parent"],
-        ["child", "parent"],
-        ["copied", "copied"],
+      for (const [threadId, parentThreadId, rootThreadId] of [
+        ["parent", null, "parent"],
+        ["fork", "imported", "imported"],
+        ["child", "fork", "imported"],
+        ["copied", null, "copied"],
       ] as const) {
+        const parent = parentThreadId === null ? "null" : `"${parentThreadId}"`;
         yield* sql`INSERT INTO orchestration_v2_projection_threads
           (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
             created_at, updated_at, payload_json)
           VALUES (${threadId}, 'project', ${threadId}, 'codex', 'full-access', 'default',
-            '2026-08-01', '2026-08-01', ${`{"lineage":{"rootThreadId":"${rootThreadId}"}}`})`;
+            '2026-08-01', '2026-08-01',
+            ${`{"lineage":{"parentThreadId":${parent},"rootThreadId":"${rootThreadId}"}}`})`;
       }
-      // A copy keeps threads but not their commands; its own server may still tidy them.
-      for (const [commandId, threadId, type] of [
-        ["command-1", "parent", "message.dispatch"],
-        ["command-2", "copied", "thread.settle"],
+      // A copy keeps threads but not their commands. Its own server may still tidy them, or
+      // refuse to create one that already exists.
+      for (const [commandId, threadId, type, status] of [
+        ["command-1", "parent", "message.dispatch", "accepted"],
+        ["command-2", "fork", "delegated_task.request", "accepted"],
+        ["command-3", "copied", "thread.settle", "accepted"],
+        ["command-4", "copied", "thread.create", "rejected"],
       ] as const) {
         yield* sql`INSERT INTO orchestration_command_receipts
           (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
-          VALUES (${commandId}, 'thread', ${threadId}, ${type}, '2026-08-01', 1, 'accepted')`;
+          VALUES (${commandId}, 'thread', ${threadId}, ${type}, '2026-08-01', 1, ${status})`;
       }
     }).pipe(
       Effect.provide(

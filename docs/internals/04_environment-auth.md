@@ -17,10 +17,11 @@ model.
   not be a real boundary. Narrower clients receive explicit scopes.
 - **Agent shells are refused credentials, against accidents only.** `dume pair`,
   `dume auth pairing create` and `dume auth session issue` refuse when `DUME_THREAD_ID` names a
-  thread that the target server started work on
+  thread that the target server created or started work on, or whose direct parent it did
   ([`agentShell.ts`](../../apps/server/src/cli/agentShell.ts)). Command receipts decide that rather
   than thread rows, so a dev database seeded from the live one, which keeps threads and no receipts,
-  still pairs. Pruning or copying these receipts would break one side or the other. Dum-E's own
+  still pairs; messaging a copied thread inside a dev server makes that server count it as its own
+  until it is reseeded. Pruning or copying these receipts would break one side or the other. Dum-E's own
   terminals carry the variable too. This is not a boundary: an agent that unsets the variable, or
   writes the database itself, gets through, as does one whose provider does not set it. A server's
   startup pairing URL is not covered. Only a separate OS account or VM separates an agent from its

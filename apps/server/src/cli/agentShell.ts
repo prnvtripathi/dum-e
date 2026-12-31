@@ -21,20 +21,21 @@ export class AgentShellCredentialError extends Schema.TaggedError<AgentShellCred
 }
 
 /**
- * Whether this server started work on the thread, or on the thread it was delegated from. Commands
- * decide it, not the thread row: a database seeded from another server (`migrate-dev-db`) keeps
- * that server's threads but none of its command receipts, and no receipt of these types is pruned.
+ * Whether this server started the thread or its direct parent, where a delegation is recorded.
+ * A `migrate-dev-db` copy keeps thread rows but no receipts, and none of these types is pruned.
+ * Rejected ones do not count: a copy writes one when asked to re-create a thread it holds.
  */
-const ranThread = Effect.fn("cli.ranThread")(function* (threadId: string) {
+export const ranThread = Effect.fn("cli.ranThread")(function* (threadId: string) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
     SELECT 1 FROM orchestration_command_receipts
     WHERE aggregate_kind = 'thread'
-      AND command_type IN ('message.dispatch', 'delegated_task.request')
+      AND status = 'accepted'
+      AND command_type IN ('thread.create', 'message.dispatch', 'delegated_task.request')
       AND aggregate_id IN (
         SELECT ${threadId}
         UNION
-        SELECT json_extract(payload_json, '$.lineage.rootThreadId')
+        SELECT json_extract(payload_json, '$.lineage.parentThreadId')
         FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
       )
     LIMIT 1`;
