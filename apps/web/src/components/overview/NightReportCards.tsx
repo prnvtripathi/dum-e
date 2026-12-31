@@ -11,6 +11,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const LINK =
   "rounded-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -115,9 +116,13 @@ function NightCard(props: {
         <Facts night={night} />
       </header>
       <StateLine environmentId={environmentId} night={night} />
+      {night.used ? <Used used={night.used} /> : null}
       {night.written ? (
         <p className="break-words text-muted-foreground" dir="auto">
-          {night.written} <T>(written by a model)</T>
+          {night.written}{" "}
+          <span className="text-xs">
+            <T>(written by a model)</T>
+          </span>
         </p>
       ) : null}
       <Group title={gt`Needs a decision`} count={night.needsDecision.length}>
@@ -143,6 +148,50 @@ function NightCard(props: {
         {rows(night.unknown)}
       </Group>
     </section>
+  );
+}
+
+const tokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
+/** One line: the totals and the week. Each model and account is in its tooltip. */
+function Used({ used }: { used: NonNullable<NightReport["used"]> }) {
+  const gt = useGT();
+  const sum = (of: "inputTokens" | "cachedInputTokens" | "outputTokens") =>
+    tokens.format(used.models.reduce((total, model) => total + model[of], 0));
+  const counted = gt`${sum("inputTokens")} in (${sum("cachedInputTokens")} cached), ${sum("outputTokens")} out`;
+  const name = used.models.length === 1 ? used.models[0]!.model : null;
+  const weeks = used.limits?.map((limit) => `${limit.before}→${limit.after}%`).join(", ");
+  const parts = [
+    used.models.length === 0
+      ? null
+      : used.atLeast
+        ? gt`Used at least ${counted}`
+        : gt`Used ${counted}`,
+    weeks ? gt`week ${weeks}` : null,
+    name,
+  ].filter(Boolean);
+  const detail = [
+    ...used.models.map(
+      (model) =>
+        gt`${model.model}: ${tokens.format(model.inputTokens)} in (${tokens.format(model.cachedInputTokens)} cached), ${tokens.format(model.outputTokens)} out`,
+    ),
+    ...(used.limits ?? []).map(
+      (limit) => gt`${limit.account} weekly limit: ${limit.before}% to ${limit.after}%`,
+    ),
+  ];
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<p className="truncate text-muted-foreground text-xs tabular-nums" tabIndex={0} />}
+      >
+        {parts.join(" · ")}
+      </TooltipTrigger>
+      <TooltipPopup>
+        {detail.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -320,6 +369,15 @@ function TaskRow(props: {
           {task.detail}
         </p>
       ) : null}
+      {task.notes?.map((note) => (
+        <p
+          key={note}
+          className="line-clamp-2 break-words border-l-2 pl-2 text-muted-foreground text-xs"
+          dir="auto"
+        >
+          {note}
+        </p>
+      ))}
     </div>
   );
 }

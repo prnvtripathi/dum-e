@@ -695,6 +695,20 @@ function runAgent(): void {
             data: { resetsAt: new Date(Date.now() + 2 * 60_000).toISOString() },
           });
         }
+        if (
+          (session.model === WORKER.id || session.model === REVIEWER.id) &&
+          // The overnight report's one line, asked for outside any repository: a fixed answer.
+          JSON.stringify(params.prompt).includes("Write one line about an overnight coding run.")
+        ) {
+          sendUpdate(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: JSON.stringify({ line: "Replay wrote this line about the night." }),
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
         if (session.model === WORKER.id || session.model === REVIEWER.id) {
           const controller = new AbortController();
           session.cancel = () => controller.abort();
@@ -737,7 +751,16 @@ function runAgent(): void {
           } finally {
             session.cancel = undefined;
           }
-          return { stopReason: controller.signal.aborted ? "cancelled" : "end_turn" };
+          return {
+            stopReason: controller.signal.aborted ? "cancelled" : "end_turn",
+            // Made-up numbers, so what counts a run's use has something to count.
+            usage: {
+              inputTokens: 1_200,
+              cachedReadTokens: 800,
+              outputTokens: 150,
+              totalTokens: 1_350,
+            },
+          };
         }
         const turns = loadTurns(session.model);
         const turn = turns[session.promptCount % Math.max(turns.length, 1)];

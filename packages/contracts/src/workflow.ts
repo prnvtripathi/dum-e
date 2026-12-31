@@ -237,6 +237,8 @@ export const NightReportTask = Schema.Struct({
   size: Schema.optionalKey(
     Schema.Struct({ files: Schema.Int, added: Schema.Int, removed: Schema.Int }),
   ),
+  /** What the task's build thread noted, newest first. */
+  notes: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type NightReportTask = typeof NightReportTask.Type;
 
@@ -293,6 +295,28 @@ export const NightReport = Schema.Struct({
   unknown: Schema.Array(NightReportTask),
   /** A model's line about the night, as plain text. */
   written: Schema.optionalKey(Schema.String),
+  /** What the night's threads used. */
+  used: Schema.optionalKey(
+    Schema.Struct({
+      /** Some turn reported no numbers, so the real ones are higher. */
+      atLeast: Schema.Boolean,
+      models: Schema.Array(
+        Schema.Struct({
+          model: Schema.String,
+          /** Cached ones included. */
+          inputTokens: Schema.Number,
+          cachedInputTokens: Schema.Number,
+          outputTokens: Schema.Number,
+        }),
+      ),
+      /** Each account's weekly limit in percent, which your own use moves too. */
+      limits: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({ account: Schema.String, before: Schema.Number, after: Schema.Number }),
+        ),
+      ),
+    }),
+  ),
 });
 export type NightReport = typeof NightReport.Type;
 

@@ -316,6 +316,7 @@ function createTextGeneration(
       Effect.succeed({
         title: "Update workflow",
       }),
+    generateNightSummary: () => Effect.succeed({ line: "" }),
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     ...overrides,
   };
@@ -365,6 +366,7 @@ function createTextGeneration(
             }),
         ),
       ),
+    generateNightSummary: (input) => implementation.generateNightSummary(input),
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
   };
 }

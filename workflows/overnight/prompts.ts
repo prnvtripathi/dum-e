@@ -87,6 +87,7 @@ export const question = (night: {
   readonly reviewer: Model;
   readonly branch: string;
   readonly threadLinks: boolean;
+  readonly writtenSummary?: boolean | undefined;
   readonly setup: ReadonlyArray<string>;
   readonly tasks: ReadonlyArray<PromptTask>;
   readonly limits: { readonly nightHours: number; readonly taskMinutes: number };
@@ -108,6 +109,9 @@ export const question = (night: {
       `- Build: ${modelName(night.builder)}`,
       `- Review: ${modelName(night.reviewer)}, then up to ${FIX_ROUNDS} fix rounds`,
       `- Combine what passes into ${code(night.branch)}${night.threadLinks ? ", each merge naming its build thread" : ""}`,
+      ...(night.writtenSummary === true
+        ? [`- Afterwards: ${modelName(night.reviewer)} writes one line about the night`]
+        : []),
       `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
     ].join("\n"),
     "Runs on this computer, under your account. Your branches are not changed and nothing is pushed.",

@@ -20,6 +20,7 @@ import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import { checkOptions, durationOf } from "./options.ts";
 import { Checks, unavailableChecks } from "./checks.ts";
+import { NightData, unavailableNightData } from "./nightData.ts";
 import { Quota, unavailableQuota } from "./quota.ts";
 import {
   EngineLink,
@@ -1127,6 +1128,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       );
       const quota = Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota);
       const checks = Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks);
+      const nightData = Option.getOrElse(
+        yield* Effect.serviceOption(NightData),
+        () => unavailableNightData,
+      );
       yield* Activity.make({
         name: "run/begin",
         execute: store
@@ -1206,7 +1211,8 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, quota, checks, runId, name),
+            forStep: (name) =>
+              forStep(store, keyValues, link, forge, quota, checks, nightData, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);

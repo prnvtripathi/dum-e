@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
@@ -88,6 +89,11 @@ export class ProjectNotes extends Context.Service<
       readonly projectId: ProjectId;
       readonly noteId: number;
     }) => Effect.Effect<void, ProjectNotesError>;
+    /** The newest notes each of these threads wrote, newest first. */
+    readonly byThreads: (
+      threadIds: ReadonlyArray<string>,
+      perThread: number,
+    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>, SqlError.SqlError>;
     /** Newest first. */
     readonly list: (input: {
       readonly projectId: ProjectId;
@@ -96,6 +102,8 @@ export class ProjectNotes extends Context.Service<
     readonly deleteProject: (projectId: ProjectId) => Effect.Effect<void, ProjectNotesError>;
   }
 >()("dume/project/ProjectNotes") {}
+
+const encodeThreadIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -240,7 +248,25 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return ProjectNotes.of({ add, edit, remove, list, deleteProject });
+  const byThreads: ProjectNotes["Service"]["byThreads"] = Effect.fn("ProjectNotes.byThreads")(
+    function* (threadIds, perThread) {
+      const found = new Map<string, Array<string>>();
+      if (threadIds.length === 0) return found;
+      // A thread adds at most `THREAD_NOTE_LIMIT`, so this reads little.
+      const rows = yield* sql<{ readonly threadId: string; readonly text: string }>`
+        SELECT thread_id AS "threadId", text FROM project_notes
+        WHERE thread_id IN (SELECT value FROM json_each(${encodeThreadIds(threadIds)}))
+        ORDER BY note_id DESC
+      `;
+      for (const row of rows) {
+        const notes = found.get(row.threadId) ?? [];
+        if (notes.length < perThread) found.set(row.threadId, [...notes, row.text]);
+      }
+      return found;
+    },
+  );
+
+  return ProjectNotes.of({ add, edit, remove, list, byThreads, deleteProject });
 });
 
 export const layer = Layer.effect(ProjectNotes, make);
