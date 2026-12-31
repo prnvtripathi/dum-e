@@ -2,13 +2,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
+import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
+import { refuseFromAgentShell } from "../src/cli/agentShell.ts";
 import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
 
 const withDatabase = <A, E, R>(
@@ -178,6 +181,9 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
       yield* sql`INSERT INTO scheduled_task_webhook_pending
         (delivery_id, task_id, coalesce_key, due_at, task_json, request_json, delivery_ids_json)
         VALUES ('delivery-1', 'task-1', 'key-1', 1900000000000, '{}', '{}', '[]')`;
+      yield* sql`INSERT INTO orchestration_command_receipts
+        (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
+        VALUES ('command-1', 'thread', 'stopped-thread', 'message.dispatch', '2026-08-01', 1, 'accepted')`;
       yield* sql`INSERT INTO auth_sessions (session_id, subject, scopes, method, issued_at, expires_at)
         VALUES ('session-1', 'user', '[]', 'pairing', '2026-08-01', '2027-08-01')`;
       if (toMigrationInclusive === undefined) yield* insertPeerLink(sql);
@@ -279,6 +285,15 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
         transfers: 0,
         links: 0,
       });
+
+      // A dev server on the copy must not take the source's agents for its own.
+      const fromAgentShell = (databasePath: string) =>
+        refuseFromAgentShell(databasePath).pipe(
+          Effect.provideService(HostProcess.Environment, { DUME_THREAD_ID: "stopped-thread" }),
+          Effect.exit,
+        );
+      assert.isTrue(Exit.isFailure(yield* fromAgentShell(source)));
+      assert.isTrue(Exit.isSuccess(yield* fromAgentShell(result.databasePath)));
     }),
   );
 
