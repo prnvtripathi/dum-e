@@ -86,6 +86,8 @@ Two worktrees of one project cannot both run a dev server on the same port. In a
 { "name": "Dev", "command": "PORT=${DUME_WORKTREE_PORT:-3000} npm run dev" }
 ```
 
+Moving a worktree gives it a new port. If the project folder is not itself a repository, a new worktree of it gets no port at the task folder.
+
 Each worktree owns ten ports in a row, starting at that number. For several servers, add to it:
 
 ```json

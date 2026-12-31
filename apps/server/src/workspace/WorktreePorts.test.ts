@@ -1,9 +1,11 @@
+import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NetService from "@dume/shared/Net";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -149,4 +151,50 @@ it.effect("leaves the port out when it cannot be saved", () =>
     yield* sql`DROP TABLE worktree_ports`;
     assert.isUndefined(yield* portFor(worktree));
   }).pipe(Effect.scoped, Effect.provide(layerWith())),
+);
+
+it.effect("takes a block no one owns before the block of a folder that seems gone", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const checkouts = yield* makeCheckouts();
+    const worktree = yield* checkouts.addWorktree("feature");
+    // Every block but the last belongs to a folder that cannot be seen, as on an unmounted disk.
+    yield* sql.withTransaction(
+      Effect.forEach(
+        Array.from({ length: 399 }, (_, block) => block),
+        (block) => sql`
+          INSERT INTO worktree_ports (worktree_path, base_port)
+          VALUES (${`${checkouts.root}/unmounted-${block}`}, ${20_000 + block * 10})
+        `,
+        { discard: true },
+      ),
+    );
+
+    assert.equal(yield* portFor(worktree), 23_990);
+  }).pipe(Effect.scoped, Effect.provide(layerWith())),
+);
+
+it.live("goes on without a port while the database stays locked", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const checkouts = yield* makeCheckouts();
+    const worktree = yield* checkouts.addWorktree("feature");
+    const file = path.join(checkouts.root, "state.sqlite");
+    const database = SqlitePersistence.layerFromPath(file).pipe(
+      Layer.provide(NodeServices.layer),
+      Layer.orDie,
+    );
+
+    yield* Effect.gen(function* () {
+      const lock = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeSqlite.DatabaseSync(file)),
+        (connection) => Effect.sync(() => connection.close()),
+      );
+      lock.exec("BEGIN IMMEDIATE");
+      // SQLite itself would hold the write for five seconds.
+      const answer = yield* portFor(worktree).pipe(Effect.timeoutOption("3 seconds"));
+      lock.exec("ROLLBACK");
+      assert.deepEqual(answer, Option.some(undefined));
+    }).pipe(Effect.scoped, Effect.provide(layerWith(() => true, database)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

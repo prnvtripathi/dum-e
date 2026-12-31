@@ -11,6 +11,7 @@ import * as NetService from "@dume/shared/Net";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,6 +28,8 @@ export const WORKTREE_PORT_ENV = "DUME_WORKTREE_PORT";
 const FIRST_PORT = 20_000;
 const BLOCK_SIZE = 10;
 const BLOCK_COUNT = 400;
+// A terminal or agent waits no longer than this, such as on a locked database.
+const LOOKUP_TIMEOUT = "1500 millis";
 
 export class WorktreePorts extends Context.Service<
   WorktreePorts,
@@ -53,6 +56,7 @@ export const make = Effect.gen(function* () {
   const net = yield* NetService.NetService;
   // One search at a time: two would see each other's port probes as busy ports.
   const choosing = yield* Semaphore.make(1);
+  const lookups = yield* Effect.scope;
 
   /** The real path of the linked worktree that holds `directory`, if one does. */
   const findWorktree = Effect.fn("WorktreePorts.findWorktree")(function* (directory: string) {
@@ -97,8 +101,15 @@ export const make = Effect.gen(function* () {
     );
     const start =
       NodeCrypto.createHash("sha256").update(worktree).digest().readUInt32BE(0) % BLOCK_COUNT;
-    for (let step = 0; step < BLOCK_COUNT; step += 1) {
-      const base = FIRST_PORT + ((start + step) % BLOCK_COUNT) * BLOCK_SIZE;
+    const blocks = Array.from(
+      { length: BLOCK_COUNT },
+      (_, step) => FIRST_PORT + ((start + step) % BLOCK_COUNT) * BLOCK_SIZE,
+    );
+    // Blocks no one owns come first: a folder can only seem gone, as on an unmounted disk.
+    for (const base of [
+      ...blocks.filter((block) => !owners.has(block)),
+      ...blocks.filter((block) => owners.has(block)),
+    ]) {
       const owner = owners.get(base);
       // An owner that cannot be checked keeps its block.
       if (
@@ -109,7 +120,9 @@ export const make = Effect.gen(function* () {
       }
       if (!(yield* isBlockFree(base))) continue;
       if (owner !== undefined) {
-        yield* sql`DELETE FROM worktree_ports WHERE base_port = ${base}`;
+        yield* sql`
+          DELETE FROM worktree_ports WHERE base_port = ${base} AND worktree_path = ${owner}
+        `;
       }
       yield* sql`
         INSERT OR IGNORE INTO worktree_ports (worktree_path, base_port) VALUES (${worktree}, ${base})
@@ -122,11 +135,23 @@ export const make = Effect.gen(function* () {
     return undefined;
   });
 
+  const lookUp = Effect.fn("WorktreePorts.lookUp")(function* (directory: string) {
+    const worktree = yield* findWorktree(directory);
+    if (worktree === undefined) return undefined;
+    return (yield* savedPort(worktree)) ?? (yield* choosing.withPermit(choosePort(worktree)));
+  });
+
   const portFor = Effect.fn("WorktreePorts.portFor")(
     function* (directory: string) {
-      const worktree = yield* findWorktree(directory);
-      if (worktree === undefined) return undefined;
-      return (yield* savedPort(worktree)) ?? (yield* choosing.withPermit(choosePort(worktree)));
+      // In its own fiber, so giving up does not wait for a statement SQLite is still holding.
+      const lookup = yield* Effect.forkIn(lookUp(directory), lookups);
+      const answer = yield* Fiber.join(lookup).pipe(
+        Effect.interruptible,
+        Effect.timeoutOption(LOOKUP_TIMEOUT),
+      );
+      if (Option.isSome(answer)) return answer.value;
+      yield* Effect.logWarning("Timed out choosing a worktree port.", { directory });
+      return undefined;
     },
     (effect, directory) =>
       Effect.catchCause(effect, (cause) =>
