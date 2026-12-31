@@ -796,7 +796,11 @@ function SidebarInput({ className, ...props }: Omit<InputProps, "unstyled" | "va
   );
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
+/** A notice every page shows above its content, such as a server-wide state. */
+const SidebarInsetNoticeContext = React.createContext<React.ReactNode>(null);
+
+function SidebarInset({ className, children, ...props }: React.ComponentProps<"main">) {
+  const notice = React.use(SidebarInsetNoticeContext);
   return (
     <main
       className={cn(
@@ -806,7 +810,10 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
       )}
       data-slot="sidebar-inset"
       {...props}
-    />
+    >
+      {notice}
+      {children}
+    </main>
   );
 }
 
@@ -1048,6 +1055,7 @@ export {
   SidebarGroup,
   SidebarHeader,
   SidebarInset,
+  SidebarInsetNoticeContext,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,

@@ -1,6 +1,18 @@
 # Stop everything
 
-`dume stop-all` stops every agent on one Dum-E server and keeps new work from starting until a person releases it. Run it on the machine that runs the server:
+Stop everything stops every agent on a Dum-E server and keeps new work from starting until a person releases it.
+
+## In the app
+
+Press **Stop everything** at the bottom of the sidebar, run it from the command palette, or press `Cmd+Option+.` (`Ctrl+Alt+.` on Windows and Linux). You can change the shortcut in **Settings > Keybindings**.
+
+Each server has its own stop. With one server it stops at once. With several, you choose this machine or all of them, and the app lists what happened on each, including any it could not reach.
+
+While a server is stopped, every page shows a banner. **Release…** in that banner says what goes on, and releases after you confirm. It is shown only to a connection that may change the server's settings. Nothing else in the app releases a stop.
+
+## From a terminal
+
+`dume stop-all` stops one server. Run it on the machine that runs that server:
 
 ```bash
 dume stop-all
@@ -23,7 +35,7 @@ The command says what it stopped and how many workflows it paused. It exits with
 
 ## Releasing
 
-Releasing starts no thread. Open a thread and send a message, or resume its queue, when you want it to continue.
+Release from the banner or with `dume stop-all --release`. Releasing starts no thread. Open a thread and send a message, or resume its queue, when you want it to continue.
 
 Some things go on by themselves:
 

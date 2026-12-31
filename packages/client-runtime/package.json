@@ -148,6 +148,7 @@
     "./state/thread-history-merge": "./src/state/threadHistoryMerge.ts",
     "./state/presentation": "./src/state/presentation.ts",
     "./state/deny-list": "./src/state/denyList.ts",
+    "./state/run-stop": "./src/state/runStop.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",
     "./state/peerLinks": "./src/state/peerLinks.ts",

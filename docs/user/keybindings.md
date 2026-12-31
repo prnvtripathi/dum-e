@@ -83,6 +83,7 @@ The last matching rule in `keybindings.json` wins, even across different command
 
 - `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus. While the usage limits panel is open, Escape closes it first, even with text in the composer.
 - `overview.open` (`mod+alt+o`) opens the [Overview](./overview.md). `thread.nextNeedsYou` (`mod+shift+y`) opens the next thread that needs you.
+- `everything.stop` (`mod+alt+.`, also from a terminal) runs [Stop everything](./stop-everything.md). No shortcut releases a stop.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
 - `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.
