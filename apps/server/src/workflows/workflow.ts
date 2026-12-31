@@ -19,6 +19,7 @@ import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import { checkOptions, durationOf } from "./options.ts";
+import { Quota, unavailableQuota } from "./quota.ts";
 import {
   EngineLink,
   forStep,
@@ -1123,6 +1124,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const forge = plainForge(
         Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
       );
+      const quota = Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota);
       yield* Activity.make({
         name: "run/begin",
         execute: store
@@ -1202,7 +1204,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
+            forStep: (name) => forStep(store, keyValues, link, forge, quota, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);
