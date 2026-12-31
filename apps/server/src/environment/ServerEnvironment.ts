@@ -236,6 +236,7 @@ export const make = Effect.gen(function* () {
       gitHubIssueSummaries: true,
       reviewFileGroups: true,
       sideChats: true,
+      threadPreviews: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,
