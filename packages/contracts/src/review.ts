@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { GitRefName, NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { GitRefName, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { GitCommandError } from "./git.ts";
 import { VcsError } from "./vcs.ts";
 
@@ -65,12 +65,26 @@ export const ReviewBranchCommitsInput = Schema.Struct({
 });
 export type ReviewBranchCommitsInput = typeof ReviewBranchCommitsInput.Type;
 
+export const ReviewBranchCommitThreadStatus = Schema.Literals([
+  "available",
+  "deleted",
+  "unavailable",
+]);
+export type ReviewBranchCommitThreadStatus = typeof ReviewBranchCommitThreadStatus.Type;
+
+export const ReviewBranchCommitThread = Schema.Struct({
+  id: ThreadId,
+  status: ReviewBranchCommitThreadStatus,
+});
+export type ReviewBranchCommitThread = typeof ReviewBranchCommitThread.Type;
+
 export const ReviewBranchCommitsResult = Schema.Struct({
   commits: Schema.Array(
     Schema.Struct({
       sha: Schema.String,
       subject: Schema.String,
       committedAt: Schema.String,
+      thread: Schema.optionalKey(ReviewBranchCommitThread),
     }),
   ),
   truncated: Schema.Boolean,
