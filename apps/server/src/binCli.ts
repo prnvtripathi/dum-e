@@ -40,6 +40,7 @@ import type { stopAllCommand } from "./cli/stopAll.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { noteCommand } from "./cli/note.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import {
   extendConnectionAttemptTimeout,
@@ -107,6 +108,7 @@ type LoadedCliSubcommand =
   | typeof usageCommand
   | typeof stopAllCommand
   | typeof workflowCommand
+  | typeof noteCommand
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
@@ -215,6 +217,11 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
+    },
+    {
+      name: "note",
+      description: "Add and read a project's notes on the running server.",
+      load: () => import("./cli/note.ts").then((m) => m.noteCommand),
     },
     {
       name: "up",

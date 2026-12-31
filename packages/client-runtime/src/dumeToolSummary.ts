@@ -1288,6 +1288,52 @@ export function summarizeDumeToolCalls(
           );
       break;
     }
+    case "notes-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read project notes ${{ count }} time`,
+                other: part`Read project notes ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read project notes ${{ count }} time`,
+                other: part`Tried to read project notes ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "notes-add": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Added ${{ count }} project note`,
+                other: part`Added ${{ count }} project notes`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to add ${{ count }} project note`,
+                other: part`Tried to add ${{ count }} project notes`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "background-wait": {
       const count = selected.length;
       label = done

@@ -23,6 +23,8 @@ export type DumeMcpToolSummaryAction =
   | "thread-interrupt"
   | "workflow-stop"
   | "background-wait"
+  | "notes-list"
+  | "notes-add"
   | "thread-configuration"
   | "thread-configure"
   | "thread-fork"
@@ -482,6 +484,9 @@ const DUME_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  project_notes: tool(["Use", "Using", "Used", "project notes"], "notes-list"),
+  project_notes_list: tool(["Read", "Reading", "Read", "project notes"], "notes-list"),
+  project_notes_add: tool(["Add", "Adding", "Added", "a project note"], "notes-add"),
   tool_search: tool(["Search", "Searching", "Searched", "Dum-E tools"], "tool-search"),
 } satisfies Record<string, DumeMcpToolDefinition>;
 
@@ -563,6 +568,7 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 /** Action tools present each call as the single-purpose tool its action replaced. */
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
   preview_act: (action) => `preview_${action}`,
+  project_notes: (action) => `project_notes_${action}`,
   dume_queue: (action) => `dume_queue_${action}`,
   dume_pending_request: (action) => `dume_pending_request_${action}`,
   dume_thread_transfer: (action) =>

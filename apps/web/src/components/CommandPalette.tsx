@@ -70,6 +70,7 @@ import {
   ChartNoAxesColumnIcon,
   ArrowRightIcon,
   LayoutListIcon,
+  NotebookPenIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -2015,6 +2016,25 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "overview.open",
     run: async () => {
       await navigate({ to: "/overview" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:project-notes",
+    searchTerms: ["notes", "project notes", "memory", "what agents did"],
+    title: gt`Open project notes`,
+    icon: <NotebookPenIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({
+        to: "/overview",
+        search: {
+          project:
+            currentProjectEnvironmentId && currentProjectId
+              ? `${currentProjectEnvironmentId}:${currentProjectId}`
+              : undefined,
+        },
+      });
     },
   });
 

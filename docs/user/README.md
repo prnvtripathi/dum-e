@@ -49,6 +49,7 @@ Dum-E is an open-source control plane for coding agents. It gives the coding age
 
 - [Working with threads](./thread-sidebar.md) — Starting threads, scratch threads, pinning, settling, snoozing, archiving, and side chats.
 - [Overview](./overview.md) — Threads that need you, what is running, and what finished since yesterday.
+- [Project notes](./project-notes.md) — What agents and you record about a project, and `dume note`.
 - [Messages and context](./composer.md) — Composer formatting, attachments, queueing/steering, `@` threads/models, `#` PRs, `/goal`, stash, and rewind.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Stop everything](./stop-everything.md) — Stopping every agent at once from the app or with `dume stop-all`, and releasing the stop.

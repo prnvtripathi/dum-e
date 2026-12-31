@@ -552,6 +552,7 @@ const migrationEntries = [
   [192, "WorktreePorts", () => import("./Migrations/192_WorktreePorts.ts")],
   [193, "RunStop", () => import("./Migrations/193_RunStop.ts")],
   [194, "RunLimits", () => import("./Migrations/194_RunLimits.ts")],
+  [195, "ProjectNotes", () => import("./Migrations/195_ProjectNotes.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
