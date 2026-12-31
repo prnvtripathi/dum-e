@@ -10,6 +10,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as RunGate from "./RunGate.ts";
 import { routineSpan } from "@dume/shared/observability";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -27,6 +28,7 @@ const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const runGate = yield* RunGate.RunGate;
   const due = DueHint.make();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
@@ -37,6 +39,8 @@ const makeSweep = Effect.gen(function* () {
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
+    // Skipped whole, so no wake-up is used up while nothing may start.
+    if ((yield* runGate.current) !== null) return;
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
@@ -87,4 +91,4 @@ export const layer = Layer.effectDiscard(
     const scheduler = yield* Scheduler.Scheduler;
     yield* scheduler.register("usage-limit-recovery", sweep());
   }),
-);
+).pipe(Layer.provide(RunGate.layer));

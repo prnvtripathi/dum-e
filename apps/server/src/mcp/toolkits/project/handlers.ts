@@ -68,6 +68,7 @@ import {
   newCommandId,
   readCaller,
   resolveProjectId,
+  stopRefusal,
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
@@ -696,7 +697,7 @@ const launchesThread = McpToolAccess.startsThreads(
               message: error.cause.message,
             });
           }
-          return unavailable();
+          return stopRefusal(error) ?? unavailable();
         }),
       );
       const thread = result.projection.thread;

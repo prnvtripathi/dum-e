@@ -106,6 +106,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
+  [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
+  // Ending a stop lets agents run again, which is more than stopping them.
+  [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

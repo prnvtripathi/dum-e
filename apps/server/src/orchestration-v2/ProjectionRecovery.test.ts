@@ -48,6 +48,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@dume/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import * as RunGate from "./RunGate.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
 import { makeStepRetention } from "./StepRetention.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -428,6 +429,7 @@ it.effect("startup keeps other usage limits when one limited thread cannot be de
     `;
     const restored = [] as Array<string | undefined>;
     const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      Effect.provide(RunGate.layer),
       Effect.provideService(DelegateLaunches.DelegateLaunches, {
         ...launches,
         observe: (_instanceId, item) =>
@@ -460,6 +462,7 @@ it.effect("a database failure in a later read still stops startup recovery", () 
       activeAttemptId: RunAttemptId.make("attempt:database-failure"),
     });
     const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      Effect.provide(RunGate.layer),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         ...projections,
         getThreadRecords: (...args) =>
@@ -2356,6 +2359,7 @@ it.effect.each([
   { sentWith: "its continuation" },
   { sentWith: "its continuation, cut between two steps" },
   { sentWith: "a message sent after its steps were deleted" },
+  { sentWith: "its continuation, refused by Stop everything" },
 ])(
   "a cut continuation's note names the command it was running, not work it stopped: $sentWith",
   ({ sentWith }) => {
@@ -2560,6 +2564,22 @@ it.effect.each([
       yield* Deferred.succeed(activated, undefined);
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       let note: string | undefined;
+      if (sentWith.endsWith("Stop everything")) {
+        const gate = yield* RunGate.RunGate;
+        yield* gate.stop("test");
+        yield* worker.runOnce();
+        yield* gate.release;
+        // Settled, so no retry is left to start the thread after the release.
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepEqual(
+          yield* sql`
+            SELECT status FROM orchestration_v2_effect_outbox
+            WHERE effect_type = 'provider-runtime.continue'
+          `,
+          [{ status: "succeeded" }],
+        );
+        return;
+      }
       if (continues) {
         yield* worker.runOnce();
         const { messages } = yield* orchestrator.getThreadProjection(threadId);
@@ -2596,15 +2616,18 @@ it.effect.each([
     return Effect.flatMap(SqlClient.SqlClient, (sql) =>
       scenario.pipe(
         Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
-            { name: "cut-continuation-note" },
-            ProviderAdapterRegistry.layerFromAdapters([promptedAdapter]),
-            {
-              runEffectWorker: false,
-              continueThreadsAfterServerUpdate: continues,
-              databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
-            },
-          ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activated)))),
+          Layer.merge(
+            RunGate.layer,
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "cut-continuation-note" },
+              ProviderAdapterRegistry.layerFromAdapters([promptedAdapter]),
+              {
+                runEffectWorker: false,
+                continueThreadsAfterServerUpdate: continues,
+                databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+              },
+            ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activated)))),
+          ).pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql))),
         ),
         Effect.provideService(SqlClient.SqlClient, sql),
       ),

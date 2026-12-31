@@ -370,6 +370,7 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
+import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
 import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
@@ -747,6 +748,9 @@ export const WS_METHODS = {
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
+  runStopStop: "runStop.stop",
+  runStopRelease: "runStop.release",
+  subscribeRunStop: "subscribeRunStop",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
 } as const;
 
@@ -2364,6 +2368,25 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
   stream: true,
 });
 
+const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
+  payload: RunStopInput,
+  success: RunStopResult,
+  error: Schema.Union([RunStopError, EnvironmentAuthorizationError]),
+});
+
+const WsRunStopReleaseRpc = Rpc.make(WS_METHODS.runStopRelease, {
+  payload: Schema.Struct({}),
+  success: RunStopState,
+  error: Schema.Union([RunStopError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeRunStopRpc = Rpc.make(WS_METHODS.subscribeRunStop, {
+  payload: Schema.Struct({}),
+  success: RunStopState,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
     /** Skip keybinding rules and updates for clients without a keybinding UI. */
@@ -2801,6 +2824,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewStopLocalServerRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsSubscribeServerConfigRpc,
+  WsRunStopStopRpc,
+  WsRunStopReleaseRpc,
+  WsSubscribeRunStopRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,

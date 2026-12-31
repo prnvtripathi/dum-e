@@ -126,6 +126,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   databaseStorage: Schema.optionalKey(Schema.Boolean),
   /** Honors the denyList setting. Older servers block nothing, so hide the switches where absent. */
   denyList: Schema.optionalKey(Schema.Boolean),
+  /** Serves Stop everything and its release. */
+  runStop: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeDenyListStatus`. */
   denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),
@@ -265,6 +267,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
   reviewFileGroups: Schema.optionalKey(Schema.Boolean),
+  /** Supports the `addThreadToCommits` setting and `Dume-Thread` links in `review.getBranchCommits`. */
+  commitThreadLinks: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitHub issues through `issues.summaries`. */
   gitHubIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */

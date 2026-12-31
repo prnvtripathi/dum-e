@@ -243,7 +243,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "armed-resume";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -1069,6 +1070,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /** Which of these threads exist here, and whether each was deleted. Missing ids are absent. */
+  readonly findThreadDeletions: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, boolean>, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -1569,6 +1574,9 @@ function preserveRunRecordedFields(
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
       : {}),
     ...(current.restartNoteRead === true ? { restartNoteRead: true as const } : {}),
+    ...(next.droppedLaunches === undefined && current.droppedLaunches !== undefined
+      ? { droppedLaunches: current.droppedLaunches }
+      : {}),
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
@@ -3726,12 +3734,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   keepRecordedRunField(
                     keepRecordedRunField(
                       keepRecordedRunField(
-                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                        "$.restartCancelledBackgroundWork",
+                        keepRecordedRunField(
+                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                          "$.restartCancelledBackgroundWork",
+                        ),
+                        "$.restartNoteRead",
                       ),
-                      "$.restartNoteRead",
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.droppedLaunches",
                   ),
                 )}
             `);
@@ -7950,6 +7961,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE active.thread_id = queued.thread_id
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
+              `;
+            case "armed-resume":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.limitRecovery.autoResume') IS 1
+                  ELSE 0 END
               `;
             case "unread-steers":
               return sql`
@@ -15378,6 +15396,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const findThreadDeletions: ProjectionStoreV2Shape["findThreadDeletions"] = (threadIds) =>
+      sql<{ readonly thread_id: string; readonly deleted: number }>`
+        SELECT thread_id, deleted_at IS NOT NULL AS deleted
+        FROM orchestration_v2_projection_threads
+        WHERE ${sql.in("thread_id", threadIds)}
+      `.pipe(
+        Effect.map(
+          (rows) => new Map(rows.map((row) => [ThreadId.make(row.thread_id), row.deleted === 1])),
+        ),
+        Effect.mapError(shellSnapshotReadError),
+      );
+
     const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -15461,6 +15491,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      findThreadDeletions: readOnReader(findThreadDeletions),
       hasProviderThread: readOnReader(hasProviderThread),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),

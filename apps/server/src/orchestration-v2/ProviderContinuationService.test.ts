@@ -15,11 +15,13 @@ import type {
   OrchestrationV2Notification,
 } from "@dume/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
@@ -31,6 +33,8 @@ import * as ProviderContinuationRequests from "@dume/provider-core/server/Provid
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as RunGate from "./RunGate.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
@@ -305,6 +309,152 @@ describe("ProviderContinuationService", () => {
           }),
         ),
         Effect.scoped,
+      ),
+  );
+
+  // The stop state cannot be read without its table.
+  const unreadableDatabase = Layer.effectDiscard(
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DROP TABLE run_stop`),
+  ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+  const database = (unreadable: boolean) =>
+    unreadable ? unreadableDatabase : SqlitePersistence.layerMemory;
+
+  it.effect.each([false, true])(
+    "a wake refused by Stop everything stops its parent, so Release starts nothing (unreadable: %s)",
+    (unreadable) =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const parentRunId = RunId.make("run:refused-parent");
+        const rootNodeId = NodeId.make("node:refused-root");
+        const firstTaskId = NodeId.make("node:refused-child-1");
+        const secondTaskId = NodeId.make("node:refused-child-2");
+        const delegatedMessageId = MessageId.make("message:refused-delegated");
+        const userMessageId = MessageId.make("message:refused-user");
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:refused-run"),
+              type: "run.created",
+              threadId,
+              runId: parentRunId,
+              occurredAt: now,
+              payload: {
+                id: parentRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId,
+                rootNodeId,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: {
+                    generation: 1,
+                    messageId: delegatedMessageId,
+                    taskIds: [firstTaskId, secondTaskId],
+                  },
+                },
+              },
+            },
+            ...[firstTaskId, secondTaskId].map((taskId, index) => ({
+              id: EventId.make(`evt:refused-task-${index}`),
+              type: "subagent.updated" as const,
+              threadId,
+              runId: parentRunId,
+              nodeId: taskId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: parentRunId,
+                parentNodeId: rootNodeId,
+                origin: "app_owned" as const,
+                createdBy: "agent" as const,
+                driver,
+                providerInstanceId: instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: `Task ${index}`,
+                title: `Task ${index}`,
+                model: null,
+                completionWake: "always" as const,
+                completionDelivery: { state: "claimed" as const, observedByRunId: null },
+                status: "completed" as const,
+                result: "done",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            })),
+          ],
+        });
+
+        if (!unreadable) yield* (yield* RunGate.RunGate).stop("test");
+        const cleared = yield* Deferred.make<void>();
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        let attempts = 0;
+        const offeredAgain = yield* Deferred.make<void>();
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+          // Read once each time the request is taken, so the second read is the retry.
+          get delayMs() {
+            if (++attempts === 2) Deferred.doneUnsafe(offeredAgain, Effect.void);
+            return 0;
+          },
+          delegatedCompletion: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        if (unreadable) {
+          // Nobody asked for a stop, so the same delivery is offered again.
+          yield* Deferred.await(offeredAgain);
+        } else {
+          yield* Deferred.await(cleared);
+        }
+
+        // Adjusting time must never retry the disposed delegated completion.
+        if (!unreadable) yield* TestClock.adjust("1 hour");
+        yield* Effect.yieldNow;
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 1);
+        // An unreadable state only refuses: the results stay owed, and no stop is written.
+        assert.deepEqual(
+          after.subagents.map((task) => task.completionDelivery?.state),
+          unreadable ? ["claimed", "claimed"] : ["disposed", "disposed"],
+        );
+        // What the next turn's note about dropped results is keyed on.
+        assert.equal(after.runs[0]?.delegatedCompletion?.stopAll, unreadable ? undefined : true);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            harnessLayer("continuation-run-stop", { databaseLayer: database(unreadable) }),
+            RunGate.layer.pipe(Layer.provide(database(unreadable))),
+          ),
+        ),
+        Effect.scoped,
+        (test) => (unreadable ? TestClock.withLive(test) : test),
       ),
   );
 

@@ -109,6 +109,9 @@ import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as RunGate from "./RunGate.ts";
+import * as RunStopService from "./RunStopService.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
@@ -4432,6 +4435,377 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect("Stop everything stops and holds work, refuses more, and Release starts none", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const runStops = yield* RunStopService.RunStopService;
+      const gate = yield* RunGate.RunGate;
+      const prepare = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make("run-stop-project"),
+            title: "Stop everything",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          const send = (key: string, dispatchMode: "defer_start" | "queue_after_active") =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${threadId}-${key}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}-${key}`),
+              text: "Work.",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: dispatchMode },
+            });
+          yield* send("first", "defer_start");
+          yield* send("queued", "queue_after_active");
+          return send;
+        });
+      const statuses = (threadId: ThreadId) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map((projection) =>
+              projection.runs.map((run) => [run.status, run.queueHeld === true]),
+            ),
+          );
+
+      const threadId = ThreadId.make("run-stop-thread");
+      const send = yield* prepare(threadId);
+      yield* Effect.addFinalizer(() => Effect.ignore(gate.release));
+      const stopped = yield* runStops.stop("MacBook");
+      // Other tests share this database, so the sweep may stop their threads too.
+      assert.include(stopped.report.stoppedThreadIds, threadId);
+      assert.isAtLeast(stopped.report.heldMessages, 1);
+      assert.isEmpty(stopped.report.failures);
+      const held = yield* statuses(threadId);
+      assert.deepEqual(held[1], ["queued", true]);
+      assert.notEqual(held[0]?.[0], "preparing");
+
+      // Refused with the reason, and without a receipt that would block sending it again.
+      const refusal = yield* send("later", "defer_start").pipe(Effect.flip);
+      assert.instanceOf(refusal, RunGate.RunRefusedError);
+      assert.include(userFacingDispatchErrorMessage(refusal), "MacBook");
+      const resume = yield* orchestrator
+        .dispatch({ type: "queue.resume", commandId: CommandId.make("run-stop-resume"), threadId })
+        .pipe(Effect.flip);
+      assert.instanceOf(resume, RunGate.RunRefusedError);
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+
+      // Repeating either is safe.
+      yield* runStops.stop("the command line");
+      yield* runStops.release;
+      yield* runStops.release;
+      assert.deepEqual(yield* statuses(threadId), held);
+      // The refused command is accepted now.
+      yield* send("later", "defer_start");
+
+      // A crash after the save, before any thread was stopped.
+      const crashed = ThreadId.make("run-stop-crashed-thread");
+      yield* prepare(crashed);
+      yield* gate.stop("MacBook");
+      yield* runStops.finishStop;
+      assert.deepEqual((yield* statuses(crashed))[1], ["queued", true]);
+      assert.notEqual((yield* statuses(crashed))[0]?.[0], "preparing");
+      yield* runStops.release;
+
+      // Results the ended turn never confirmed are normally sent again, or wake the thread.
+      const unread = ThreadId.make("run-stop-unread-thread");
+      yield* prepare(unread);
+      const run = (yield* orchestrator.getThreadProjection(unread)).runs[0]!;
+      const messageId = MessageId.make("run-stop-unread-steer");
+      const now = yield* DateTime.now;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
+        Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
+      );
+      const taskId = NodeId.make("run-stop-unread-task");
+      const resultMessageId = MessageId.make("run-stop-unread-result");
+      const launchItemId = TurnItemId.make("run-stop-unread-launch");
+      const launched = ThreadId.make("run-stop-unread-launched");
+      const notification = (id: TurnItemId, ordinal: number) =>
+        ({
+          id,
+          threadId: unread,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          type: "notification",
+          outcome: "completed",
+          summary: "Finished",
+          status: "pending",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        }) as const;
+      // Written past the reactors, as a crash leaves them.
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* Effect.forEach(
+        [
+          {
+            id: EventId.make("run-stop-unread:run"),
+            type: "run.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...run,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+              delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:message"),
+            type: "message.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              role: "user",
+              text: "Also check the tests.",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: idAllocator.derive.userTurnItem({ messageId }),
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 50,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              createdBy: "user",
+              creationSource: "web",
+              text: "Also check the tests.",
+              attachments: [],
+              status: "pending",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:task"),
+            type: "subagent.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: taskId,
+              threadId: unread,
+              runId: run.id,
+              parentNodeId: run.rootNodeId!,
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Review.",
+              title: "Review",
+              model: null,
+              status: "completed",
+              result: "Done.",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              completionDelivery: { state: "delivered", observedByRunId: run.id },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:result-message"),
+            type: "message.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: resultMessageId,
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              role: "user",
+              text: "The task finished.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: [taskId] },
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:result-item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...notification(idAllocator.derive.userTurnItem({ messageId: resultMessageId }), 51),
+              source: { kind: "delegated_task", taskIds: [taskId] },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:launch-item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...notification(launchItemId, 52),
+              source: { kind: "system", launchedThreadId: launched },
+            },
+          },
+        ] as const,
+        (event) => projections.apply(event),
+        { discard: true },
+      );
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // A restart looks for unread results again.
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* orchestrator.getThreadProjection(unread);
+      assert.isFalse(after.runs.some((entry) => entry.userMessageId === messageId));
+      assert.isFalse(after.turnItems.some((item) => item.status === "pending"));
+      assert.isTrue(after.turnItems.some((item) => item.type === "system_notice"));
+      const host = after.runs.find((entry) => entry.id === run.id)!;
+      assert.equal(host.delegatedCompletion?.stopAll, true);
+      assert.deepEqual(
+        host.droppedLaunches?.map((entry) => entry.threadId),
+        [launched],
+      );
+      assert.equal(
+        after.subagents.find((task) => task.id === taskId)?.completionDelivery?.state,
+        "disposed",
+      );
+
+      // Two starts that back off with nothing running: a delegated wake, then a continuation.
+      const backedOff = ThreadId.make("run-stop-backoff-thread");
+      yield* prepare(backedOff);
+      const [retried, waiting] = (yield* orchestrator.getThreadProjection(backedOff)).runs as [
+        OrchestrationV2Run,
+        OrchestrationV2Run,
+      ];
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:queued"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: waiting.id,
+        occurredAt: now,
+        payload: { ...waiting, status: "cancelled", completedAt: now },
+      });
+      for (const item of (yield* orchestrator.getThreadProjection(backedOff)).turnItems) {
+        if (item.status !== "running" && item.status !== "pending") continue;
+        yield* projections.apply({
+          id: EventId.make(`run-stop-backoff:${item.id}`),
+          type: "turn-item.updated",
+          threadId: backedOff,
+          runId: retried.id,
+          occurredAt: now,
+          payload: { ...item, status: "completed", completedAt: now },
+        });
+      }
+      // A delegated result whose wake failed to start waits to be offered again, the same way.
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:wake"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: retried.id,
+        occurredAt: now,
+        payload: {
+          ...retried,
+          status: "completed",
+          delegatedCompletion: {
+            disposition: "open",
+            nextGeneration: 2,
+            delivery: {
+              generation: 1,
+              messageId: MessageId.make("run-stop-backoff-wake"),
+              taskIds: [NodeId.make("run-stop-backoff-task")],
+            },
+          },
+        },
+      });
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // The waiting offer finds no delivery to send.
+      assert.isNull(
+        (yield* orchestrator.getThreadProjection(backedOff)).runs.find(
+          (entry) => entry.id === retried.id,
+        )?.delegatedCompletion?.delivery,
+      );
+
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:run"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: retried.id,
+        occurredAt: now,
+        payload: {
+          ...retried,
+          status: "failed",
+          providerThreadId: ProviderThreadId.make("run-stop-backoff-provider-thread"),
+          restartContinuationOfRunId: RunId.make("run-stop-backoff-source"),
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      yield* (yield* EffectOutbox.EffectOutboxV2).enqueue([
+        {
+          id: `effect:restart-continuation:${retried.id}`,
+          commandId: CommandId.make("run-stop-backoff-retry"),
+          threadId: backedOff,
+          request: { type: "provider-runtime.continue", sourceRunId: retried.id },
+          availableAt: DateTime.add(now, { minutes: 3 }),
+        },
+      ]);
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // What the continuation checks before it sends anything.
+      assert.isTrue(yield* projections.hasRunInterruptRequest(backedOff, retried.id));
+    }),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {

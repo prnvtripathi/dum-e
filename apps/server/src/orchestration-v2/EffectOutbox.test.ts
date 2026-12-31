@@ -31,6 +31,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import * as RunGate from "./RunGate.ts";
 import {
   makeProviderSession,
   makeProviderThread,
@@ -1252,7 +1253,12 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           threadId,
         );
         const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-          Effect.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
+          Effect.provide(
+            Layer.merge(
+              RunGate.layer,
+              ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            ),
+          ),
         );
         yield* recovery.prepareForShutdown;
         yield* recovery.prepareForShutdown;
@@ -1272,6 +1278,28 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           effectTypes: ["provider-runtime.continue"],
           reason: "fixture complete",
         });
+
+        // While everything is stopped, a restart records no continuation for the cut run.
+        const gate = yield* RunGate.make;
+        yield* gate.stop("this test");
+        const stopped = yield* ProviderRuntimeRecovery.make.pipe(
+          Effect.provideService(RunGate.RunGate, gate),
+          Effect.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        // The cancelled intent above has the same effect id, which would hide a new one.
+        yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}`;
+        yield* stopped.reconcile("startup");
+        assert.notInclude(yield* projections.getRecoveryThreadIds("runtime"), threadId);
+        assert.deepEqual(
+          yield* sql`
+            SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND effect_type = 'provider-runtime.continue'
+              AND status IN ('pending', 'running')
+          `,
+          [],
+        );
+        yield* gate.release;
       }),
   );
 

@@ -359,6 +359,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         Effect.catchTags({
           ThreadManagementProviderInstanceDisabledError: () => skip("instance-disabled"),
           OrchestratorRuntimeModeAboveCeilingError: () => skip("above-ceiling"),
+          // A retry would wait out the stop and start this thread at release.
+          RunRefusedError: () => skip("stopped"),
         }),
       );
   },

@@ -1,0 +1,175 @@
+import { RunStop, RunStopError, RunStopReport } from "@dume/contracts/runStop";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import type * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as SqlClient from "effect/sql/SqlClient";
+
+/** Why nothing may start. Quota and limit refusals add their own reason. */
+export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunRefusedError", {
+  reason: Schema.Literals(["stopped"]),
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const isRunRefusedError = Schema.is(RunRefusedError);
+
+/** The refusal under a wrapping error, so a client is told why rather than only what failed. */
+export function findRunRefusal(cause: unknown): RunRefusedError | undefined {
+  for (let value = cause, depth = 0; depth < 6; depth++) {
+    if (isRunRefusedError(value)) return value;
+    if (typeof value !== "object" || value === null || !("cause" in value)) return undefined;
+    value = value.cause;
+  }
+  return undefined;
+}
+
+const RELEASE_HINT =
+  "Nothing can start until a person releases the stop with `dume stop-all --release` in a terminal outside Dum-E.";
+
+const stopRefusalDetail = (stop: RunStop): string =>
+  stop.unreadable === true
+    ? `The saved stop could not be read, so everything is treated as stopped. ${RELEASE_HINT}`
+    : `Everything was stopped at ${stop.stoppedAt.slice(0, 16).replace("T", " ")} UTC from ${stop.stoppedBy}. ${RELEASE_HINT}`;
+
+/**
+ * The one answer to "may this start?". The stop is read once, when the server is built, so it is in
+ * force before recovery runs; after that every check is a memory read and the database is its copy.
+ */
+export class RunGate extends Context.Service<
+  RunGate,
+  {
+    /** Fails when nothing may start. */
+    readonly check: Effect.Effect<void, RunRefusedError>;
+    readonly current: Effect.Effect<RunStop | null>;
+    /** The current stop, then each change. */
+    readonly changes: Stream.Stream<RunStop | null>;
+    /** Saves the stop. An existing one keeps its time, device and counts. */
+    readonly stop: (from: string) => Effect.Effect<RunStop, RunStopError>;
+    /** Adds what a sweep stopped to the saved stop. */
+    readonly record: (report: RunStopReport) => Effect.Effect<void, RunStopError>;
+    readonly release: Effect.Effect<void, RunStopError>;
+  }
+>()("dume/orchestration-v2/RunGate") {}
+
+const ReportJson = Schema.fromJsonString(RunStopReport);
+const decodeReport = Schema.decodeUnknownEffect(ReportJson);
+const encodeReport = Schema.encodeEffect(ReportJson);
+
+const UNREADABLE: RunStop = {
+  stoppedAt: "1970-01-01T00:00:00.000Z",
+  stoppedBy: "unknown",
+  unreadable: true,
+};
+
+const mergeReports = (previous: RunStopReport | undefined, next: RunStopReport): RunStopReport => ({
+  stoppedThreadIds: [...new Set([...(previous?.stoppedThreadIds ?? []), ...next.stoppedThreadIds])],
+  heldMessages: Math.max(previous?.heldMessages ?? 0, next.heldMessages),
+  // Only the last sweep knows what is still running.
+  failures: next.failures,
+});
+
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const writes = yield* Semaphore.make(1);
+
+  const load = Effect.gen(function* () {
+    const [row] = yield* sql<{
+      readonly stopped_at: string;
+      readonly stopped_by: string;
+      readonly report_json: string | null;
+    }>`SELECT stopped_at, stopped_by, report_json FROM run_stop WHERE id = 1`;
+    if (row === undefined) return null;
+    const report = row.report_json === null ? undefined : yield* decodeReport(row.report_json);
+    return {
+      stoppedAt: row.stopped_at,
+      stoppedBy: row.stopped_by,
+      ...(report === undefined ? {} : { report }),
+    } satisfies RunStop;
+  }).pipe(
+    // One busy read must not turn into a stop that nobody asked for.
+    Effect.retry({ times: 3, schedule: Schedule.spaced(Duration.millis(100)) }),
+    Effect.catchCause((cause) =>
+      Effect.logError("Could not read the saved stop; treating the server as stopped", {
+        cause,
+      }).pipe(Effect.as(UNREADABLE)),
+    ),
+  );
+  const state = yield* SubscriptionRef.make<RunStop | null>(yield* load);
+
+  const save = Effect.fn("RunGate.save")(function* (stop: RunStop) {
+    const report = stop.report === undefined ? null : yield* encodeReport(stop.report);
+    yield* sql`
+        INSERT OR REPLACE INTO run_stop (id, stopped_at, stopped_by, report_json)
+        VALUES (1, ${stop.stoppedAt}, ${stop.stoppedBy}, ${report})
+      `;
+  });
+  const failed = (message: string) => (cause: unknown) =>
+    Effect.logError(message, { cause }).pipe(
+      Effect.andThen(Effect.fail(new RunStopError({ message }))),
+    );
+
+  const current = SubscriptionRef.get(state);
+  return RunGate.of({
+    check: Effect.flatMap(current, (stop) =>
+      stop === null
+        ? Effect.void
+        : Effect.fail(new RunRefusedError({ reason: "stopped", detail: stopRefusalDetail(stop) })),
+    ),
+    current,
+    changes: SubscriptionRef.changes(state),
+    stop: Effect.fn("RunGate.stop")(function* (from) {
+      return yield* writes.withPermit(
+        Effect.gen(function* () {
+          const existing = yield* current;
+          if (existing !== null && existing.unreadable !== true) return existing;
+          const stop: RunStop = {
+            stoppedAt: DateTime.formatIso(yield* DateTime.now),
+            stoppedBy: from,
+          };
+          // In force even when it cannot be saved: a failing disk must not keep agents running.
+          yield* SubscriptionRef.set(state, stop);
+          yield* save(stop).pipe(
+            Effect.catchCause(
+              failed(
+                "Everything is stopped, but the stop could not be saved, so a restart would release it.",
+              ),
+            ),
+          );
+          return stop;
+        }),
+      );
+    }),
+    record: Effect.fn("RunGate.record")(function* (report) {
+      yield* writes.withPermit(
+        Effect.gen(function* () {
+          const existing = yield* current;
+          // Writing would replace a stop that may still be readable next time.
+          if (existing === null || existing.unreadable === true) return;
+          const stop: RunStop = { ...existing, report: mergeReports(existing.report, report) };
+          yield* save(stop).pipe(
+            Effect.catchCause(failed("The result of the stop could not be saved.")),
+          );
+          yield* SubscriptionRef.set(state, stop);
+        }),
+      );
+    }),
+    release: writes.withPermit(
+      sql`DELETE FROM run_stop`.pipe(
+        Effect.catchCause(failed("The stop could not be released, so it stays in force.")),
+        Effect.andThen(SubscriptionRef.set(state, null)),
+      ),
+    ),
+  });
+});
+
+export const layer = Layer.effect(RunGate, make);
