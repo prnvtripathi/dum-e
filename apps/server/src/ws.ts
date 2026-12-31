@@ -234,6 +234,7 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@dume/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as ThreadPreviews from "./orchestration-v2/ThreadPreviews.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import {
@@ -3277,6 +3278,7 @@ const layerWsRpc = (
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
+        const threadPreviews = yield* ThreadPreviews.ThreadPreviews;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -3576,6 +3578,7 @@ const layerWsRpc = (
                 Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
               ),
             ).pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
+          [ORCHESTRATION_V2_WS_METHODS.getThreadPreviews]: (input) => threadPreviews.read(input),
           [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
             ThreadSearch.searchThreadsWithOlderSettledRows({
               request: input,
