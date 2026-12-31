@@ -16,6 +16,10 @@ It stays off until you do all three:
 
 It runs on macOS and Linux. On a Mac, keep the computer awake with `caffeinate -s` and keep it plugged in.
 
+## Plan it by talking
+
+Copy [`skills/dume-overnight/SKILL.md`](https://github.com/prnvtripathi/dum-e/tree/main/skills/dume-overnight) from Dum-E's repository into your agent's skills folder (`~/.claude/skills/dume-overnight/` for Claude, `~/.agents/skills/dume-overnight/` for Codex). Then ask an agent in the project to plan tonight. It asks a few questions, agrees a short plan with you, writes the input and starts the run. You still press **Start** yourself.
+
 ## Write the night's input
 
 Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
@@ -44,7 +48,7 @@ Add the repository to Dum-E as a project first. Git needs your `user.name` and `
 ```
 
 ```sh
-dume workflow start overnight --key "$(date +%F)" --input "$(cat tonight.json)"
+dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)"
 ```
 
 | Field         | Meaning                                                                                                                                                                 |
@@ -60,13 +64,15 @@ dume workflow start overnight --key "$(date +%F)" --input "$(cat tonight.json)"
 | `limits`      | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
 | `threadLinks` | `false` leaves the build thread's ID off the merge commits                                                                                                              |
 
-The `--key` names the run: starting again with the same key does not start a second one.
+The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
 
 ## Before it asks
 
 It runs your setup and checks on the unchanged code, confirms both agents may work unattended, reads their quota and tries the secret scan. If any of these fails, the run stops at once with the reason.
 
 A check command ended by a signal from outside, as when the server is shutting down, is run once more before it counts against the task.
+
+The question lists the tasks, their checks and the night's limits, then each task's text in full, as written. A character you would not see, or that reorders text, shows as its code, such as `⟨U+202E⟩`.
 
 ## Review and fixes
 
@@ -93,6 +99,8 @@ The night notes where the default branch is, here and on the remote, and looks a
 A task that changes one of these is parked unless `mayChange` names the file: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts` (also `jest` and `vitest`) parts of an existing `package.json`. Renames, deletes and mode changes count. New test files are welcome. Scripts that your commands call by path are not covered.
 
 ## The morning
+
+The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
 
 The run's result starts with a summary, then the night's branch and its commit, whether `main` is confirmed unchanged, and each task:
 

@@ -185,6 +185,8 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import * as NightReport from "./workflows/NightReport.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import {
@@ -3331,6 +3333,8 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const workflows = yield* Workflows.Workflows;
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const runGate = yield* RunGate.RunGate;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
@@ -3852,6 +3856,13 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsNightReport]: (_input) =>
+            NightReport.latest().pipe(
+              Effect.map((night) => ({ night })),
+              Effect.provideService(Workflows.Workflows, workflows),
+              Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
+              Effect.provideService(RunGate.RunGate, runGate),
+            ),
           [WS_METHODS.workflowsAnswer]: (input) =>
             workflows
               .answer(

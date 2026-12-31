@@ -169,6 +169,8 @@ const Outcome = Schema.Struct({
   findings: Schema.optional(Schema.Array(Finding)),
   /** The merge commit on the night's branch. */
   merge: Schema.optional(Schema.String),
+  /** The builder could not go on without an answer: `reason` holds its question. */
+  asked: Schema.optional(Schema.Boolean),
 });
 
 const MainSchema = Schema.Struct({
@@ -705,7 +707,8 @@ const runTask = Effect.fnUntraced(function* (
     if (moved !== undefined) return stopped();
     if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
     if (built.value.status !== "done") {
-      return parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
+      const done = parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
+      return { ...done, outcome: { ...done.outcome, asked: true } };
     }
 
     const checking = yield* step.try(
@@ -844,10 +847,17 @@ export default workflow(
       {
         returns: Schema.Union([
           Schema.Struct({ ok: Schema.Literal(true), night: Night }),
-          Schema.Struct({ ok: Schema.Literal(false), reason: Schema.String }),
+          Schema.Struct({
+            ok: Schema.Literal(false),
+            reason: Schema.String,
+            /** For the morning report, which has no night to take it from. */
+            project: Schema.optional(Schema.String),
+          }),
         ]),
       },
-      prepare(input, run.id),
+      prepare(input, run.id).pipe(
+        Effect.map((ready) => (ready.ok ? ready : { ...ready, project: input.project })),
+      ),
     );
     if (prepared.outcome === "failed") return yield* stop(prepared.reason);
     if (!prepared.value.ok) return yield* stop(prepared.value.reason);

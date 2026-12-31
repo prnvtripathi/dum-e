@@ -448,6 +448,8 @@ import {
   WorkflowRunGetInput,
   WorkflowRunResumeInput,
   WorkflowRunsAbout,
+  WorkflowNightReportInput,
+  WorkflowNightReportResult,
   WorkflowRunsAboutInput,
   WorkflowCounts,
   WorkflowRunsUpdate,
@@ -662,6 +664,7 @@ export const WS_METHODS = {
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
+  workflowsNightReport: "workflows.nightReport",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
@@ -2506,6 +2509,12 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsNightReportRpc = Rpc.make(WS_METHODS.workflowsNightReport, {
+  payload: WorkflowNightReportInput,
+  success: WorkflowNightReportResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   payload: WorkflowAnswerInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -2716,6 +2725,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
+  WsWorkflowsNightReportRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
