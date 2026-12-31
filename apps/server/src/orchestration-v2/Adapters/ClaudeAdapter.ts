@@ -257,6 +257,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { makeClaudeDenyListHook } from "../../denyList/claudeHook.ts";
 import { gitBranches } from "../../denyList/gitBranches.ts";
 import * as DenyList from "../../denyList/DenyList.ts";
+import { WORKTREE_PORT_ENV } from "../../workspace/WorktreePorts.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@dume/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@dume/provider-core/server/processGroup";
@@ -17295,9 +17296,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
-            turnInput.runtimePolicy,
-          );
+          // A process keeps the worktree port it started with: a changed or missing one is
+          // no reason to replace it.
+          const { [WORKTREE_PORT_ENV]: _port, ...keyedEnvironment } =
+            turnInput.runtimePolicy.environment ?? {};
+          const keyedPolicy = { environment: keyedEnvironment };
+          const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(keyedPolicy);
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             { ...mcpOverrides, environmentKey },
@@ -17305,9 +17309,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, {
             ...mcpOverrides,
-            environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(
-              turnInput.runtimePolicy,
-            ),
+            environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(keyedPolicy),
           });
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
