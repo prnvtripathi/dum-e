@@ -58,7 +58,7 @@ const Task = Schema.Struct({
   title: Text,
   text: Text,
   checks: Commands.check(Schema.isMinLength(1)),
-  /** The number of an earlier task, from 1. One at most until task branches are combined. */
+  /** Numbers of earlier tasks, from 1. All must be combined first. */
   needs: Schema.optional(Schema.Array(Schema.Int)),
   /** Protected files this task may change, as paths from the repository's root. */
   mayChange: Schema.optional(Schema.Array(Text)),
