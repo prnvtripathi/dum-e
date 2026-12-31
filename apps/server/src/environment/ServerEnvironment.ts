@@ -248,11 +248,8 @@ export const make = Effect.gen(function* () {
       deleteOldToolCalls: true,
       databaseStorage: true,
       denyList: true,
-<<<<<<< HEAD
       runStop: true,
-=======
       denyListStatus: true,
->>>>>>> origin/delta
       otlpEndpointCheck: true,
       textGeneratorUpdates: true,
       agentMcpServerUpdates: true,
