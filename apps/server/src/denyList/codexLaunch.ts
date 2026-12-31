@@ -4,7 +4,7 @@
 import type { SelfInvocation } from "@dume/shared/nodeRuntime";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
-export const CODEX_DENY_LIST_HOOK_COMMAND = "__deny-list-hook";
+const CODEX_DENY_LIST_HOOK_COMMAND = "__deny-list-hook";
 
 const quotePosix = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 

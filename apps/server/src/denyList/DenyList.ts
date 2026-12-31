@@ -99,7 +99,7 @@ export class DenyList extends Context.Service<
   }
 >()("dume/denyList/DenyList") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
