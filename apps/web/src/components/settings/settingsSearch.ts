@@ -1279,6 +1279,13 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "add-thread-to-commits",
+    title: msg("Add the thread to commits"),
+    to: "/settings/source-control",
+    scope: "project-defaults",
+    searchTerms: [msg("commit message trailer dume-thread link open thread provenance")],
+  },
+  {
     id: "pull-request-merge-method",
     title: msg("Default merge method"),
     to: "/settings/source-control",
@@ -1635,7 +1642,12 @@ const SETTINGS_SUBSECTIONS = {
   },
   "source-control-defaults": {
     title: msg("Repositories"),
-    rows: ["automatic-pull", "remove-agent-credits-on-merge", "pull-request-merge-method"],
+    rows: [
+      "automatic-pull",
+      "add-thread-to-commits",
+      "remove-agent-credits-on-merge",
+      "pull-request-merge-method",
+    ],
   },
   "project-defaults": {
     title: msg("New threads"),

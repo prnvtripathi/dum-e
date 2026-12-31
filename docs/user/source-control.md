@@ -36,6 +36,20 @@ It does not catch passwords or keys with no fixed shape. It skips uncommitted fi
 
 Dum-E pushes the commit it read, so a `pre-push` hook gets the commit ID, not the branch name, as the local ref. If Git is set to push submodules along (`submodule.recurse` or `push.recurseSubmodules=on-demand`), push the submodule's commits first. Pushes from a terminal or an agent's own shell are not scanned, so also turn on [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection).
 
+### Link commits to threads
+
+Turn on **Add the thread to commits** in **Settings → Source Control**, for all projects or one. It is off by default. Commits made with the commit button then end with a line such as:
+
+```
+Dume-Thread: 0b507eb3-310b-4228-b722-142be6bd2571 (claude, claude-opus-5-6)
+```
+
+The line is part of the commit, so in a public repository it is public. It holds the thread ID, the agent and the model, and no title, prompt, link, machine or account name. The ID opens nothing without access to your server. A model you added yourself shows as `custom`.
+
+In the diff panel's **Commits** menu, **Open thread** opens the thread that made a commit. The menu says so instead when the thread was deleted or is on another machine.
+
+Some commits get no line: those an agent makes in its own shell, and those from threads whose ID could contain a name, such as sessions imported from an agent's history and some threads that agents create or delegate.
+
 ## Start, clone, or publish a project
 
 - **New project**: Run **New project** from the command palette (`Cmd/Ctrl+K`) or **Add Project** to initialize a new Git repo in `~/.dume/projects/<slug>` with a README, icon, and first commit (optionally creating a private GitHub repo).
