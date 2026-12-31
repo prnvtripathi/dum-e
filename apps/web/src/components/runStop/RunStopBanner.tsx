@@ -37,43 +37,41 @@ function ServerStopNotice({
   if (!stop) return null;
 
   const counts = runStopCounts(stop);
-  const ended =
-    counts === null
-      ? []
-      : [
-          gt`${plural(
-            { n: counts.threads },
-            {
-              one: part`${{ n: counts.threads }} thread stopped`,
-              other: part`${{ n: counts.threads }} threads stopped`,
-            },
-          )}`,
-          gt`${plural(
-            { n: counts.heldMessages },
-            {
-              one: part`${{ n: counts.heldMessages }} message held`,
-              other: part`${{ n: counts.heldMessages }} messages held`,
-            },
-          )}`,
-          gt`${plural(
-            { n: counts.workflows },
-            {
-              one: part`${{ n: counts.workflows }} workflow paused`,
-              other: part`${{ n: counts.workflows }} workflows paused`,
-            },
-          )}`,
-          ...(counts.failures === 0
-            ? []
-            : [
-                gt`${plural(
-                  { n: counts.failures },
-                  {
-                    one: part`${{ n: counts.failures }} did not stop`,
-                    other: part`${{ n: counts.failures }} did not stop`,
-                  },
-                )}`,
-              ]),
-        ];
+  // A count of zero says nothing, so it is left out.
+  const ended = [
+    counts?.threads &&
+      gt`${plural(
+        { n: counts.threads },
+        {
+          one: part`${{ n: counts.threads }} thread stopped`,
+          other: part`${{ n: counts.threads }} threads stopped`,
+        },
+      )}`,
+    counts?.heldMessages &&
+      gt`${plural(
+        { n: counts.heldMessages },
+        {
+          one: part`${{ n: counts.heldMessages }} message held`,
+          other: part`${{ n: counts.heldMessages }} messages held`,
+        },
+      )}`,
+    counts?.workflows &&
+      gt`${plural(
+        { n: counts.workflows },
+        {
+          one: part`${{ n: counts.workflows }} workflow paused`,
+          other: part`${{ n: counts.workflows }} workflows paused`,
+        },
+      )}`,
+    counts?.failures &&
+      gt`${plural(
+        { n: counts.failures },
+        {
+          one: part`${{ n: counts.failures }} did not stop`,
+          other: part`${{ n: counts.failures }} did not stop`,
+        },
+      )}`,
+  ].filter(Boolean);
   const time = formatDayAwareTimestamp(stop.stoppedAt, timestampFormat);
 
   return (

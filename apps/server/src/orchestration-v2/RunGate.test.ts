@@ -26,6 +26,9 @@ it.layer(SqlitePersistence.layerMemory)("RunGate", (it) => {
       const second = yield* gate.stop("the command line");
       assert.equal(second.stoppedAt, first.stoppedAt);
       assert.equal(second.stoppedBy, "MacBook");
+      // Its sweep finds nothing left to stop, which must not clear what the first one ended.
+      yield* gate.record({ stoppedThreadIds: [], heldMessages: 0, failures: [] });
+      assert.equal((yield* gate.current)?.report?.heldMessages, 1);
 
       // A second server start reads the saved stop before it does anything.
       const reopened = yield* restarted;
