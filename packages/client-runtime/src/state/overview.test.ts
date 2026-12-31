@@ -9,7 +9,6 @@ import {
   buildOverview,
   nextOverviewRow,
   overviewPreviewRequest,
-  overviewWalkOrder,
   type OverviewRow,
 } from "./overview.ts";
 
@@ -138,6 +137,30 @@ describe("buildOverview", () => {
     expect(ids(result.done)).toEqual(["recent"]);
   });
 
+  it("does not date a waiting subagent's parent by its streaming updates", () => {
+    const parent = presentThreadShell(
+      environmentId,
+      { ...shell("parent", run("running", null)).source, updatedAt: hoursAgo(0) },
+      "user_input",
+    );
+    expect(overview(parent).needsYou[0]?.since).not.toBe(DateTime.formatIso(hoursAgo(0)));
+  });
+
+  it("keeps the earlier result of a thread whose latest scheduled check was quiet", () => {
+    const result = overview(
+      shell("scheduled", {
+        ...run("completed", 1),
+        latestRunQuiet: true,
+        lastResultAt: hoursAgo(3),
+        lastVisitedAt: hoursAgo(5),
+      }),
+      shell("always-quiet", { ...run("completed", 1), latestRunQuiet: true }),
+    );
+    expect(result.done.map((row) => [row.thread.id, row.since, row.unread])).toEqual([
+      ["scheduled", DateTime.formatIso(hoursAgo(3)), true],
+    ]);
+  });
+
   it("marks a completion newer than lastVisitedAt as unread", () => {
     const result = overview(
       shell("unread", { ...run("completed", 1), lastVisitedAt: hoursAgo(2) }),
@@ -153,22 +176,31 @@ describe("buildOverview", () => {
 });
 
 describe("nextOverviewRow", () => {
-  const rows = overviewWalkOrder(
-    overview(
-      shell("question", request("user_input", 1)),
-      shell("unread", { ...run("completed", 1), lastVisitedAt: hoursAgo(2) }),
-      shell("read", { ...run("completed", 3), lastVisitedAt: hoursAgo(2) }),
-    ),
-  );
+  const unread = (id: string, completedHoursAgo: number) =>
+    shell(id, { ...run("completed", completedHoursAgo), lastVisitedAt: hoursAgo(20) });
+  const seen = (id: string, completedHoursAgo: number) =>
+    shell(id, { ...run("completed", completedHoursAgo), lastVisitedAt: hoursAgo(0) });
+  const question = shell("question", request("user_input", 1));
   const ref = (id: string) => ({ environmentId, threadId: ThreadId.make(id) });
+  const next = (result: ReturnType<typeof overview>, current: string | null) =>
+    nextOverviewRow(result, current === null ? null : ref(current))?.thread.id;
 
-  it("walks needsYou then unread done, wraps, and restarts when current is gone", () => {
-    expect(ids(rows)).toEqual(["question", "unread"]);
-    expect(nextOverviewRow(rows, null)?.thread.id).toBe("question");
-    expect(nextOverviewRow(rows, ref("question"))?.thread.id).toBe("unread");
-    expect(nextOverviewRow(rows, ref("unread"))?.thread.id).toBe("question");
-    expect(nextOverviewRow(rows, ref("read"))?.thread.id).toBe("question");
-    expect(nextOverviewRow([], null)).toBeNull();
+  it("walks needsYou then unread done, and wraps", () => {
+    const result = overview(question, unread("first", 1), seen("read", 2), unread("second", 3));
+    expect(next(result, null)).toBe("question");
+    expect(next(result, "question")).toBe("first");
+    expect(next(result, "first")).toBe("second");
+    expect(next(result, "second")).toBe("question");
+  });
+
+  it("carries on from a result that opening it has marked read", () => {
+    const result = overview(question, seen("first", 1), unread("second", 3));
+    expect(next(result, "first")).toBe("second");
+  });
+
+  it("has nothing to open when nothing is waiting", () => {
+    expect(next(overview(seen("read", 1)), "read")).toBeUndefined();
+    expect(next(overview(), null)).toBeUndefined();
   });
 });
 

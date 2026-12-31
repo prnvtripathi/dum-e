@@ -189,6 +189,15 @@ export function useDestinationThreadShells(
   return useAtomValue(enabled ? destinationThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM);
 }
 
+// The overview lists what threads are doing, not how far they have streamed.
+const overviewThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
+export function useOverviewThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(overviewThreadShellsAtom);
+}
+
 // Only the command palette reads this, and it mounts only while open, so it reseeds from live
 // rows on each open. It ranks Recent Threads by recorded opens, so it follows them.
 const paletteThreadShellsAtom = quietThreadShellList(

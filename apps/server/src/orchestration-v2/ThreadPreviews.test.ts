@@ -231,7 +231,8 @@ it.layer(layerTest)("ThreadPreviews", (it) => {
         message(threadId, "newer", `newer\n\n  reply ${"x".repeat(400)}`, 2),
       );
       const [preview] = (yield* read([{ threadId, want: "message" }])).previews;
-      assert.isTrue(preview?.text.startsWith("newer reply xxx"));
+      // The client renders the Markdown, so line breaks have to arrive.
+      assert.isTrue(preview?.text.startsWith("newer\n\n  reply xxx"));
       assert.strictEqual(preview?.text.length, 300);
     }),
   );

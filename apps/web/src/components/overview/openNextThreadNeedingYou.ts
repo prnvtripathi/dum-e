@@ -1,8 +1,4 @@
-import {
-  buildOverview,
-  nextOverviewRow,
-  overviewWalkOrder,
-} from "@dume/client-runtime/state/overview";
+import { buildOverview, nextOverviewRow } from "@dume/client-runtime/state/overview";
 import { scopeThreadRef } from "@dume/client-runtime/environment";
 import type { AnyRouter } from "@tanstack/react-router";
 
@@ -13,10 +9,7 @@ import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRo
 export function openNextThreadNeedingYou(router: AnyRouter): Promise<void> {
   const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
   const overview = buildOverview(readVisibleThreadShells(), { now: new Date().toISOString() });
-  const row = nextOverviewRow(
-    overviewWalkOrder(overview),
-    target?.kind === "server" ? target.threadRef : null,
-  );
+  const row = nextOverviewRow(overview, target?.kind === "server" ? target.threadRef : null);
   if (!row) return router.navigate({ to: "/overview" });
   return router.navigate({
     to: "/$environmentId/$threadId",

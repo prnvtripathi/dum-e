@@ -14,7 +14,7 @@ import { useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useOverviewThreadShells, useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { markdownPlainText } from "../chat/timelineMinimapItems";
@@ -57,7 +57,7 @@ function WithEnvironmentPreviews({
 export function OverviewPage({ project }: { project: string | null }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const threads = useVisibleThreadShells();
+  const threads = useOverviewThreadShells();
   const projects = useProjects();
   const { environments } = useEnvironments();
   const now = useNowMinute();
@@ -243,7 +243,13 @@ function useRowText(row: OverviewRow, preview: ThreadPreview | undefined): strin
   const gt = useGT();
   const { thread, reason } = row;
 
-  if (preview) {
+  if (reason === "failed" && thread.runtime?.lastError) return thread.runtime.lastError;
+  // A step left over from when the row was running says nothing once it is not.
+  const stale =
+    reason !== "working" &&
+    preview?.itemType !== undefined &&
+    preview.itemType !== "assistant_message";
+  if (preview && !stale) {
     const text = preview.text;
     switch (preview.itemType) {
       case "command_execution":
@@ -260,7 +266,6 @@ function useRowText(row: OverviewRow, preview: ThreadPreview | undefined): strin
         return markdownPlainText(text);
     }
   }
-  if (reason === "failed") return thread.runtime?.lastError ?? null;
   if ((reason === "approval" || reason === "input") && thread.pendingSubagentRequest) {
     return gt`A subagent is waiting for you.`;
   }

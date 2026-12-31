@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { overviewPreviewRequest, type Overview } from "@dume/client-runtime/state/overview";
 import type { EnvironmentId, ThreadId } from "@dume/contracts/baseSchemas";
+import type { OrchestrationGetThreadPreviewsInput } from "@dume/contracts/threadPreview";
 import type { ThreadPreview } from "@dume/contracts/threadPreview";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -11,15 +12,16 @@ import { serverEnvironment } from "../../state/server";
 const WORKING_REFRESH_MS = 5_000;
 const NONE: ReadonlyMap<ThreadId, ThreadPreview> = new Map();
 
-/** Row text of one environment's listed threads, fetched only while the caller is mounted. */
-export function useEnvironmentPreviews(
+type Wants = OrchestrationGetThreadPreviewsInput["threads"];
+
+/** One preview query. It fetches again when `signature` changes, and every 5s if `poll`. */
+function usePreviewQuery(
   environmentId: EnvironmentId,
-  overview: Overview,
+  threads: Wants,
+  signature: string,
+  poll: boolean,
 ): ReadonlyMap<ThreadId, ThreadPreview> {
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const supported = config?.environment.capabilities.threadPreviews === true;
-  const { threads, signature } = overviewPreviewRequest(overview, environmentId);
-  const enabled = supported && threads.length > 0;
+  const enabled = threads.length > 0;
   const query = useEnvironmentQuery(
     enabled ? orchestrationEnvironment.threadPreviews({ environmentId, input: { threads } }) : null,
   );
@@ -53,15 +55,51 @@ export function useEnvironmentPreviews(
     refreshIdle();
   }, [fetched, listed, signature, query.isPending]);
 
-  const hasRunning = enabled && threads.some((entry) => entry.want === "activity");
+  const polls = poll && enabled;
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- polls running threads' latest step while visible
   useEffect(() => {
-    if (!hasRunning) return;
+    if (!polls) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") refreshIdle();
     }, WORKING_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [hasRunning]);
+  }, [polls]);
 
-  return supported ? held.previews : NONE;
+  return held.previews;
+}
+
+/** Row text of one environment's listed threads, fetched only while the caller is mounted. */
+export function useEnvironmentPreviews(
+  environmentId: EnvironmentId,
+  overview: Overview,
+): ReadonlyMap<ThreadId, ThreadPreview> {
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const supported = config?.environment.capabilities.threadPreviews === true;
+  const { threads, signature } = overviewPreviewRequest(overview, environmentId);
+  const wanted: Wants = supported ? threads : [];
+
+  // Running rows are asked for on their own, so polling them does not reread finished ones.
+  const running = usePreviewQuery(
+    environmentId,
+    wanted.filter((entry) => entry.want === "activity"),
+    "",
+    true,
+  );
+  const settled = usePreviewQuery(
+    environmentId,
+    wanted.filter((entry) => entry.want !== "activity"),
+    signature,
+    false,
+  );
+
+  const previews = new Map<ThreadId, ThreadPreview>();
+  for (const { threadId, want } of wanted) {
+    // A row that just changed section shows its old text until the new answer lands.
+    const preview =
+      want === "activity"
+        ? (running.get(threadId) ?? settled.get(threadId))
+        : (settled.get(threadId) ?? running.get(threadId));
+    if (preview) previews.set(threadId, preview);
+  }
+  return previews;
 }

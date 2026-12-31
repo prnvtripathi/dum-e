@@ -60,6 +60,7 @@ function place(thread: EnvironmentThreadShell, now: string): Placement | null {
   ): Placement => ({ section, row: { thread, reason, since, unread } });
 
   const completedAt = thread.latestRun?.completedAt ?? null;
+  const quiet = thread.source.latestRunQuiet === true;
   const status = resolveThreadListStatus(thread);
   const canNeedYou = thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now });
 
@@ -71,7 +72,11 @@ function place(thread: EnvironmentThreadShell, now: string): Placement | null {
         status,
         asked
           ? DateTime.formatIso(asked.createdAt)
-          : (thread.pendingUserInputAt ?? completedAt ?? thread.updatedAt),
+          : // A subagent's question has no time of its own here; `updatedAt` moves while it streams.
+            (thread.pendingUserInputAt ??
+              completedAt ??
+              thread.latestRun?.requestedAt ??
+              thread.createdAt),
       );
     }
     if (
@@ -100,16 +105,22 @@ function place(thread: EnvironmentThreadShell, now: string): Placement | null {
     );
   }
 
-  if (completedAt === null || thread.source.latestRunQuiet === true) return null;
-  if (Date.parse(now) - Date.parse(completedAt) > DONE_WINDOW_MS) return null;
-  const run = thread.latestRun?.status;
+  // A scheduled check that said nothing has no result of its own, but the one before it may.
+  const resultAt = quiet
+    ? thread.source.lastResultAt
+      ? DateTime.formatIso(thread.source.lastResultAt)
+      : null
+    : completedAt;
+  if (resultAt === null) return null;
+  if (Date.parse(now) - Date.parse(resultAt) > DONE_WINDOW_MS) return null;
+  const run = quiet ? "completed" : thread.latestRun?.status;
   const reason =
     run === "failed"
       ? "failed"
       : run === "interrupted" || run === "cancelled" || run === "rolled_back"
         ? "stopped"
         : "done";
-  return at("done", reason, completedAt, hasUnseenCompletion(thread));
+  return at("done", reason, resultAt, hasUnseenCompletion(thread));
 }
 
 const time = (row: OverviewRow) => (row.since === null ? 0 : Date.parse(row.since));
@@ -138,19 +149,24 @@ export function buildOverview(
   return sections;
 }
 
-export function overviewWalkOrder(overview: Overview): ReadonlyArray<OverviewRow> {
-  return [...overview.needsYou, ...overview.done.filter((row) => row.unread)];
-}
-
+/**
+ * The next row after `current` that waits on the user: needsYou, then unread done. Opening a
+ * result marks it read, so the walk goes by page position and carries on from there.
+ */
 export function nextOverviewRow(
-  rows: ReadonlyArray<OverviewRow>,
+  overview: Overview,
   current: ScopedThreadRef | null,
 ): OverviewRow | null {
+  const rows = [...overview.needsYou, ...overview.done];
   const index = rows.findIndex(
     (row) =>
       row.thread.id === current?.threadId && row.thread.environmentId === current.environmentId,
   );
-  return rows[(index + 1) % rows.length] ?? null;
+  return (
+    [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find(
+      (row) => row.unread || overview.needsYou.includes(row),
+    ) ?? null
+  );
 }
 
 function previewWant(row: OverviewRow): ThreadPreviewWant | null {

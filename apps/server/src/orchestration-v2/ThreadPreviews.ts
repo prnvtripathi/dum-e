@@ -18,7 +18,7 @@ interface PreviewRow {
   readonly itemType?: string | null;
 }
 
-// Read a little past the cut, so collapsing whitespace still leaves a full line.
+// Read a little past the cut, so trimming still leaves the full length.
 const READ_CHARS = THREAD_PREVIEW_TEXT_MAX * 4;
 
 /** The newest step or reply of a thread, leaving out rolled back runs. */
@@ -118,7 +118,7 @@ const make = Effect.gen(function* () {
       const previews: Array<ThreadPreview> = [];
       for (const { threadId, want } of input.threads) {
         const [row] = yield* queries[want](sql, threadId).pipe(NodeSqliteClient.readOnly);
-        const text = row?.text?.replace(/\s+/g, " ").trim().slice(0, THREAD_PREVIEW_TEXT_MAX);
+        const text = row?.text?.trim().slice(0, THREAD_PREVIEW_TEXT_MAX);
         if (!text) continue;
         previews.push({
           threadId,

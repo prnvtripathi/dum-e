@@ -9,6 +9,6 @@ The Overview page lists what your threads need from you and what your agents hav
 
 - **Needs you**: Threads waiting on an approval, an answer or a plan, and unread failures. The longest wait comes first, failures last. Snoozed and settled threads are left out.
 - **Working now**: Running threads with their latest step, longest running first.
-- **Done since yesterday**: Threads that finished or stopped in the last 24 hours, newest first, with their last message. A dot marks the ones you have not opened.
+- **Done since yesterday**: Threads that finished or stopped in the last 24 hours, newest first, with their last message. A dot marks results that are new since you last opened the thread.
 
 Archived, side chat and subagent threads are not listed. Use the project menu at the top to show one project. An environment on an older Dum-E lists its threads without the text under each row.
