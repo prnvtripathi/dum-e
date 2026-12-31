@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -116,6 +117,29 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
+  /** Tasks these threads handed to another machine that has not confirmed it stopped them. */
+  const unconfirmedRemoteTasks = (threadIds: ReadonlyArray<ThreadId>) =>
+    Effect.forEach(
+      threadIds,
+      (threadId) =>
+        threads.getThreadRecords(threadId, ["subagents"]).pipe(
+          Effect.map(({ subagents }) =>
+            subagents.flatMap((task) =>
+              task.remoteChild !== undefined &&
+              task.remoteChild.stoppedThere !== true &&
+              (task.result === null ||
+                task.status === "cancelled" ||
+                task.status === "interrupted" ||
+                task.remoteChild.stoppedThere === false)
+                ? [task.remoteChild.threadId]
+                : [],
+            ),
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
+        ),
+      { concurrency: 8 },
+    ).pipe(Effect.map((found) => [...new Set(found.flat())]));
+
   const sweep = Effect.fn("RunStopService.sweep")(function* (waitForInterrupts: boolean) {
     const sweepId = yield* random.uuidV4().pipe(Effect.orDie);
     const failures: Array<RunStopFailure> = [];
@@ -170,11 +194,32 @@ export const make = Effect.gen(function* () {
       );
     }
     const sessionFailures = yield* providerSessions.closeAll;
+    const stoppedIds = done.map((entry) => entry.threadId);
+    // The stops for other machines go out after the threads stop here, so give them time too.
+    // At startup nothing is sending them yet.
+    const unconfirmed = yield* unconfirmedRemoteTasks(stoppedIds).pipe(
+      Effect.repeat({
+        while: (remaining) => waitForInterrupts && remaining.length > 0,
+        schedule: Schedule.spaced(Duration.millis(250)),
+      }),
+      Effect.timeoutOption(INTERRUPT_GRACE),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => unconfirmedRemoteTasks(stoppedIds),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
     const report: RunStopReport = {
       stoppedThreadIds: working,
       heldMessages: done.reduce((total, entry) => total + entry.queued, 0),
       failures: [
         ...failures,
+        ...unconfirmed.map((id): RunStopFailure => ({
+          kind: "thread",
+          id,
+          message: "The other machine has not confirmed that it stopped this thread.",
+        })),
         ...sessionFailures.map((failure): RunStopFailure => ({
           kind: "session",
           id: failure.providerSessionId,

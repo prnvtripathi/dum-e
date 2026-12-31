@@ -1,9 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@dume/contracts/baseSchemas";
 import { type RunStop, RunStopError } from "@dume/contracts/runStop";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -14,7 +17,13 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 const stop: RunStop = { stoppedAt: "2026-12-31T10:00:00.000Z", stoppedBy: "test" };
 
 /** The service over a fake gate, with no thread to stop. `sweeps()` counts session closes. */
-const makeService = (gate: Partial<RunGate.RunGate["Service"]>) => {
+const makeService = (
+  gate: Partial<RunGate.RunGate["Service"]>,
+  threads?: {
+    readonly ids: ReadonlyArray<ThreadId>;
+    readonly service: unknown;
+  },
+) => {
   let sweeps = 0;
   return RunStopService.make.pipe(
     Effect.provide(
@@ -29,7 +38,7 @@ const makeService = (gate: Partial<RunGate.RunGate["Service"]>) => {
           ...gate,
         }),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          getRecoveryThreadIds: () => Effect.succeed([]),
+          getRecoveryThreadIds: () => Effect.succeed(threads?.ids ?? []),
           getLimitRecoveryCandidates: () => Effect.succeed([]),
         } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
         Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
@@ -40,7 +49,7 @@ const makeService = (gate: Partial<RunGate.RunGate["Service"]>) => {
         } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
         Layer.succeed(
           ThreadManagementService.ThreadManagementService,
-          {} as ThreadManagementService.ThreadManagementService["Service"],
+          (threads?.service ?? {}) as ThreadManagementService.ThreadManagementService["Service"],
         ),
         NodeCrypto.layerSecureRandom,
       ),
@@ -77,5 +86,41 @@ it.effect("sweeps nothing at startup while the saved stop cannot be read", () =>
     });
     yield* unreadable.service.finishStop;
     assert.equal(unreadable.sweeps(), 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("reports a remote task whose stop is not confirmed", () =>
+  Effect.gen(function* () {
+    const parent = ThreadId.make("thread:parent");
+    const task = (id: string, stoppedThere: boolean) => ({
+      status: "interrupted",
+      result: null,
+      remoteChild: { threadId: ThreadId.make(id), stoppedThere },
+    });
+    const { service } = yield* makeService(
+      {},
+      {
+        ids: [parent],
+        service: {
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { deletedAt: null, activeProviderThreadId: null },
+              runs: [{ status: "queued" }],
+              providerThreads: [],
+              turnItems: [],
+              runtimeRequests: [],
+              subagents: [task("remote:confirmed", true), task("remote:unreached", false)],
+            }),
+          dispatch: () => Effect.void,
+        },
+      },
+    );
+    // The wait for a confirmation gives up.
+    const result = yield* service.stop("test").pipe(Effect.forkScoped);
+    yield* TestClock.adjust("1 minute");
+    assert.deepEqual(
+      (yield* Fiber.join(result)).report.failures.map((failure) => failure.id),
+      ["remote:unreached"],
+    );
   }).pipe(Effect.scoped),
 );

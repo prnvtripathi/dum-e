@@ -2082,11 +2082,12 @@ export const layerWithOptions = (
         readonly gracefulSubscribers?: boolean;
         readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterError>;
       }) =>
+        // False when the process did not close in time and may still be running.
         Effect.acquireUseRelease(
           removeLiveEntry(input),
           ([entry, releasedAt]) =>
             Option.match(entry, {
-              onNone: () => Effect.void,
+              onNone: () => Effect.succeed(true),
               onSome: (entry) =>
                 Effect.gen(function* () {
                   // First, so a session opened while this one closes gets a new process.
@@ -2146,6 +2147,7 @@ export const layerWithOptions = (
                   if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
                     return yield* Effect.failCause(closeExit.value.cause);
                   }
+                  return Option.isSome(closeExit);
                 }).pipe(
                   withMetrics({
                     counter: providerSessionsTotal,
@@ -4142,7 +4144,11 @@ export const layerWithOptions = (
               reason: "manual_shutdown",
               detail: "Everything was stopped.",
             }).pipe(
-              Effect.as([]),
+              Effect.map((closed) =>
+                closed
+                  ? []
+                  : [{ providerSessionId, message: "The agent process did not close in time." }],
+              ),
               Effect.catchCause((cause) =>
                 Effect.logWarning("orchestration-v2.driver-session.stop-release-failed", {
                   providerSessionId,

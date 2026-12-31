@@ -4290,3 +4290,34 @@ it.effect(
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })), Effect.scoped);
     }),
 );
+
+it.effect("ProviderSessionManagerV2 closeAll reports a session that does not close in time", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-hung");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager
+        .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+        .pipe(Effect.scoped);
+      const closing = yield* manager.closeAll.pipe(Effect.forkScoped);
+      yield* TestClock.adjust("1 hour");
+      assert.deepEqual(
+        (yield* Fiber.join(closing)).map((failure) => failure.providerSessionId),
+        [providerSessionId],
+      );
+    }).pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, hangSessionScopeClose: true })),
+    );
+  }),
+);
