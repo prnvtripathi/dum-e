@@ -16,6 +16,7 @@ import {
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
+  NonNegativeInt,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -1408,6 +1409,16 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+/** Caps on work nobody is watching. 0 turns one off. Time, turns and tokens are per thread. */
+export const RunLimitsSettings = Schema.Struct({
+  workingMinutes: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(240))),
+  turns: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(50))),
+  tokens: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /** Agents running at once on the server, delegated ones included. */
+  agents: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(6))),
+});
+export type RunLimitsSettings = typeof RunLimitsSettings.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1512,6 +1523,9 @@ export const ServerSettings = Schema.Struct({
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the Dum-E home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  runLimits: RunLimitsSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(RunLimitsSettings)({}))),
+  ),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -2165,6 +2179,14 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  runLimits: Schema.optionalKey(
+    Schema.Struct({
+      workingMinutes: Schema.optionalKey(NonNegativeInt),
+      turns: Schema.optionalKey(NonNegativeInt),
+      tokens: Schema.optionalKey(NonNegativeInt),
+      agents: Schema.optionalKey(NonNegativeInt),
+    }),
+  ),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(

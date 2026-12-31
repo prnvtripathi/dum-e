@@ -110,6 +110,9 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RunGate from "./RunGate.ts";
+import * as RunLimits from "./RunLimits.ts";
+import * as RunLimitWorker from "./RunLimitWorker.ts";
+import type { RunLimitsSettings } from "@dume/contracts/settings";
 import * as RunStopService from "./RunStopService.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -7383,6 +7386,240 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
 
         const after = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(after.runs.find((run) => run.id === queuedRun.id)?.status, "queued");
+      }),
+    );
+  },
+);
+
+// The counts are read from the database, which this shares with the runtime.
+it.layer(Layer.merge(layerTest, SqlitePersistence.layerMemory))(
+  "OrchestrationV2 run limits",
+  (it) => {
+    const setLimits = (limits: Partial<RunLimitsSettings>) =>
+      ServerSettings.ServerSettingsService.pipe(
+        Effect.flatMap((settings) =>
+          settings.updateSettings({
+            runLimits: { workingMinutes: 0, turns: 0, tokens: 0, agents: 0, ...limits },
+          }),
+        ),
+      );
+
+    const makeThread = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        // A send resolves the project's runtime policy.
+        yield* seedProject({
+          projectId: ProjectId.make(`${threadId}-project`),
+          title: "Run limits",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: "2027-01-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId: ProjectId.make(`${threadId}-project`),
+          title: "Run limits",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const send = (key: string, from: "person" | "agent" | "wake" = "person") =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: from === "person" ? "user" : "agent",
+            creationSource: from === "person" ? "web" : from === "agent" ? "mcp" : "server",
+            commandId: CommandId.make(`${threadId}-${key}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}-${key}`),
+            text: "Work.",
+            attachments: [],
+            modelSelection,
+            ...(from === "wake"
+              ? {
+                  notification: {
+                    source: { kind: "system" as const },
+                    outcome: "completed" as const,
+                    summary: "Woken",
+                  },
+                }
+              : {}),
+            dispatchMode: { type: "queue_after_active" },
+          });
+        const runFor = (key: string) =>
+          orchestrator
+            .getThreadProjection(threadId)
+            .pipe(
+              Effect.map(({ runs }) =>
+                runs.find((run) => run.userMessageId === MessageId.make(`${threadId}-${key}`))!,
+              ),
+            );
+        const update = (key: string, patch: Partial<OrchestrationV2Run>) =>
+          Effect.gen(function* () {
+            const run = yield* runFor(key);
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`${threadId}:${key}:${patch.status}`),
+                  type: "run.updated",
+                  threadId,
+                  runId: run.id,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    ...run,
+                    startedAt: run.startedAt ?? now,
+                    ...(patch.status === "completed" ? { completedAt: now } : {}),
+                    ...patch,
+                  },
+                },
+              ],
+            });
+          });
+        const notices = orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
+            ),
+          );
+        return { send, runFor, update, notices };
+      });
+
+    it.effect("turn limit holds a wake and refuses a caller until a person writes", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ turns: 1 });
+        const sweep = yield* RunLimitWorker.makeSweep;
+        const thread = yield* makeThread(ThreadId.make("limit-turns"));
+        yield* thread.send("first");
+        yield* thread.update("first", { status: "completed" });
+        yield* thread.send("one", "agent");
+        yield* thread.update("one", { status: "completed" });
+
+        const refusal = yield* thread.send("two", "agent").pipe(Effect.flip);
+        assert.instanceOf(refusal, RunGate.RunRefusedError);
+        assert.include(refusal.message, "1 turn started without you");
+        yield* thread.send("wake", "wake");
+        const held = yield* thread.runFor("wake");
+        assert.deepEqual([held.status, held.queueHeld], ["queued", true]);
+
+        yield* sweep();
+        yield* sweep();
+        assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
+
+        yield* thread.send("again");
+        yield* thread.update("again", { status: "completed" });
+        yield* thread.send("after", "agent");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("working time skips waits for a person and stops the thread once", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ workingMinutes: 1 });
+        const sweep = yield* RunLimitWorker.makeSweep;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("limit-time");
+        const thread = yield* makeThread(threadId);
+        yield* thread.send("first");
+        yield* thread.update("first", { status: "running" });
+        const run = yield* thread.runFor("first");
+        const request = (status: "pending" | "resolved") =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`limit-time:${status}`),
+                  type: "runtime-request.updated",
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: {
+                    id: RuntimeRequestId.make("limit-time-request"),
+                    nodeId: run.rootNodeId!,
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "command",
+                    status,
+                    responseCapability: {
+                      type: "not_resumable",
+                      reason: "test",
+                    },
+                    createdAt: now,
+                    resolvedAt: status === "resolved" ? now : null,
+                  },
+                },
+              ],
+            });
+          });
+        const pass = (seconds: number) =>
+          Effect.gen(function* () {
+            for (let elapsed = 0; elapsed < seconds; elapsed += 5) {
+              yield* TestClock.adjust("5 seconds");
+              yield* sweep();
+            }
+          });
+        yield* sweep();
+        yield* pass(55);
+        yield* request("pending");
+        yield* pass(120);
+        assert.deepEqual(yield* thread.notices, []);
+        yield* request("resolved");
+        yield* pass(10);
+        assert.deepEqual(yield* thread.notices, ["Working time limit reached"]);
+        assert.equal((yield* thread.runFor("first")).status, "interrupted");
+        yield* pass(10);
+        assert.deepEqual(yield* thread.notices, ["Working time limit reached"]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("agent limit refuses another thread, and a finished one frees its place", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ agents: 1 });
+        // Earlier tests in this database leave nothing running that would take the place.
+        const runStops = yield* RunStopService.RunStopService;
+        yield* runStops.stop("test");
+        yield* runStops.release;
+        const first = yield* makeThread(ThreadId.make("limit-agents-first"));
+        const second = yield* makeThread(ThreadId.make("limit-agents-second"));
+        yield* first.send("work");
+        const refusal = yield* second.send("work").pipe(Effect.flip);
+        assert.instanceOf(refusal, RunGate.RunRefusedError);
+        assert.include(refusal.message, "1 agent already running");
+        yield* first.update("work", { status: "completed" });
+        yield* second.send("work");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("tokens a provider did not report neither count as zero nor as over", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ tokens: 100 });
+        const sql = yield* SqlClient.SqlClient;
+        const limits = yield* RunLimits.make;
+        const threadId = ThreadId.make("limit-tokens");
+        yield* limits.reset(threadId);
+        const completedAt = DateTime.formatIso(yield* DateTime.now);
+        const turn = (id: string, usage: string) =>
+          sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status,
+            completed_at, payload_json
+          ) VALUES (
+            ${id}, ${threadId}, ${`${threadId}-provider`}, 'node', ${id.length}, 'completed',
+            ${completedAt}, ${usage}
+          )
+        `;
+        yield* turn("a", `{"turnTokenUsage":{"usageStatus":"unavailable"}}`);
+        assert.isUndefined(yield* limits.reached(threadId));
+        yield* turn("bb", `{"turnTokenUsage":{"inputTokens":60,"outputTokens":40}}`);
+        assert.equal((yield* limits.reached(threadId))?.limit, "tokens");
       }),
     );
   },

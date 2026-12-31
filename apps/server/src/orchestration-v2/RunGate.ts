@@ -14,9 +14,9 @@ import type * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
-/** Why nothing may start. Quota and limit refusals add their own reason. */
+/** Why nothing may start: everything is stopped, or a run limit was reached. */
 export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunRefusedError", {
-  reason: Schema.Literals(["stopped"]),
+  reason: Schema.Literals(["stopped", "limit"]),
   detail: Schema.String,
 }) {
   override get message(): string {
