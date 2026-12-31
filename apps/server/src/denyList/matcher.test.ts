@@ -450,6 +450,7 @@ describe("checkDenyList files", () => {
     [".codex/hooks.json", "agent-rules"],
     [".git/hooks/pre-push", "agent-rules"],
     ["~/.dume/userdata/settings.json", "agent-rules"],
+    ["~/.dume/userdata/deny-list.json", "agent-rules"],
     [".env", "allowed"],
     ["src/index.ts", "allowed"],
     ["~/.claude/projects/p/memory/note.md", "allowed"],
@@ -469,6 +470,7 @@ describe("checkDenyList files", () => {
       `mv /tmp/x ${path}`,
       `rm ${path}`,
       "rm -rf ~/.dume",
+      `rm ${NodePath.join(home, ".dume/userdata/deny-list.json")}`,
     ]) {
       expect(await command(text, off), text).toBe("agent-rules");
     }
