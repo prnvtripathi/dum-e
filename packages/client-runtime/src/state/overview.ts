@@ -1,4 +1,10 @@
+import type { EnvironmentId } from "@dume/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
+import {
+  THREAD_PREVIEWS_MAX,
+  type OrchestrationGetThreadPreviewsInput,
+  type ThreadPreviewWant,
+} from "@dume/contracts/threadPreview";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -145,4 +151,48 @@ export function nextOverviewRow(
       row.thread.id === current?.threadId && row.thread.environmentId === current.environmentId,
   );
   return rows[(index + 1) % rows.length] ?? null;
+}
+
+function previewWant(row: OverviewRow): ThreadPreviewWant | null {
+  switch (row.reason) {
+    case "approval":
+    case "input":
+    case "action":
+      return "request";
+    case "plan":
+      return "plan";
+    case "working":
+      return "activity";
+    case "failed":
+      // The error is already on the client.
+      return row.thread.runtime?.lastError ? null : "message";
+    default:
+      return "message";
+  }
+}
+
+/** What to ask one environment for, and a signature that changes when a listed row's state does. */
+export function overviewPreviewRequest(
+  overview: Overview,
+  environmentId: EnvironmentId,
+): {
+  readonly threads: OrchestrationGetThreadPreviewsInput["threads"];
+  readonly signature: string;
+} {
+  const wanted = [...overview.needsYou, ...overview.working, ...overview.done]
+    .flatMap((row) => {
+      const want = row.thread.environmentId === environmentId ? previewWant(row) : null;
+      return want === null ? [] : [{ row, want }];
+    })
+    .slice(0, THREAD_PREVIEWS_MAX)
+    // Reordered rows must not read as a new request.
+    .sort((a, b) => byId(a.row, b.row));
+  return {
+    threads: wanted.map(({ row, want }) => ({ threadId: row.thread.id, want })),
+    signature: wanted
+      .map(({ row, want }) =>
+        [row.thread.id, want, row.reason === "working" ? "" : row.since].join(":"),
+      )
+      .join(","),
+  };
 }

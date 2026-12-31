@@ -5,7 +5,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { presentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { buildOverview, nextOverviewRow, overviewWalkOrder, type OverviewRow } from "./overview.ts";
+import {
+  buildOverview,
+  nextOverviewRow,
+  overviewPreviewRequest,
+  overviewWalkOrder,
+  type OverviewRow,
+} from "./overview.ts";
 
 const environmentId = EnvironmentId.make("env");
 const NOW = "2026-06-20T12:00:00.000Z";
@@ -163,5 +169,70 @@ describe("nextOverviewRow", () => {
     expect(nextOverviewRow(rows, ref("unread"))?.thread.id).toBe("question");
     expect(nextOverviewRow(rows, ref("read"))?.thread.id).toBe("question");
     expect(nextOverviewRow([], null)).toBeNull();
+  });
+});
+
+describe("overviewPreviewRequest", () => {
+  const wants = (result: ReturnType<typeof overview>) =>
+    overviewPreviewRequest(result, environmentId).threads.map(
+      (entry) => `${entry.threadId}:${entry.want}`,
+    );
+
+  it("asks for a request, an activity line or a message by reason", () => {
+    const result = overview(
+      shell("a-question", request("user_input", 1)),
+      shell("b-plan", {
+        ...run("completed", 1),
+        interactionMode: "plan",
+        hasActionableProposedPlan: true,
+      }),
+      shell("c-running", run("running", null)),
+      shell("d-done", run("completed", 2)),
+      shell("e-failed", { ...run("failed", 2), lastError: "boom" }),
+      shell("f-failed-silently", run("failed", 2)),
+    );
+    expect(wants(result)).toEqual([
+      "a-question:request",
+      "b-plan:plan",
+      "c-running:activity",
+      "d-done:message",
+      "f-failed-silently:message",
+    ]);
+  });
+
+  it("leaves out other environments", () => {
+    const result = overview(shell("done", run("completed", 2)));
+    expect(overviewPreviewRequest(result, EnvironmentId.make("other")).threads).toEqual([]);
+  });
+
+  it("caps at 100 threads in page order", () => {
+    const result = overview(
+      ...Array.from({ length: 100 }, (_, index) =>
+        shell(`done-${String(index).padStart(3, "0")}`, run("completed", 2)),
+      ),
+      shell("z-question", request("user_input", 1)),
+    );
+    const asked = wants(result);
+    expect(asked).toHaveLength(100);
+    expect(asked).toContain("z-question:request");
+    expect(asked).not.toContain("done-099:message");
+  });
+
+  it("keeps the signature when only a working row's time moves", () => {
+    const signature = (hours: number) =>
+      overviewPreviewRequest(
+        overview(
+          shell("running", { ...run("running", null), latestRunStartedAt: hoursAgo(hours) }),
+        ),
+        environmentId,
+      ).signature;
+    expect(signature(1)).toBe(signature(2));
+  });
+
+  it("changes the signature when a row's state changes", () => {
+    const signature = (hours: number) =>
+      overviewPreviewRequest(overview(shell("done", run("completed", hours))), environmentId)
+        .signature;
+    expect(signature(1)).not.toBe(signature(2));
   });
 });
