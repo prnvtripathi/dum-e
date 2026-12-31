@@ -55,6 +55,13 @@ const makeHome = FileSystem.FileSystem.pipe(
   Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "dume-stop-all-" })),
 );
 
+/** Any command that opens the database leaves a real Dum-E home behind. */
+const makeDumeHome = Effect.gen(function* () {
+  const baseDir = yield* makeHome;
+  yield* runCli(["auth", "session", "list", "--base-dir", baseDir, "--json"]);
+  return baseDir;
+});
+
 const savedStops = (baseDir: string) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql`SELECT stopped_by FROM run_stop`).pipe(
     Effect.provide(
@@ -152,11 +159,11 @@ it.effect("stops for orchestration:operate, and releases only for settings:write
 
 it.effect("saves and releases the stop itself when no server is running", () =>
   Effect.gen(function* () {
-    const baseDir = yield* makeHome;
+    const baseDir = yield* makeDumeHome;
     yield* runCli(["stop-all", "--base-dir", baseDir]).pipe(
       Effect.provideService(HostProcess.Hostname, "laptop"),
     );
-    assert.include(yield* printed, "Dum-E is not running");
+    assert.include(yield* printed, `Dum-E is not running for ${baseDir}`);
     assert.deepEqual(yield* savedStops(baseDir), [{ stopped_by: "dume stop-all on laptop" }]);
 
     // An agent's own shell may not release.
@@ -171,7 +178,7 @@ it.effect("saves and releases the stop itself when no server is running", () =>
 
 it.effect("refuses to release from a shell of one of the server's own threads", () =>
   Effect.gen(function* () {
-    const baseDir = yield* makeHome;
+    const baseDir = yield* makeDumeHome;
     yield* runCli(["stop-all", "--base-dir", baseDir]);
     yield* Effect.flatMap(
       SqlClient.SqlClient,
@@ -199,7 +206,7 @@ it.effect("refuses to release from a shell of one of the server's own threads", 
 
 it.effect("reports what a running server stopped, and fails when something did not stop", () =>
   Effect.gen(function* () {
-    const baseDir = yield* makeHome;
+    const baseDir = yield* makeDumeHome;
     yield* persistServerRuntimeState({
       path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
       state: yield* makePersistedServerRuntimeState({
@@ -229,4 +236,14 @@ it.effect("reports what a running server stopped, and fails when something did n
     assert.include(output, "thread three: did not answer");
     assert.include(error.message, "not everything stopped");
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("changes nothing in a folder with no Dum-E database", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const baseDir = yield* makeHome;
+    const error = yield* runCli(["stop-all", "--base-dir", baseDir]).pipe(Effect.flip);
+    assert.include(error.message, baseDir);
+    assert.deepEqual(yield* fs.readDirectory(baseDir), []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

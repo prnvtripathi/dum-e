@@ -8,6 +8,7 @@ import * as HostProcess from "@dume/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
@@ -55,8 +56,10 @@ const serverError = <E>(cause: E): E | StopAllError => {
 const count = (value: number, noun: string) => `${value} ${noun}${value === 1 ? "" : "s"}`;
 
 const RELEASE_HINT = "Release the stop with `dume stop-all --release`.";
-const NOT_RUNNING_STOPPED = `Dum-E is not running, so nothing was running. The stop is saved: Dum-E will start stopped. ${RELEASE_HINT}`;
-const NOT_RUNNING_RELEASED = "Released the stop. Dum-E is not running.";
+const notRunningStopped = (baseDir: string) =>
+  `Dum-E is not running for ${baseDir}, so nothing was running. The stop is saved: it will start stopped. ${RELEASE_HINT}`;
+const notRunningReleased = (baseDir: string) =>
+  `Released the stop. Dum-E is not running for ${baseDir}.`;
 const RELEASED = "Released the stop. No thread was started.";
 
 const stopSummary = (report: RunStopReport) =>
@@ -82,7 +85,17 @@ const run = Effect.fn("cli.stopAll")(function* (
   flags: Required<CliAuthLocationFlags> & { readonly release: boolean },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: true });
+  const config = yield* resolveCliAuthConfig(flags, logLevel, {
+    quietLogs: true,
+    prepareDirectories: false,
+  });
+  // A mistyped folder must not report a stop that stops nothing.
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(config.dbPath))) {
+    return yield* new StopAllError({
+      detail: `There is no Dum-E database in ${config.baseDir}, so nothing was changed. Pass the server's folder with --base-dir.`,
+    });
+  }
   // Before anything opens the database for writing.
   if (flags.release) yield* refuseFromAgentShell(config.dbPath, new AgentShellReleaseError());
   const from = `dume stop-all on ${yield* HostProcess.Hostname}`;
@@ -96,8 +109,8 @@ const run = Effect.fn("cli.stopAll")(function* (
     locally: Effect.gen(function* () {
       const gate = yield* RunGate.RunGate;
       yield* gate.release;
-      return NOT_RUNNING_RELEASED;
-    }).pipe(Effect.provide(offlineGate(config))),
+      return notRunningReleased(config.baseDir);
+    }).pipe(Effect.provide(offlineGate(config)), Effect.mapError(serverError)),
   });
   const stop = RunningServer.changeState({
     scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
@@ -108,13 +121,13 @@ const run = Effect.fn("cli.stopAll")(function* (
       const gate = yield* RunGate.RunGate;
       yield* gate.stop(from);
       return null;
-    }).pipe(Effect.provide(offlineGate(config))),
+    }).pipe(Effect.provide(offlineGate(config)), Effect.mapError(serverError)),
   });
 
   yield* Effect.gen(function* () {
     if (flags.release) return yield* Console.log(yield* release);
     const result = yield* stop;
-    if (result === null) return yield* Console.log(NOT_RUNNING_STOPPED);
+    if (result === null) return yield* Console.log(notRunningStopped(config.baseDir));
     yield* Console.log(stopSummary(result.report));
     if (result.report.failures.length > 0) {
       return yield* new StopAllError({
