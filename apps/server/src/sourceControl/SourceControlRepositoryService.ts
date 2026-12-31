@@ -615,6 +615,7 @@ export const make = Effect.gen(function* () {
         cwd: input.cwd,
         preferredName: input.remoteName?.trim() || "origin",
         url: remoteUrl,
+        newRepository: true,
       });
 
       // Empty repos cannot push HEAD; report partial success because the remote already exists.

@@ -591,7 +591,9 @@ it.effect("publishes to the remote name returned by ensureRemote", () => {
     Effect.provide(
       layer({
         git: {
-          ensureRemote: () => Effect.succeed("origin-1"),
+          ensureRemote: (input) =>
+            // What is sent to the repository just created is all read for secrets.
+            input.newRepository ? Effect.succeed("origin-1") : Effect.die("not marked new"),
           pushCurrentBranch: (cwd, _fallbackBranch, options) =>
             Effect.sync(() => {
               pushCalls.push({ cwd, remoteName: options?.remoteName });

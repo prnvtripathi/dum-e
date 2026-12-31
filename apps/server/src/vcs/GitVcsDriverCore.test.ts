@@ -13550,18 +13550,24 @@ describe("secret scan before a push", () => {
       const old = madeUpToken("Old1Key2Qw3Er4Ty5Ui6Op7As8");
       yield* git(repo.cwd, ["checkout", "main"]);
       yield* repo.commit(".gitattributes", "*.env -diff\n");
-      yield* repo.commit("a.env", "one\n");
+      yield* repo.commit("a.env", "one\ntwo\nthree\n");
       yield* git(repo.cwd, ["push", "origin", "main"]);
       yield* git(repo.cwd, ["checkout", "-B", "topic"]);
       yield* repo.commit("t.txt", "topic\n");
       yield* git(repo.cwd, ["checkout", "main"]);
-      yield* repo.commit("a.env", `one\n${old}\n`);
+      yield* repo.commit("a.env", `one\n${old}\ntwo\nthree\n`);
       yield* git(repo.cwd, ["push", "origin", "main"]);
       yield* git(repo.cwd, ["checkout", "topic"]);
       yield* git(repo.cwd, ["merge", "--no-ff", "--no-commit", "main"]);
-      const merge = yield* repo.commit("a.env", `one\n${old}\n${madeUpToken()}\n`, "merge");
+      // Joins changes that are close together, which would shift the line numbers of a diff.
+      yield* git(repo.cwd, ["config", "diff.interHunkContext", "5"]);
+      const merge = yield* repo.commit(
+        "a.env",
+        `one\n${old}\ntwo\nthree\n${madeUpToken()}\n`,
+        "merge",
+      );
 
-      assert.deepEqual(yield* repo.found(), [`GitHub token|a.env|3|${merge}`]);
+      assert.deepEqual(yield* repo.found(), [`GitHub token|a.env|5|${merge}`]);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -13584,6 +13590,114 @@ describe("secret scan before a push", () => {
 
       assert.deepEqual(yield* repo.found(), [`GitHub token|a.env|122|${merge}`]);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("lists a hidden file that holds the same as a file Git prints", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      yield* writeTextFile(repo.cwd, ".gitattributes", "*.env -diff\n");
+      yield* writeTextFile(repo.cwd, "a.txt", `${madeUpToken()}\n`);
+      const added = yield* repo.commit("b.env", `${madeUpToken()}\n`);
+
+      assert.deepEqual(yield* repo.found(), [
+        `GitHub token|a.txt|1|${added}`,
+        `GitHub token|b.env|1|${added}`,
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reads what the fetch side has when the push goes to another repository", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      yield* git(repo.cwd, ["checkout", "main"]);
+      const added = yield* repo.commit("a.ts", `${madeUpToken()}\n`);
+      yield* git(repo.cwd, ["push", "origin", "main", "main:release/next"]);
+      yield* git(repo.cwd, ["checkout", "-B", "topic"]);
+      yield* repo.commit("t.txt", "t\n");
+      const other = yield* makeTmpDir("git-vcs-driver-push-");
+      yield* git(other, ["init", "--bare"]);
+      yield* git(repo.cwd, ["config", "remote.origin.pushurl", other]);
+
+      assert.deepEqual(yield* repo.found(), [`GitHub token|a.ts|1|${added}`]);
+
+      // One repository, spelled two ways: what it has is not read again.
+      yield* git(repo.cwd, ["config", "core.sshCommand", "false"]);
+      yield* git(repo.cwd, ["config", "remote.origin.url", "https://example.invalid/o/a.git"]);
+      yield* git(repo.cwd, ["config", "remote.origin.pushurl", "git@example.invalid:o/a.git"]);
+      const error = yield* repo.push().pipe(Effect.flip);
+      assert.isUndefined(error.secretScan);
+      assert.notEqual(error.reason, "push_scan_failed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("scans a new repository's remote in full until a push to it succeeds", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const added = yield* repo.commit("a.ts", `${madeUpToken()}\n`);
+      // Already on origin, key and all.
+      yield* git(repo.cwd, ["push", "origin", "topic"]);
+      const fork = yield* makeTmpDir("git-vcs-driver-fork-");
+      yield* git(fork, ["init", "--bare"]);
+      const flag = git(repo.cwd, ["config", "--local", "--get", "remote.fork.dume-scan-all"]);
+      const publish = repo.driver.ensureRemote({
+        cwd: repo.cwd,
+        preferredName: "fork",
+        url: fork,
+        newRepository: true,
+      });
+      assert.equal(yield* publish, "fork");
+
+      const error = yield* repo.driver
+        .pushCurrentBranch(repo.cwd, null, { remoteName: "fork" })
+        .pipe(Effect.flip);
+      assert.equal(error.secretScan?.matches[0]?.commit, added);
+      // Kept in the repository, so a restart finds it, and removed along with the remote.
+      assert.equal(yield* flag, "true");
+      yield* git(repo.cwd, ["remote", "remove", "fork"]);
+      yield* flag.pipe(Effect.flip);
+      yield* publish;
+
+      // A push from the menu, where it goes to the new remote.
+      yield* git(repo.cwd, ["config", "branch.topic.pushRemote", "fork"]);
+      const { scan } = yield* repo.stopped();
+      assert.deepEqual(scan.matches, error.secretScan?.matches);
+      yield* repo.push(scan.approval!);
+      yield* flag.pipe(Effect.flip);
+
+      yield* repo.commit("b.txt", "b\n");
+      assert.deepInclude(yield* repo.push(), { status: "pushed" });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("says which setting stops Git from naming a push destination", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const repo = yield* scanRepo();
+        yield* git(repo.cwd, ["push", "-u", "origin", "topic"]);
+        yield* repo.commit("t.txt", "t\n");
+        yield* git(repo.cwd, ["config", "push.default", "nothing"]);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) =>
+          delegate.spawn(
+            ChildProcess.isStandardCommand(command) &&
+              command.args.at(-1) === "topic@{upstream}" &&
+              command.args.includes("--symbolic-full-name")
+              ? ChildProcess.make(
+                  "git",
+                  ["rev-parse", "--verify", "refs/heads/none"],
+                  command.options,
+                )
+              : command,
+          ),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const error = yield* driver.pushCurrentBranch(repo.cwd, null).pipe(Effect.flip);
+        assert.include(error.detail, "push.default");
+        assert.notInclude(error.detail, "upstream");
+      }),
+    ).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("asks for an unpushed submodule commit to be pushed first", () =>

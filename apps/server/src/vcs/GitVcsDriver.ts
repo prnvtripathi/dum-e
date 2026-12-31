@@ -326,6 +326,8 @@ export interface GitEnsureRemoteInput {
   cwd: string;
   preferredName: string;
   url: string;
+  /** The repository at `url` was just created: scan all that is sent there until a push succeeds. */
+  readonly newRepository?: boolean | undefined;
 }
 
 export interface GitFetchRemoteBranchInput {
