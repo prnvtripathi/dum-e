@@ -45,6 +45,8 @@ import {
 } from "../provider/Drivers/ClaudeSkills.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { credentialReadRules } from "../denyList/matcher.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
@@ -70,14 +72,17 @@ const CLAUDE_INVESTIGATION_DENIED = ["Bash(git * --output*)", "Bash(git * -o *)"
 function investigationSettings(
   userSettings: Record<string, unknown> | undefined,
   launchArgSettings: Record<string, unknown> | undefined,
+  denied: ReadonlyArray<string>,
 ): Record<string, unknown> {
   const { permissions: _, ...settings } = deepMerge(userSettings ?? {}, launchArgSettings ?? {});
-  const deny = [userSettings, launchArgSettings].flatMap((source) => {
-    const permissions = source?.permissions;
-    return Predicate.isObject(permissions) && Array.isArray(permissions.deny)
-      ? permissions.deny
-      : [];
-  });
+  const deny = [userSettings, launchArgSettings]
+    .flatMap((source) => {
+      const permissions = source?.permissions;
+      return Predicate.isObject(permissions) && Array.isArray(permissions.deny)
+        ? permissions.deny
+        : [];
+    })
+    .concat(denied);
   return deny.length > 0 ? { ...settings, permissions: { deny: [...new Set(deny)] } } : settings;
 }
 
@@ -142,6 +147,17 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  // Investigations run with hooks off, so the deny list reaches them as Claude's own rules.
+  const investigationDenied = Option.match(serverSettings, {
+    onNone: () => Effect.succeed(credentialReadRules(serverConfig.stateDir)),
+    onSome: (service) =>
+      service.getSettings.pipe(
+        Effect.map((settings) => settings.denyList["credential-files"]),
+        Effect.orElseSucceed(() => true),
+        Effect.map((on) => (on ? credentialReadRules(serverConfig.stateDir) : [])),
+      ),
+  });
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
   const scopedModelCatalog = modelCatalog.pipe(
     Effect.map((catalog) => scopeClaudeModelCatalog(catalog, claudeSettings.customModels)),
@@ -290,6 +306,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
               Effect.provideService(Path.Path, path),
             ),
             launchArgSettings,
+            yield* investigationDenied,
           )
         : launchArgSettings),
       disableAllHooks: true,

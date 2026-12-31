@@ -12,6 +12,8 @@ import * as Schema from "effect/Schema";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import { credentialReadRules } from "../denyList/matcher.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
@@ -124,48 +126,59 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
-  it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "dume-claude-guide-" });
-      const home = path.join(root, "home");
-      yield* fs.makeDirectory(home);
-      yield* fs.writeFileString(
-        path.join(home, "settings.json"),
-        JSON.stringify({
-          env: { ENDPOINT: "user", SHARED: "user" },
-          permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
-        }),
-      );
-      const settingsLog = path.join(root, "settings.json");
-      const launchSettings = JSON.stringify({
-        env: { SHARED: "launch" },
-        permissions: { allow: ["Bash(npm test:*)"], deny: ["Read(./keys/**)"] },
-      });
-      yield* withFakeClaudeEnv(
-        {
-          output: JSON.stringify({ structured_output: { stops: [] } }),
-          // The CLI loads no settings file of its own.
-          argsMustContain: "--setting-sources  --disable-slash-commands",
-          argsMustNotContain: "ENDPOINT",
-          expectedTools: "Read,Grep,Glob,Bash",
-          settingsLog,
-          claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
-        },
-        (textGeneration) =>
-          textGeneration.generateReviewGuide({
-            ...reviewGuideInput,
-            cwd: process.cwd(),
-            projectCwd: process.cwd(),
+  it.effect.each([{ guarded: true }, { guarded: false }])(
+    "gives a review guide the user's settings without their pre-approved tools (credential switch $guarded)",
+    ({ guarded }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "dume-claude-guide-" });
+        const home = path.join(root, "home");
+        yield* fs.makeDirectory(home);
+        yield* fs.writeFileString(
+          path.join(home, "settings.json"),
+          JSON.stringify({
+            env: { ENDPOINT: "user", SHARED: "user" },
+            permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
           }),
-      );
-      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
-        env: { ENDPOINT: "user", SHARED: "launch" },
-        permissions: { deny: ["Read(./private/**)", "Read(./keys/**)"] },
-        disableAllHooks: true,
-      });
-    }),
+        );
+        const settingsLog = path.join(root, "settings.json");
+        const launchSettings = JSON.stringify({
+          env: { SHARED: "launch" },
+          permissions: { allow: ["Bash(npm test:*)"], deny: ["Read(./keys/**)"] },
+        });
+        yield* withFakeClaudeEnv(
+          {
+            output: JSON.stringify({ structured_output: { stops: [] } }),
+            // The CLI loads no settings file of its own.
+            argsMustContain: "--setting-sources  --disable-slash-commands",
+            argsMustNotContain: "ENDPOINT",
+            expectedTools: "Read,Grep,Glob,Bash",
+            settingsLog,
+            claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
+          },
+          (textGeneration) =>
+            textGeneration.generateReviewGuide({
+              ...reviewGuideInput,
+              cwd: process.cwd(),
+              projectCwd: process.cwd(),
+            }),
+        );
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
+          env: { ENDPOINT: "user", SHARED: "launch" },
+          permissions: {
+            deny: [
+              "Read(./private/**)",
+              "Read(./keys/**)",
+              ...(guarded ? credentialReadRules(stateDir) : []),
+            ],
+          },
+          disableAllHooks: true,
+        });
+      }).pipe(
+        Effect.provide(ServerSettings.layerTest({ denyList: { "credential-files": guarded } })),
+      ),
   );
 
   it.effect(
