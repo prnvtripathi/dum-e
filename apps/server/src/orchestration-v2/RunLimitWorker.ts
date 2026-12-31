@@ -3,6 +3,7 @@ import { routineSpan } from "@dume/shared/observability";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as RunGate from "./RunGate.ts";
@@ -18,14 +19,16 @@ export const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const runGate = yield* RunGate.RunGate;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const recordDecision = yield* DecisionLog.recorder;
 
   const stop = Effect.fn("RunLimitWorker.stop")(function* (pending: {
     readonly threadId: ThreadId;
     readonly hitAt: string;
     readonly title: string;
     readonly detail: string;
+    readonly label: string;
   }) {
-    yield* threads.dispatch({
+    const result = yield* threads.dispatch({
       type: "thread.stop",
       // One per limit reached, so a retry after a crash stops nothing twice.
       commandId: CommandId.make(`run-limit:${pending.hitAt}:${pending.threadId}`),
@@ -33,6 +36,16 @@ export const makeSweep = Effect.gen(function* () {
       reason: `${pending.title}.`,
       notice: { title: pending.title, detail: pending.detail },
     });
+    if (!result.replayed) {
+      yield* recordDecision({
+        kind: "run_limit",
+        outcome: "limit_reached",
+        action: pending.label,
+        rule: "Run limit",
+        actor: { kind: "rule", name: "Dum-E" },
+        threadId: pending.threadId,
+      });
+    }
     yield* runLimits.markStopped(pending.threadId);
   });
 

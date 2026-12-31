@@ -20,6 +20,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { AgentShellReleaseError, refuseFromAgentShell } from "./agentShell.ts";
@@ -77,7 +78,7 @@ const stopSummary = (report: RunStopReport) =>
   ].join("\n");
 
 const offlineGate = (config: ServerConfig.ServerConfig["Service"]) =>
-  RunGate.layer.pipe(
+  Layer.merge(RunGate.layer, DecisionLog.layer).pipe(
     Layer.provide(SqlitePersistence.layerConfig),
     Layer.provide(ServerConfig.layer(config)),
     Layer.provide(Layer.succeed(References.MinimumLogLevel, config.logLevel)),
@@ -110,7 +111,18 @@ const run = Effect.fn("cli.stopAll")(function* (
         .pipe(Effect.as(RELEASED), Effect.mapError(serverError)),
     locally: Effect.gen(function* () {
       const gate = yield* RunGate.RunGate;
+      const stopped = (yield* gate.current) !== null;
       yield* gate.release;
+      if (stopped) {
+        const log = yield* DecisionLog.DecisionLog;
+        yield* log.record({
+          kind: "stop",
+          outcome: "released",
+          action: "Release the stop",
+          actor: { kind: "cli" },
+          saidToBe: from,
+        });
+      }
       return notRunningReleased(config.baseDir);
     }).pipe(Effect.provide(offlineGate(config)), Effect.mapError(serverError)),
   });
@@ -121,7 +133,18 @@ const run = Effect.fn("cli.stopAll")(function* (
       client.runStop.stop({ headers: {}, payload: { from } }).pipe(Effect.mapError(serverError)),
     locally: Effect.gen(function* () {
       const gate = yield* RunGate.RunGate;
+      const stopped = (yield* gate.current) !== null;
       yield* gate.stop(from);
+      if (!stopped) {
+        const log = yield* DecisionLog.DecisionLog;
+        yield* log.record({
+          kind: "stop",
+          outcome: "stopped",
+          action: "Stop everything",
+          actor: { kind: "cli" },
+          saidToBe: from,
+        });
+      }
       return null;
     }).pipe(Effect.provide(offlineGate(config)), Effect.mapError(serverError)),
   });

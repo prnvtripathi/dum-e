@@ -1,3 +1,4 @@
+import { DecisionLogError } from "@dume/contracts/decisionLog";
 import {
   AcpRegistryOperationError,
   type AcpRegistryDisableProviderInput,
@@ -164,6 +165,9 @@ import * as RpcServer from "effect/rpc/RpcServer";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
+import { sessionActor } from "./decisionLog/DecisionActor.ts";
+import { safetySettingDecisions } from "./decisionLog/settingsDecisions.ts";
+import * as DecisionLog from "./decisionLog/DecisionLog.ts";
 import * as DenyList from "./denyList/DenyList.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
@@ -2224,6 +2228,7 @@ export const layerServerConfigWsRpc = (options: {
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const runStops = yield* RunStopService.RunStopService;
+      const recordDecision = yield* DecisionLog.recorder;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const whenReady = <A>(change: Effect.Effect<A, RunStopError>) =>
         startup.enqueueCommand(change).pipe(
@@ -2427,9 +2432,20 @@ export const layerServerConfigWsRpc = (options: {
             sparseResult,
             settingsDefaultsDigest,
           }) {
+            const before =
+              patch.denyList === undefined &&
+              patch.runLimits === undefined &&
+              patch.workflowsEnabled === undefined
+                ? undefined
+                : yield* serverSettings.getSettings;
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(patch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, patch);
+            if (before !== undefined) {
+              yield* Effect.forEach(safetySettingDecisions(before, settings), recordDecision, {
+                discard: true,
+              });
+            }
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -3304,6 +3320,7 @@ const layerWsRpc = (
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const threadPreviews = yield* ThreadPreviews.ThreadPreviews;
         const projectNotes = yield* ProjectNotes.ProjectNotes;
+        const decisionLog = yield* Effect.serviceOption(DecisionLog.DecisionLog);
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -4434,6 +4451,14 @@ const layerWsRpc = (
               ? projectNotes.add({ projectId, author: "user", thread: undefined, text })
               : projectNotes.edit({ projectId, noteId, text }),
           [WS_METHODS.projectNotesDelete]: (input) => projectNotes.remove(input),
+          [WS_METHODS.decisionLogList]: (input) =>
+            Option.match(decisionLog, {
+              onNone: () =>
+                Effect.fail(
+                  new DecisionLogError({ message: "This server keeps no decision log." }),
+                ),
+              onSome: (log) => log.list(input),
+            }),
           [WS_METHODS.projectsCreateNew]: (input) =>
             managedFolders
               .createNamedProject(input)
@@ -4965,7 +4990,7 @@ export const makeWsRoute = <E, R>(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
       const middleware = Layer.merge(
-        RpcAuthorization.layer(session.scopes),
+        RpcAuthorization.layer(session.scopes, sessionActor(session)),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: readClientSurface(request),

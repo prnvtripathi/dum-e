@@ -108,6 +108,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectNotesSave]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectNotesDelete]: AuthOrchestrationOperateScope,
+  // Commands from every project are in one place.
+  [WS_METHODS.decisionLogList]: AuthSettingsWriteScope,
   [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
   // Ending a stop lets agents run again, which is more than stopping them.
   [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,

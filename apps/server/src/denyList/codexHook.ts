@@ -8,7 +8,8 @@ import * as NodePath from "node:path";
 import type { DenyListSettings } from "@dume/contracts/denyList";
 
 import { gitBranches } from "./gitBranches.ts";
-import { checkDenyList, denyListMessage, type DenyListAction } from "./matcher.ts";
+import { codexBlockMessage } from "./codexBlock.ts";
+import { checkDenyList, type DenyListAction } from "./matcher.ts";
 
 /** Codex gives a hook 30s and runs the tool when that passes, so deny well before. */
 const DEADLINE_MS = 15_000;
@@ -62,7 +63,7 @@ async function judge(stdin: string, switchesFile: string): Promise<string | unde
   const groups = readSwitches(switchesFile);
   for (const action of codexToolActions(JSON.parse(stdin))) {
     const verdict = await checkDenyList(action, groups, facts);
-    if (!verdict.allowed) return denyListMessage(verdict);
+    if (!verdict.allowed) return codexBlockMessage(verdict, action);
   }
   return undefined;
 }

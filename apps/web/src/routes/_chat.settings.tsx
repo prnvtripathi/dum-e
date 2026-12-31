@@ -141,6 +141,7 @@ function SettingsContentLayout() {
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
     pathname === "/settings/diagnostics" ||
+    pathname === "/settings/decision-log" ||
     pathname === "/settings/providers" ||
     pathname === "/settings/tools"
       ? environment?.environmentId
@@ -182,7 +183,11 @@ function SettingsRouteLayout() {
   return (
     <SettingsScopeProvider
       search={rawSearch}
-      singleEnvironment={pathname === "/settings/providers" || pathname === "/settings/tools"}
+      singleEnvironment={
+        pathname === "/settings/providers" ||
+        pathname === "/settings/tools" ||
+        pathname === "/settings/decision-log"
+      }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {
         // Send every axis so retain middleware recognizes "all" as an explicit target.

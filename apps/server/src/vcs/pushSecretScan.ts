@@ -32,7 +32,12 @@ export class PushScanFailed extends Schema.TaggedError<PushScanFailed>()("PushSc
 }
 
 export type PushScanResult =
-  | { readonly _tag: "push"; readonly args: ReadonlyArray<string> }
+  | {
+      readonly _tag: "push";
+      readonly args: ReadonlyArray<string>;
+      /** The matches a person's approval let through. */
+      readonly allowed?: GitPushSecretScan["matches"];
+    }
   | { readonly _tag: "stop"; readonly scan: GitPushSecretScan };
 
 type Spawn = (
@@ -586,7 +591,12 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       : destination;
   if (full === "") return yield* fail("The branch to push to could not be read.");
   const args = ["push", ...flags, "--", remote, `${sha}:${full}`];
-  const push = { _tag: "push" as const, args, fullScanKey: fullScan ? fullScanKey : null };
+  const push: {
+    readonly _tag: "push";
+    readonly args: ReadonlyArray<string>;
+    readonly fullScanKey: string | null;
+    readonly allowed?: GitPushSecretScan["matches"];
+  } = { _tag: "push", args, fullScanKey: fullScan ? fullScanKey : null };
   if (matches.found.size === 0) return push;
   const found = [...matches.found.values()];
   const truncated = matches.truncated();
@@ -603,18 +613,13 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
             .toSorted(),
         ].join("\0\0"),
       );
-  if (approval !== null && approval === input.approved) return push;
-  return {
-    _tag: "stop" as const,
-    scan: {
-      matches: found.map(({ fullCommit: _, path, ...match }) => ({
-        ...match,
-        path: path === null ? null : displayPath(path),
-      })),
-      truncated,
-      approval,
-    },
-  };
+  const shown = found.map(({ fullCommit: _, path, ...match }) => ({
+    ...match,
+    path: path === null ? null : displayPath(path),
+  }));
+  // The matches the person allowed, for the decision log.
+  if (approval !== null && approval === input.approved) return { ...push, allowed: shown };
+  return { _tag: "stop" as const, scan: { matches: shown, truncated, approval } };
 });
 
 export function pushSecretsMessage(

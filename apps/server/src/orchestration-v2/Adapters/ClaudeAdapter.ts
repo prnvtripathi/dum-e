@@ -254,6 +254,8 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as DecisionLog from "../../decisionLog/DecisionLog.ts";
+import { denyListDecision } from "../../decisionLog/denyListDecision.ts";
 import { makeClaudeDenyListHook } from "../../denyList/claudeHook.ts";
 import { gitBranches } from "../../denyList/gitBranches.ts";
 import * as DenyList from "../../denyList/DenyList.ts";
@@ -7369,18 +7371,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ? Effect.map(serverSettings.value.getSettings, (settings) => settings.denyList)
       : Effect.succeed(DEFAULT_SERVER_SETTINGS.denyList)
   ).pipe(Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS.denyList));
-  const denyListHook = makeClaudeDenyListHook({
-    readGroups: () => Effect.runPromiseWith(denyListContext)(readDenyListGroups),
-    facts: {
-      homeDir: adapterOptions.environment.HOME ?? hostHome,
-      stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
-      ...gitBranches,
-    },
-    onError: (cause) =>
-      Effect.runForkWith(denyListContext)(
-        Effect.logError("Claude deny list check failed", { cause }),
-      ),
-  });
+  const recordDecision = yield* DecisionLog.recorder;
+  const makeDenyListHook = (threadId: ThreadId) =>
+    makeClaudeDenyListHook({
+      onBlock: (action, group) => {
+        Effect.runForkWith(denyListContext)(
+          recordDecision(denyListDecision(threadId, action, group)),
+        );
+      },
+      readGroups: () => Effect.runPromiseWith(denyListContext)(readDenyListGroups),
+      facts: {
+        homeDir: adapterOptions.environment.HOME ?? hostHome,
+        stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
+        ...gitBranches,
+      },
+      onError: (cause) =>
+        Effect.runForkWith(denyListContext)(
+          Effect.logError("Claude deny list check failed", { cause }),
+        ),
+    });
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
@@ -17654,7 +17663,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
-            denyListHook,
+            denyListHook: makeDenyListHook(turnInput.appThread.id),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),

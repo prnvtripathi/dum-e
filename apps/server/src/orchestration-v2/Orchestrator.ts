@@ -194,6 +194,9 @@ import {
   resolveMessageDispatchIntent,
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
+import { DecisionActor } from "../decisionLog/DecisionActor.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
+import { threadDecision } from "../decisionLog/threadDecisions.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { idleCompactionWindow, isStaleReturnCompaction } from "./IdleCompaction.ts";
 import {
@@ -2200,6 +2203,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const runGate = yield* RunGate.RunGate;
   const runLimits = yield* RunLimits.make;
+  const recordDecision = yield* DecisionLog.recorder;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
@@ -19692,6 +19696,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: childThreadId,
           requestId: request.id,
         }).pipe(
+          Effect.provideService(DecisionActor, { kind: "rule", name: "Delegated task ended" }),
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to dismiss task question", {
               requestId: request.id,
@@ -21156,6 +21161,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    // Read before the commit replaces it, for the decision log's "from".
+    const previousMode =
+      command.type === "thread.runtime-mode.set"
+        ? yield* projectionStore.getThread(command.threadId).pipe(
+            Effect.map((thread) => thread.runtimeMode),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -21211,7 +21224,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
-    if (committed.committed) yield* countPlannedTurns(plan.events);
+    if (committed.committed) {
+      yield* countPlannedTurns(plan.events);
+      const decision = threadDecision(
+        command,
+        committed.storedEvents.map(({ event }) => event),
+        previousMode,
+      );
+      if (decision !== undefined) yield* recordDecision(decision);
+    }
     // No run update follows a Stop that reaches a failed restart continuation before its retry
     // or a restart-cancelled run held open by a recovered question.
     if (command.type === "thread.stop" || command.type === "run.interrupt") {

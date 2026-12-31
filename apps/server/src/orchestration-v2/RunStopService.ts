@@ -25,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -66,6 +67,7 @@ export const make = Effect.gen(function* () {
   const turn = yield* Semaphore.make(1);
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const recordDecision = yield* DecisionLog.recorder;
 
   // With the Labs switch off they were not running before the stop either.
   const pausedWorkflows = Effect.gen(function* () {
@@ -292,9 +294,37 @@ export const make = Effect.gen(function* () {
     state,
     changes: Stream.map(runGate.changes, (stop) => ({ stop })),
     stop: Effect.fn("RunStopService.stop")(function* (from) {
-      return yield* inTurn(stopAndSweep(from, true));
+      return yield* inTurn(
+        Effect.gen(function* () {
+          // Stopping again changes nothing, so only the first is a decision.
+          const stopped = (yield* runGate.current) !== null;
+          const result = yield* stopAndSweep(from, true);
+          if (!stopped) {
+            yield* recordDecision({
+              kind: "stop",
+              outcome: "stopped",
+              action: "Stop everything",
+              saidToBe: from,
+            });
+          }
+          return result;
+        }),
+      );
     }),
-    release: inTurn(runGate.release.pipe(Effect.andThen(state))),
+    release: inTurn(
+      Effect.gen(function* () {
+        const stopped = (yield* runGate.current) !== null;
+        yield* runGate.release;
+        if (stopped) {
+          yield* recordDecision({
+            kind: "stop",
+            outcome: "released",
+            action: "Release the stop",
+          });
+        }
+        return yield* state;
+      }),
+    ),
     finishStop: inTurn(
       Effect.flatMap(runGate.current, (stop) =>
         // An unreadable stop refuses new work, but may not be a stop at all: change nothing.

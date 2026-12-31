@@ -64,6 +64,7 @@
     "./review": "./src/review.ts",
     "./rpc": "./src/rpc.ts",
     "./projectNotes": "./src/projectNotes.ts",
+    "./decisionLog": "./src/decisionLog.ts",
     "./runStop": "./src/runStop.ts",
     "./scheduledTask": "./src/scheduledTask.ts",
     "./secretReference": "./src/secretReference.ts",
