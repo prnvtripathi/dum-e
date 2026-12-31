@@ -50,6 +50,8 @@ export const question = (night: {
   readonly base: string;
   readonly builder: Model;
   readonly reviewer: Model;
+  readonly branch: string;
+  readonly threadLinks: boolean;
   readonly setup: ReadonlyArray<string>;
   readonly tasks: ReadonlyArray<PromptTask>;
   readonly limits: { readonly nightHours: number; readonly taskMinutes: number };
@@ -59,7 +61,7 @@ export const question = (night: {
     night.tasks
       .map((task, index) =>
         [
-          `${index + 1}. ${plain(task.title)}${task.needs?.length ? ` (after ${task.needs[0]})` : ""}`,
+          `${index + 1}. ${plain(task.title)}${task.needs?.length ? ` (after ${task.needs.join(", ")})` : ""}`,
           `   - Checks: ${codes(task.checks)}`,
           ...(task.mayChange?.length ? [`   - May change: ${codes(task.mayChange)}`] : []),
         ].join("\n"),
@@ -69,9 +71,10 @@ export const question = (night: {
       ...(night.setup.length > 0 ? [`- Setup: ${codes(night.setup)}`] : []),
       `- Build: ${modelName(night.builder)}`,
       `- Review: ${modelName(night.reviewer)}, then up to ${FIX_ROUNDS} fix rounds`,
+      `- Combine what passes into ${code(night.branch)}${night.threadLinks ? ", each merge naming its build thread" : ""}`,
       `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
     ].join("\n"),
-    "Runs on this computer, under your account. Nothing is merged or pushed.",
+    "Runs on this computer, under your account. Your branches are not changed and nothing is pushed.",
   ].join("\n\n"),
 });
 
