@@ -20,13 +20,12 @@ beforeAll(() => {
 });
 afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
+// oxlint-disable-next-line dume/no-global-process-runtime -- runs on the machine under test.
+const platform = process.platform;
+
 /** Runs the exact command string through a shell, as Codex does. Nothing it names ever runs. */
 function answer(input: unknown, file = switches) {
-  const command = codexHookCommand(
-    { command: process.execPath, entrypoint },
-    file,
-    process.platform,
-  );
+  const command = codexHookCommand({ command: process.execPath, entrypoint }, file, platform);
   return new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve) => {
     const child = NodeChildProcess.spawn(command, { shell: true });
     let stderr = "";
@@ -77,7 +76,7 @@ describe("Codex hook program", () => {
     const command = codexHookCommand(
       { command: NodePath.join(root, "no-node"), entrypoint },
       switches,
-      process.platform,
+      platform,
     );
     const code = await new Promise((resolve) =>
       NodeChildProcess.spawn(command, { shell: true, stdio: "ignore" }).on("close", resolve),

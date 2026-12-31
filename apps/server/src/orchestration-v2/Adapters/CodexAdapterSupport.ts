@@ -140,6 +140,8 @@ export interface CodexAppServerClientOpenInput {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
+  /** Dum-E's deny list hook, to start the app-server with. */
+  readonly denyListHookCommand?: string;
 }
 
 export interface CodexAppServerClientFactoryShape {

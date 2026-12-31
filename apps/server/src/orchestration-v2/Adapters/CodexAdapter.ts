@@ -38,6 +38,7 @@ import {
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
   makeCodexPluginSkillsReady,
+  codexDenyListLaunchArgs,
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
 import {
@@ -158,6 +159,7 @@ import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironm
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as DenyList from "../../denyList/DenyList.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import {
   codexSoundDeliveryFailure,
@@ -2455,12 +2457,23 @@ export const openCodexAppServerClient: (
     ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
   };
   const binaryPath = input.settings.binaryPath || "codex";
-  const args = yield* resolveCodexAppServerArgs({
+  const launchArgs = yield* resolveCodexAppServerArgs({
     binaryPath,
     launchArgs: resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
     cwd: yield* HostProcess.WorkingDirectory,
     environment,
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+  const args =
+    input.denyListHookCommand === undefined
+      ? launchArgs
+      : yield* codexDenyListLaunchArgs({
+          command: input.denyListHookCommand,
+          binaryPath,
+          args: launchArgs,
+          // No project config here can turn hooks off and hide the hash from every thread.
+          cwd: yield* HostProcess.HomeDirectory,
+          environment,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
   const { command, unit } = yield* makeCodexAppServerSpawnCommand({
     command: binaryPath,
     args,
@@ -2549,6 +2562,8 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const serverConfig = yield* ServerConfig;
+  // Optional so standalone adapter layers in tests start Codex without it.
+  const denyList = yield* Effect.serviceOption(DenyList.DenyList);
   const homeLayout = yield* resolveCodexHomeLayout(config);
 
   yield* materializeCodexShadowHome(homeLayout).pipe(
@@ -2593,6 +2608,7 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     watchCommandStops: portDiscovery.watchAgentCommandStops,
     ...hooks,
     ...(viewedIdlePolicy ? { viewedIdlePolicy } : {}),
+    ...(Option.isSome(denyList) ? { denyList: denyList.value } : {}),
   });
 }, Effect.provide(CodexSampleUsage.layer));
 
@@ -2625,6 +2641,8 @@ export interface CodexAdapterOptions {
   };
   /** Omitting this reports a command the user stopped as one that finished by itself. */
   readonly watchCommandStops?: PortScanner.PortDiscovery["Service"]["watchAgentCommandStops"];
+  /** Omitting this starts Codex without the deny list. */
+  readonly denyList?: DenyList.DenyList["Service"];
 }
 
 export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
@@ -2634,6 +2652,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   // The elicitation handler shows Dum-E's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
+  const { denyList } = adapterOptions;
+  if (denyList !== undefined) {
+    const reason = "Not checked yet. Dum-E checks when a Codex turn starts.";
+    const unchecked = { state: "not-enforced", reason } as const;
+    yield* denyList.report(adapterOptions.instanceId, {
+      "force-push": unchecked,
+      "protected-branches": unchecked,
+      "destroy-infrastructure": unchecked,
+      "credential-files": unchecked,
+      "agent-rules": unchecked,
+    });
+  }
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
       .read(threadId)
@@ -2697,7 +2727,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                 ),
               );
+        if (denyList !== undefined) yield* denyList.writeSwitches;
         const client = yield* clientFactory.open({
+          ...(denyList === undefined ? {} : { denyListHookCommand: denyList.codexHookCommand }),
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
@@ -3592,6 +3624,38 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.withSpan("CodexAdapter.completeProviderRetry"));
         });
 
+        const unprotectedThreads = new Set<ThreadId>();
+        // Asked on each turn: a project's Codex config can turn hooks off between two of them.
+        const confirmDenyList = (context: ActiveCodexTurnContext) => {
+          if (denyList === undefined) return Effect.void;
+          const cwd = context.input.runtimePolicy.cwd ?? adapterOptions.serverConfig.cwd;
+          return denyList
+            .confirmCodex({
+              instanceId: adapterOptions.instanceId,
+              cwd,
+              hooks: client
+                .request("hooks/list", { cwds: [cwd] })
+                .pipe(Effect.timeout("10 seconds")),
+            })
+            .pipe(
+              Effect.flatMap((reason) => {
+                const threadId = context.projectionThreadId;
+                if (reason === undefined || unprotectedThreads.has(threadId)) return Effect.void;
+                unprotectedThreads.add(threadId);
+                return emitSystemNotice(
+                  context,
+                  `deny-list:${context.providerTurnId}`,
+                  "Deny list not enforced",
+                  `${reason} Dum-E's deny list does not cover this Codex thread.`,
+                  "warning",
+                );
+              }),
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            );
+        };
+
         const registerRootTurn = Effect.fn("CodexAdapter.registerRootTurn")(function* (input: {
           readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
           readonly hasPrompt?: boolean;
@@ -3712,6 +3776,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             threadCwds.set(input.turnInput.providerThread.id, input.turnInput.runtimePolicy.cwd);
           }
           if (nativeThreadId != null) yield* reportMcpStartup(nativeThreadId);
+          yield* confirmDenyList(context);
           return context;
         });
 

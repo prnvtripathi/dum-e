@@ -46,11 +46,10 @@ export const codexHookTrustArgs = (key: string, hash: string): ReadonlyArray<str
 ];
 
 /** Dum-E's hook in a `hooks/list` answer for one folder. */
-export function findCodexDenyListHook(
-  response: CodexSchema.V2HooksListResponse,
-  command: string,
-) {
+export function findCodexDenyListHook(response: CodexSchema.V2HooksListResponse, command: string) {
   return response.data
     .flatMap((entry) => entry.hooks)
-    .find((hook) => hook.source === "sessionFlags" && "command" in hook && hook.command === command);
+    .find(
+      (hook) => hook.source === "sessionFlags" && "command" in hook && hook.command === command,
+    );
 }

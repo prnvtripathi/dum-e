@@ -32,6 +32,7 @@ import { codexHookCommand, findCodexDenyListHook } from "./codexLaunch.ts";
 import { denyTextRules } from "./textRules.ts";
 
 const encodeSwitches = Schema.encodeSync(Schema.fromJsonString(DenyListSettings));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const uniform = (status: DenyListGroupStatus): DenyListStatus => ({
   "force-push": status,
@@ -149,7 +150,7 @@ export const make = Effect.gen(function* () {
   // Folders where Codex last did not run the hook, such as a project that turns hooks off.
   const uncovered = new Map<ProviderInstanceId, Map<string, string>>();
   let hookAnswers = false;
-  const forbidden = JSON.stringify({
+  const forbidden = encodeJson({
     tool_name: "apply_patch",
     tool_input: { command: `*** Delete File: ${switchesFile}` },
     cwd: stateDir,
@@ -196,20 +197,17 @@ export const make = Effect.gen(function* () {
       if (reason === undefined) return undefined;
       return Object.values(yield* groups).some(Boolean) ? reason : undefined;
     }),
-    textRules: (instanceId) =>
-      report(instanceId, TEXT_RULES).pipe(
-        Effect.andThen(groups),
-        Effect.map((current) => denyTextRules(current, { homeDir, stateDir })),
-      ),
+    textRules: Effect.fn("DenyList.textRules")(function* (instanceId) {
+      yield* report(instanceId, TEXT_RULES);
+      return denyTextRules(yield* groups, { homeDir, stateDir });
+    }),
     report,
-    status: (instanceId) =>
-      Ref.get(statuses).pipe(
-        Effect.map(
-          (current) =>
-            current.get(instanceId) ??
-            notEnforced("Dum-E does not enforce the deny list for this agent."),
-        ),
-      ),
+    status: Effect.fn("DenyList.status")(function* (instanceId) {
+      return (
+        (yield* Ref.get(statuses)).get(instanceId) ??
+        notEnforced("Dum-E does not enforce the deny list for this agent.")
+      );
+    }),
   });
 });
 

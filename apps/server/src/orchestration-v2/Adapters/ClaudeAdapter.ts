@@ -256,6 +256,7 @@ import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeClaudeDenyListHook } from "../../denyList/claudeHook.ts";
 import { gitBranches } from "../../denyList/gitBranches.ts";
+import * as DenyList from "../../denyList/DenyList.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@dume/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@dume/provider-core/server/processGroup";
@@ -7355,6 +7356,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverConfig = Option.getOrUndefined(
     yield* Effect.serviceOption(ServerConfig.ServerConfig),
   );
+  // Optional so standalone adapter layers in tests build without it.
+  const denyList = yield* Effect.serviceOption(DenyList.DenyList);
+  if (Option.isSome(denyList)) {
+    yield* denyList.value.report(
+      adapterOptions.instanceId,
+      DenyList.blockedExceptReads("A recursive search can still reach a .env file."),
+    );
+  }
   const denyListContext = yield* Effect.context<never>();
   const denyListHook = makeClaudeDenyListHook({
     readGroups: () =>

@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- writes a fake codex to disk.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
 import { ProviderInstanceId } from "@dume/contracts/providerInstance";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -7,6 +12,7 @@ import * as Layer from "effect/Layer";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as ServerConfig from "../config.ts";
+import { codexDenyListLaunchArgs } from "../provider/CodexProvider.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DenyList from "./DenyList.ts";
 
@@ -39,32 +45,29 @@ const listing = (
   } as unknown as CodexSchema.V2HooksListResponse);
 
 describe("DenyList", () => {
-  it.live(
-    "reports Codex blocked only while it runs a trusted hook that answers",
-    () =>
-      Effect.gen(function* () {
-        const denyList = yield* DenyList.DenyList;
-        const confirm = (hooks: Effect.Effect<CodexSchema.V2HooksListResponse, string>) =>
-          denyList.confirmCodex({ instanceId: instance, cwd, hooks });
-        const command = denyList.codexHookCommand;
+  it.live("reports Codex blocked only while it runs a trusted hook that answers", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const confirm = (hooks: Effect.Effect<CodexSchema.V2HooksListResponse, string>) =>
+        denyList.confirmCodex({ instanceId: instance, cwd, hooks });
+      const command = denyList.codexHookCommand;
 
-        for (const hooks of [
-          listing(undefined),
-          listing(command, "untrusted"),
-          listing(command, "modified"),
-          listing(command, "trusted", false),
-          Effect.fail("no answer"),
-        ]) {
-          expect(yield* confirm(hooks)).toBeTypeOf("string");
-          expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
-        }
+      for (const hooks of [
+        listing(undefined),
+        listing(command, "untrusted"),
+        listing(command, "modified"),
+        listing(command, "trusted", false),
+        Effect.fail("no answer"),
+      ]) {
+        expect(yield* confirm(hooks)).toBeTypeOf("string");
+        expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      }
 
-        expect(yield* confirm(listing(command))).toBeUndefined();
-        const status = yield* denyList.status(instance);
-        expect(status["force-push"].state).toBe("blocked");
-        expect(status["credential-files"].state).toBe("partly");
-      }).pipe(Effect.provide(layer)),
-    60_000,
+      expect(yield* confirm(listing(command))).toBeUndefined();
+      const status = yield* denyList.status(instance);
+      expect(status["force-push"].state).toBe("blocked");
+      expect(status["credential-files"].state).toBe("partly");
+    }).pipe(Effect.provide(layer)),
   );
 
   it.live("follows the switches for text rules and stays quiet with everything off", () =>
@@ -83,5 +86,60 @@ describe("DenyList", () => {
         yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
       ).toBeUndefined();
     }).pipe(Effect.provide(layer)),
+  );
+});
+
+/** Answers as Codex does: the hook from `-c` is listed with a hash, after `initialize`. */
+const FAKE_CODEX = `#!/usr/bin/env node
+const hook = process.argv.find((arg) => arg.startsWith("hooks.PreToolUse="));
+const command = JSON.parse(/command=("(?:[^"\\\\]|\\\\.)*")/.exec(hook)[1]);
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const result =
+    method === "initialize"
+      ? { userAgent: "codex/0.180.0", codexHome: "/tmp", platformFamily: "unix", platformOs: "macos" }
+      : method === "hooks/list"
+        ? { data: [{ cwd: "/", errors: [], warnings: [], hooks: [{
+            key: "/<session-flags>/config.toml:pre_tool_use:0:0", currentHash: "sha256:abc",
+            eventName: "preToolUse", handlerType: "command", command, matcher: null, timeoutSec: 30,
+            statusMessage: null, sourcePath: "/x", source: "sessionFlags", pluginId: null,
+            displayOrder: 0, enabled: true, isManaged: false, trustStatus: "untrusted" }] }] }
+        : {};
+  if (id !== undefined) process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+});
+`;
+
+// oxlint-disable-next-line dume/no-global-process-runtime -- the fake codex is a shebang script.
+describe.skipIf(process.platform === "win32")("codexDenyListLaunchArgs", () => {
+  it.live("asks for the hash and trusts the hook ahead of the user's launch arguments", () =>
+    Effect.gen(function* () {
+      const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fake-codex-"));
+      const binaryPath = NodePath.join(folder, "codex");
+      NodeFS.writeFileSync(binaryPath, FAKE_CODEX, { mode: 0o755 });
+      const launch = (binary: string, args: ReadonlyArray<string>) =>
+        codexDenyListLaunchArgs({
+          command: 'run "it" || exit 2',
+          binaryPath: binary,
+          args,
+          cwd: folder,
+          environment: process.env,
+        });
+
+      const plain = yield* launch(binaryPath, ["app-server"]);
+      expect(plain[0]).toBe("app-server");
+      expect(plain[2]).toContain('command="run \\"it\\" || exit 2"');
+      expect(plain[4]).toBe(
+        'hooks.state={"/<session-flags>/config.toml:pre_tool_use:0:0"={trusted_hash="sha256:abc",enabled=true}}',
+      );
+
+      const withUserArgs = yield* launch(binaryPath, ["app-server", "-c", "model=x"]);
+      expect(withUserArgs.slice(-2)).toEqual(["-c", "model=x"]);
+      expect(withUserArgs).toHaveLength(7);
+
+      // No answer leaves the hook in, untrusted, for the check after launch to report.
+      const unanswered = yield* launch(NodePath.join(folder, "missing"), ["app-server"]);
+      expect(unanswered).toHaveLength(3);
+      NodeFS.rmSync(folder, { recursive: true, force: true });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

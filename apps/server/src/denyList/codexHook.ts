@@ -80,6 +80,7 @@ export async function runCodexDenyListHook(switchesFile: string): Promise<void> 
     process.exitCode = 2;
     process.stderr.write(`${reason}\n`, () => process.exit(2));
   };
+  // oxlint-disable-next-line effecttsgo/global-timers -- a hook process with no Effect runtime.
   const deadline = setTimeout(() => deny(FAILED), DEADLINE_MS);
   try {
     let stdin = "";

@@ -784,11 +784,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       Layer.provide(layerNativeTelemetry),
     ),
   ),
-  // Below hydration, which hands it to the adapters.
-  Layer.provideMerge(layerDenyList),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  // reference, so the runtime layer shares it. The deny list sits there for every adapter.
+  Layer.provideMerge(Layer.merge(ProviderInstallationGate.layer, layerDenyList)),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
   Layer.provideMerge(layerPortScanner),
