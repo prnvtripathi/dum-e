@@ -225,6 +225,8 @@ export function claudeUsageResponseToLimits(input: {
     limits: {
       ...makeUsageLimits({ checkedAt, windows }),
       ...(extra?.is_enabled && extra.monthly_limit === 0 ? { zeroSpendCap: true } : {}),
+      // Unlimited extra usage reports no percent, so it has no row.
+      ...(extra?.is_enabled && extra.monthly_limit !== 0 ? { paidUsage: true } : {}),
     },
     names: { overageIncluded },
   };
