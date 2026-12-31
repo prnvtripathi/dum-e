@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date
+// oxlint-disable-next-line dume/no-low-value-comments -- the Worker's script format is documented here and nowhere else
 /**
  * A free ACP agent for dev servers. It plays recorded ACP transcripts with simulated
  * streaming, so the real adapter, orchestration, and UI run without a paid model.
@@ -405,8 +406,11 @@ function nextWorkerTurn(root: string, sessionId: string, prompt: string): Worker
 }
 
 // Built at run time so the repo never holds anything a secret scanner would flag.
-const fakeKey = () =>
-  `AK${"IA"}${Array.from({ length: 16 }, () => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[NodeCrypto.randomInt(32)]).join("")}`;
+function fakeKey(): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const body = Array.from({ length: 16 }, () => alphabet[NodeCrypto.randomInt(alphabet.length)]);
+  return ["AK", "IA", ...body].join("");
+}
 
 async function runWorkerTurn(input: {
   readonly cwd: string;
@@ -524,7 +528,11 @@ function runAgent(): void {
     untilAbort(new Promise((resolve) => setTimeout(resolve, Math.min(ms, maxMs))), signal);
 
   // Asks the client and resolves with its answer, or undefined when the turn is cancelled.
-  const askClient = async (method: string, params: Record<string, unknown>, signal: AbortSignal) => {
+  const askClient = async (
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => {
     const id = nextAgentRequestId++;
     let answer: unknown;
     const response = new Promise((resolve) =>

@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers
+// Drives the agent process over raw stdio.
+// oxlint-disable effecttsgo/node-builtin-import
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -232,8 +233,7 @@ async function openWorker(
   };
 }
 
-const read = (repo: string, file: string) =>
-  NodeFS.readFileSync(NodePath.join(repo, file), "utf8");
+const read = (repo: string, file: string) => NodeFS.readFileSync(NodePath.join(repo, file), "utf8");
 
 describe("dev-replay-agent Worker", () => {
   it("follows the rule of its thread, turn by turn, across a restart", async () => {
@@ -327,7 +327,15 @@ describe("dev-replay-agent Worker", () => {
     assert.equal((await hanging).result.stopReason, "cancelled");
 
     const submitting = worker.prompt("Go on");
-    while (files.calls().length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise<void>((resolve) => {
+      const onCall = () => {
+        if (files.calls().length === 0) return;
+        watcher.close();
+        resolve();
+      };
+      const watcher = NodeFS.watch(NodePath.dirname(files.log), onCall);
+      onCall();
+    });
     worker.cancel();
     assert.equal((await submitting).result.stopReason, "cancelled");
     assert.throws(() => process.kill(files.calls()[0].pid, 0), /ESRCH/);
