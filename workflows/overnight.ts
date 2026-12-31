@@ -212,18 +212,41 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     return { ok: true as const, night };
   });
 
-const question = (night: typeof Night.Type) =>
-  [
-    `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${NodePath.basename(night.project)}?`,
-    ...night.tasks.map(
-      (task, index) =>
-        `${index + 1} ${task.title}${task.needs?.length ? ` (after ${task.needs[0]})` : ""} · checks: ${task.checks.join(", ")}${task.mayChange?.length ? ` · may change: ${task.mayChange.join(", ")}` : ""}`,
-    ),
-    ...(night.setup.length > 0 ? [`Setup: ${night.setup.join(", ")}`] : []),
-    `Build: ${night.builder.instanceId} ${night.builder.model} · No review yet: read the branches yourself`,
-    `Up to ${night.limits.nightHours} hours · ${night.limits.taskMinutes} minutes a task · from ${night.base.slice(0, 10)}`,
+/** Text as Markdown shows it: every mark literal, on one line. */
+const plain = (text: string) => text.replace(/\s+/g, " ").replace(/[!-/:-@[-`{-~]/g, "\\$&");
+
+/** A command or path exactly as it will run. A new line in one shows as ⏎. */
+const code = (text: string) => {
+  const flat = text.trim().replace(/\r?\n/g, " ⏎ ");
+  const fence = "`".repeat(1 + Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length)));
+  const space = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
+  return `${fence}${space}${flat}${space}${fence}`;
+};
+
+const codes = (texts: ReadonlyArray<string>) => texts.map(code).join(", ");
+
+/** The title is one line, as lists show it. What is being approved is the body, in Markdown. */
+const question = (night: typeof Night.Type) => ({
+  title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${NodePath.basename(night.project)}?`,
+  body: [
+    night.tasks
+      .map((task, index) =>
+        [
+          `${index + 1}. ${plain(task.title)}${task.needs?.length ? ` (after ${task.needs[0]})` : ""}`,
+          `   - Checks: ${codes(task.checks)}`,
+          ...(task.mayChange?.length ? [`   - May change: ${codes(task.mayChange)}`] : []),
+        ].join("\n"),
+      )
+      .join("\n"),
+    [
+      ...(night.setup.length > 0 ? [`- Setup: ${codes(night.setup)}`] : []),
+      `- Build: ${plain(`${night.builder.instanceId} ${night.builder.model}`)}`,
+      "- No review yet: read the branches yourself",
+      `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
+    ].join("\n"),
     "Runs on this computer, under your account. Nothing is merged or pushed.",
-  ].join("\n");
+  ].join("\n\n"),
+});
 
 const brief = (night: typeof Night.Type, number: number) => {
   const task = night.tasks[number - 1]!;
@@ -338,8 +361,10 @@ export default workflow(
     for (let asked = 1; startedAt === undefined; asked++) {
       const left = night.askedAt + APPROVAL_WINDOW - lastAnswer;
       if (left <= 0 || asked > 20) break;
+      const { title: heading, body } = question(night);
       const answer = yield* ask(`start-${asked}`, {
-        title: question(night),
+        title: heading,
+        data: { body },
         choices: ["Start", "Cancel"],
         timeout: left,
       });

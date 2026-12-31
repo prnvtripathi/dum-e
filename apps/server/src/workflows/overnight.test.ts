@@ -199,6 +199,16 @@ it.live(
       const asking = (name: string) =>
         workflows.waitFor(runId, (run) => run.status === "waiting" && run.detail === name);
       yield* asking("start-1");
+      // One line for lists, and the rest as Markdown lines that keep commands as they run.
+      const request = (yield* workflows.get(runId)).questions[0]!.request as {
+        readonly title: string;
+        readonly data: { readonly body: string };
+      };
+      assert.notInclude(request.title, "\n");
+      assert.include(
+        request.data.body,
+        '1. good\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
+      );
       // An agent's shell can answer, but it has no session: asked again, and nothing runs.
       yield* workflows.answer(runId, "start-1", { choice: "Start" });
       yield* asking("start-2");
@@ -394,6 +404,44 @@ it.live("a check gets a bare environment and leaves no process or worktree behin
     assert.include(yield* run(["sleep 30"], 10_000, AbortSignal.timeout(300)), "was stopped");
     assert.equal(yield* run(["test -f cart.txt"]), undefined);
     assert.equal(git(root, "worktree", "list").split("\n").length, 1);
+  }),
+);
+
+it.live("a signal from outside is not a verdict on a check", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const fifo = NodePath.join(scratch, "pid.fifo");
+    NodeChildProcess.execFileSync("mkfifo", [fifo]);
+    const run = (command: string) =>
+      Effect.promise(() =>
+        runClean({
+          repo: root,
+          commit: base,
+          key: `${root}/signalled`,
+          commands: [command],
+          commandMs: 10_000,
+          totalMs: 60_000,
+          signalGraceMs: 10,
+        }),
+      );
+    // Ends the check's process group as a stopping server's surroundings would.
+    const kill = (times: number) =>
+      Effect.promise(async () => {
+        for (let each = 0; each < times; each++) {
+          process.kill(-Number(await NodeFS.promises.readFile(fifo, "utf8")), "SIGTERM");
+        }
+      });
+    const waits = `echo $$ > "${fifo}"; sleep 30`;
+    const marker = NodePath.join(scratch, "signalled.once");
+    const [once] = yield* Effect.all(
+      [run(`test -f "${marker}" || { touch "${marker}"; ${waits}; }`), kill(1)],
+      { concurrency: "unbounded" },
+    );
+    assert.equal(once, undefined);
+    const [twice] = yield* Effect.all([run(waits), kill(2)], { concurrency: "unbounded" });
+    assert.include(twice, "was ended by SIGTERM");
+    // As a shell reports it when only what it ran was signalled.
+    assert.include(yield* run("exit 143"), "was ended by SIGTERM");
   }),
 );
 

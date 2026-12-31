@@ -14,6 +14,16 @@ const PASSED_ON = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "USER", "LOGNA
 // Above the blocks Dum-E gives linked worktrees.
 const FIRST_PORT = 24_000;
 const PORT_BLOCKS = 400;
+// How long a server that is shutting down has to stop the check before it is tried again.
+const SIGNAL_GRACE_MS = 10_000;
+// What a shell exits with when the command it ran was ended by one of these.
+const SHELL_SIGNALS: Record<number, string> = {
+  129: "SIGHUP",
+  130: "SIGINT",
+  131: "SIGQUIT",
+  137: "SIGKILL",
+  143: "SIGTERM",
+};
 
 const portFree = (port: number) =>
   new Promise<boolean>((resolve) => {
@@ -50,7 +60,13 @@ function runCommand(input: {
   readonly env: Record<string, string>;
   readonly timeoutMs: number;
   readonly signal: AbortSignal | undefined;
-}): Promise<{ readonly ok: boolean; readonly why: string; readonly output: string }> {
+}): Promise<{
+  readonly ok: boolean;
+  readonly why: string;
+  readonly output: string;
+  /** A signal that this did not send ended it, which says nothing about the code. */
+  readonly endedBy?: string | undefined;
+}> {
   return new Promise((resolve) => {
     if (input.signal?.aborted) return resolve({ ok: false, why: "was stopped", output: "" });
     // Its own process group, so that everything it starts can be ended with it.
@@ -82,16 +98,18 @@ function runCommand(input: {
     const stopped = () => end("was stopped");
     const timer = setTimeout(() => end("ran out of time"), Math.max(0, input.timeoutMs));
     input.signal?.addEventListener("abort", stopped, { once: true });
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timer);
       input.signal?.removeEventListener("abort", stopped);
-      resolve({ ok: code === 0 && why === "", why: why || `failed (exit ${code})`, output });
+      const endedBy = why === "" ? (signal ?? SHELL_SIGNALS[code ?? 0]) : undefined;
+      const failed = endedBy ? `was ended by ${endedBy}` : `failed (exit ${code})`;
+      resolve({ ok: code === 0 && why === "", why: why || failed, output, endedBy });
     };
     child.once("error", (error) => {
       why ||= `could not start: ${error.message}`;
-      finish(null);
+      finish(null, null);
     });
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
       // Whatever it left running goes now, and with it what still holds its output open.
       killGroup();
       const giveUp = setTimeout(() => {
@@ -100,11 +118,24 @@ function runCommand(input: {
       }, 1_000);
       child.once("close", () => {
         clearTimeout(giveUp);
-        finish(code);
+        finish(code, signal);
       });
     });
   });
 }
+
+/** Resolves when `signal` aborts, or after `ms`. */
+const abortedWithin = (signal: AbortSignal | undefined, ms: number) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 
 /**
  * Runs `commands` in a clean checkout of `commit`, with a short environment, an empty home folder
@@ -120,6 +151,7 @@ export async function runClean(input: {
   readonly commandMs: number;
   readonly totalMs: number;
   readonly signal?: AbortSignal | undefined;
+  readonly signalGraceMs?: number | undefined;
 }): Promise<string | undefined> {
   const name = NodeCrypto.createHash("sha256").update(input.key).digest("hex").slice(0, 16);
   const root = NodePath.join(privateFolder(), name);
@@ -149,13 +181,21 @@ export async function runClean(input: {
     }
     const deadline = Date.now() + input.totalMs;
     for (const command of input.commands) {
-      const ran = await runCommand({
-        command,
-        cwd: tree,
-        env,
-        timeoutMs: Math.min(input.commandMs, deadline - Date.now()),
-        signal: input.signal,
-      });
+      const attempt = () =>
+        runCommand({
+          command,
+          cwd: tree,
+          env,
+          timeoutMs: Math.min(input.commandMs, deadline - Date.now()),
+          signal: input.signal,
+        });
+      let ran = await attempt();
+      if (ran.endedBy !== undefined) {
+        // A server shutting down may have signalled the check first. Its stop then comes, or
+        // the server ends, and either way nothing is saved: the step runs again.
+        await abortedWithin(input.signal, input.signalGraceMs ?? SIGNAL_GRACE_MS);
+        ran = await attempt();
+      }
       if (!ran.ok) return `\`${command}\` ${ran.why}\n${ran.output.trim()}`;
     }
     return undefined;

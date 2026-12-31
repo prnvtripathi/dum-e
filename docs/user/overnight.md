@@ -63,6 +63,8 @@ The `--key` names the run: starting again with the same key does not start a sec
 
 It runs your setup and checks on the unchanged code, confirms the agent may work unattended, reads its quota and tries the secret scan. If any of these fails, the run stops at once with the reason.
 
+A check command ended by a signal from outside, as when the server is shutting down, is run once more before it counts against the task.
+
 ## Protected files
 
 A task that changes one of these is parked unless `mayChange` names the file: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts` (also `jest` and `vitest`) parts of an existing `package.json`. Renames, deletes and mode changes count. New test files are welcome. Scripts that your commands call by path are not covered.
