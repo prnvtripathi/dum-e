@@ -13618,9 +13618,20 @@ describe("secret scan before a push", () => {
       yield* git(other, ["init", "--bare"]);
       yield* git(repo.cwd, ["config", "remote.origin.pushurl", other]);
 
-      assert.deepEqual(yield* repo.found(), [`GitHub token|a.ts|1|${added}`]);
+      // Nor is what only some other remote has.
+      const more = yield* repo.commit("b.ts", `${madeUpToken("Zz9YyXx8WwVv7UuTt6SsRr5Qq")}\n`);
+      const private_ = yield* makeTmpDir("git-vcs-driver-private-");
+      yield* git(private_, ["init", "--bare"]);
+      yield* git(repo.cwd, ["remote", "add", "private", private_]);
+      yield* git(repo.cwd, ["push", "private", "topic"]);
+      assert.deepEqual(
+        yield* repo.found(),
+        [`GitHub token|a.ts|1|${added}`, `GitHub token|b.ts|1|${more}`].toSorted(),
+      );
 
       // One repository, spelled two ways: what it has is not read again.
+      yield* git(repo.cwd, ["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+      yield* repo.commit("c.txt", "c\n");
       yield* git(repo.cwd, ["config", "core.sshCommand", "false"]);
       yield* git(repo.cwd, ["config", "remote.origin.url", "https://example.invalid/o/a.git"]);
       yield* git(repo.cwd, ["config", "remote.origin.pushurl", "git@example.invalid:o/a.git"]);

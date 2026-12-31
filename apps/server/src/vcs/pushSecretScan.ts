@@ -530,10 +530,9 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
     `refs/remotes/${remote}/`,
   ]);
   if (known.exitCode !== 0) return yield* fail("The remote's branches could not be read.");
-  const skipped = fullScan
-    ? []
-    : pushesElsewhere
-      ? ["--not", `--exclude=${remote}/*`, "--remotes"]
+  const skipped =
+    fullScan || (pushesElsewhere && known.value !== "")
+      ? []
       : ["--not", known.value === "" ? "--remotes" : `--remotes=${remote}`];
 
   const matches = makeMatches();
