@@ -58,6 +58,14 @@ import type {
 import type { SourceControlWritingStyleSettings } from "@dume/contracts/settings";
 import { SourceControlProviderError, type ChangeRequest } from "@dume/contracts/sourceControl";
 import type { ThreadPullRequestKey } from "@dume/contracts/threadPullRequest";
+import {
+  AGENT_TRAILER_LABELS,
+  COMMIT_THREAD_TRAILER_KEY,
+  formatCommitThreadTrailerValue,
+  isSafeCommitTrailerThreadId,
+} from "@dume/shared/commitThreadTrailer";
+import { findProviderModel } from "@dume/shared/listedModels";
+import { readCustomModelEntries } from "@dume/shared/model";
 import { hasProjectSettingsOverrides, resolveProjectSettings } from "@dume/shared/projectSettings";
 import {
   formatGeneratedBranchName,
@@ -96,6 +104,7 @@ import type { ProviderChangeRequestActivity } from "@dume/source-control-core/se
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -118,6 +127,8 @@ export interface GitRunStackedActionOptions {
   readonly progressReporter?: GitActionProgressReporter;
   /** Runs right before a feature branch is checked out, after its name is prepared. */
   readonly beforeCheckout?: Effect.Effect<void, GitManagerServiceError>;
+  /** Leaves the `Dume-Thread` line off, for a caller that may not read threads. */
+  readonly omitCommitThread?: boolean;
 }
 
 export interface GitLocalStatusOptions {
@@ -922,6 +933,12 @@ function toPullRequestHeadRemoteInfo(pr: {
       : {}),
   };
 }
+
+const MANIFEST_MODEL_SLUGS: ReadonlySet<string> = new Set(
+  Object.values(BUNDLED_MODEL_MANIFEST.providers ?? {}).flatMap((catalog) =>
+    catalog.models.map((model) => model.slug),
+  ),
+);
 
 export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
@@ -3021,6 +3038,51 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** The `Dume-Thread` value for this commit, or null when the project leaves it out. */
+  const readCommitThreadTrailer = Effect.fnUntraced(
+    function* (input: {
+      readonly cwd: string;
+      readonly threadId?: ThreadId | undefined;
+      readonly projectId?: ProjectId | undefined;
+    }) {
+      const { threadId } = input;
+      if (threadId === undefined || !isSafeCommitTrailerThreadId(threadId)) return null;
+      const { settings } = yield* projectSettingsFor(input);
+      if (!settings.addThreadToCommits) return null;
+      const thread = yield* threads.getThreadShell(threadId);
+      if (thread === null) return null;
+      const { instanceId, model } = thread.modelSelection;
+      const provider = (yield* providerRegistry.getProviders).find(
+        (entry) => entry.instanceId === instanceId,
+      );
+      const known = provider ? findProviderModel(provider, model) : undefined;
+      const config = settings.providerInstances?.[instanceId]?.config as
+        | { customModels?: unknown }
+        | undefined;
+      // OpenCode and ACP discover models the user configured and mark none custom, and the
+      // prefix is a provider the user may have named. Only a public model name is published.
+      const discovered = provider?.driver === "opencode" || provider?.driver === "acpRegistry";
+      const slug = known?.slug ?? model;
+      const publicSlug = discovered ? slug.slice(slug.lastIndexOf("/") + 1) : slug;
+      return formatCommitThreadTrailerValue({
+        threadId,
+        agent: provider ? (AGENT_TRAILER_LABELS[provider.driver] ?? null) : null,
+        model: publicSlug,
+        // A model the provider does not list was typed in by the user.
+        isCustomModel:
+          known === undefined ||
+          known.isCustom ||
+          (discovered && !MANIFEST_MODEL_SLUGS.has(publicSlug)) ||
+          readCustomModelEntries(config?.customModels).some((entry) => entry.slug === model),
+      });
+    },
+    Effect.catch((error) =>
+      Effect.logWarning("GitManager.readCommitThreadTrailer failed", {
+        errorTag: error._tag,
+      }).pipe(Effect.as(null)),
+    ),
+  );
+
   const runCommitStep = Effect.fn("runCommitStep")(function* (
     settings: SourceControlTextGenerationSettings,
     cwd: string,
@@ -3032,6 +3094,7 @@ export const make = Effect.gen(function* () {
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
     expectedBranch?: string,
+    threadTrailer?: string | null,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -3126,6 +3189,9 @@ export const make = Effect.gen(function* () {
       .commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
         ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+        ...(threadTrailer
+          ? { trailers: [{ key: COMMIT_THREAD_TRAILER_KEY, value: threadTrailer }] }
+          : {}),
         stage: {
           ...(filePaths ? { filePaths } : {}),
           ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
@@ -5209,6 +5275,8 @@ export const make = Effect.gen(function* () {
           );
         }
 
+        const commitThreadTrailer =
+          commitAction && !options?.omitCommitThread ? yield* readCommitThreadTrailer(input) : null;
         const commitStep = commitAction
           ? yield* Ref.set(currentPhase, Option.some("commit")).pipe(
               Effect.flatMap(() =>
@@ -5223,6 +5291,7 @@ export const make = Effect.gen(function* () {
                   options?.progressReporter,
                   progress.actionId,
                   stepBranch,
+                  commitThreadTrailer,
                 ),
               ),
             )

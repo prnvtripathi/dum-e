@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { memo, type MouseEvent, useContext, useEffect, useRef, useState } from "react";
+import { CommitThreadLink } from "./diffs/CommitThreadLink";
 import { useCodeViewFileReveal } from "./diffs/useCodeViewFileReveal";
 import { useCodeViewScrollRestore } from "./diffs/useCodeViewScrollRestore";
 import { useFilesystemReadAccess } from "~/state/filesystem";
@@ -1507,7 +1508,12 @@ export default function DiffPanel({
                 <DropdownMenuSubTrigger>
                   <T>Commits</T>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-80 w-96">
+                <DropdownMenuSubContent
+                  className={cn(
+                    "max-h-80",
+                    branchCommits?.commits.some((commit) => commit.thread) ? "w-[32rem]" : "w-96",
+                  )}
+                >
                   <DropdownMenuRadioGroup
                     value={selectedCommitValue}
                     onValueChange={selectScopeValue}
@@ -1568,6 +1574,13 @@ export default function DiffPanel({
                               {commit.sha.slice(0, 7)}
                             </span>
                           )}
+                          {commit.thread && activeThread ? (
+                            <CommitThreadLink
+                              environmentId={activeThread.environmentId}
+                              thread={commit.thread}
+                              sha={commit.sha}
+                            />
+                          ) : null}
                         </div>
                       );
                     })}
