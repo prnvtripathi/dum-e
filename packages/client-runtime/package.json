@@ -144,6 +144,7 @@
     "./state/models": "./src/state/models.ts",
     "./state/new-thread-project": "./src/state/newThreadProject.ts",
     "./state/orchestration": "./src/state/orchestration.ts",
+    "./state/overview": "./src/state/overview.ts",
     "./state/thread-history-merge": "./src/state/threadHistoryMerge.ts",
     "./state/presentation": "./src/state/presentation.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
