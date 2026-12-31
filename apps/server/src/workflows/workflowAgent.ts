@@ -81,7 +81,10 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly limitWaits?: number;
 }
 
-type Attempt<A> =
+type Attempt<A> = {
+  /** Time spent waiting for usage limits, when any was: it is not the agent's time. */
+  readonly waitedMs?: number;
+} & (
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
   | {
       readonly outcome: "failed";
@@ -90,7 +93,8 @@ type Attempt<A> =
       /** The turn ended on a provider usage limit, which resets at `resetAt` when it said so. */
       readonly usageLimited?: boolean;
       readonly resetAt?: string;
-    };
+    }
+);
 
 const AGENT_OPTIONS = [
   "brief",
@@ -429,6 +433,8 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
 
   // Usage limits waited out since the step began or a person last resumed it.
   let waits = 0;
+  let waitedMs = 0;
+  const waited = () => (waitedMs === 0 ? {} : { waitedMs });
   for (let round = 0; ; round++) {
     let turn = yield* journaled(
       run,
@@ -500,6 +506,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             );
             // The wait is not the agent's time.
             if (startedAt !== undefined) startedAt += wait.until - wait.from;
+            waitedMs += wait.until - wait.from;
             limit = {};
             if (continued.failed !== undefined) {
               problem = `the thread could not be continued after its usage limit: ${continued.failed}`;
@@ -517,7 +524,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       }
       if (decodeOutput === undefined) {
         yield* done(round, result.reply);
-        return { outcome: "done", value: result.reply as A, thread: threadOf(turn) };
+        return { outcome: "done", value: result.reply as A, thread: threadOf(turn), ...waited() };
       }
       // What the submitted result got wrong; undefined when nothing was submitted.
       let misfit: string | undefined;
@@ -525,7 +532,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         const decoded = yield* Effect.result(decodeOutput(result.output));
         if (Result.isSuccess(decoded)) {
           yield* done(round, result.output, result.reply);
-          return { outcome: "done", value: decoded.success, thread: threadOf(turn) };
+          return { outcome: "done", value: decoded.success, thread: threadOf(turn), ...waited() };
         }
         misfit = text(decoded.failure);
       }
@@ -606,6 +613,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         reason: problem,
         ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
         ...limit,
+        ...waited(),
       };
     }
     // Fails the first time it is reached, which pauses the run here. Resuming the run reaches it
