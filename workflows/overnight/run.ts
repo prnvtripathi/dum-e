@@ -54,6 +54,26 @@ function privateFolder(): string {
   return NodeFS.realpathSync(folder);
 }
 
+/**
+ * A repository that holds only `text`, for `secrets.scan` to read before it is passed on. Made
+ * apart from the project, so that a key never lands in it.
+ */
+export async function scratchRepo(key: string, text: string) {
+  const name = NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
+  const cwd = NodePath.join(privateFolder(), `${name}-scan`);
+  const remove = () => NodeFS.rmSync(cwd, { recursive: true, force: true });
+  remove();
+  NodeFS.mkdirSync(cwd);
+  await git(cwd, "init", "--quiet");
+  NodeFS.writeFileSync(NodePath.join(cwd, "output.txt"), text);
+  await git(cwd, "add", "--force", "output.txt");
+  const author = ["-c", "user.name=Dum-E", "-c", "user.email=night@invalid"];
+  await git(cwd, ...author, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "scan");
+  // The scan asks what a push would add, so there has to be somewhere to push.
+  await git(cwd, "remote", "add", "origin", "./none");
+  return { cwd, remove };
+}
+
 function runCommand(input: {
   readonly command: string;
   readonly cwd: string;

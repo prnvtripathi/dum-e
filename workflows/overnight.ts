@@ -1,17 +1,28 @@
-// Builds approved tasks overnight and leaves each one that passes its checks on a branch of its
-// own. Nothing is merged or pushed. Turning it on and its limits: docs/user/overnight.md.
+// Builds approved tasks overnight and leaves each one that passes its checks and a review by a
+// second model on a branch of its own. Nothing is merged or pushed. Turning it on and its limits:
+// docs/user/overnight.md.
 //
 // A doubt parks the task. The input is read once, before anyone is asked, and the night goes by
 // what that step stored: never by the workflow `store`, which agents can write to.
 // Plain Node, errors and clock: a workflow file may import nothing from Dum-E, and is handed no more.
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect, effecttsgo/global-date
 // oxlint-disable effecttsgo/global-error-in-effect-catch, effecttsgo/effect-fn-opportunity
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
+import {
+  buildBrief,
+  cut,
+  describeFindings,
+  FIX_ROUNDS,
+  fixBrief,
+  question,
+  reviewBrief,
+  trimFindings,
+} from "./overnight/prompts.ts";
 import { protectedChanges } from "./overnight/protected.ts";
-import { runClean } from "./overnight/run.ts";
+import { runClean, scratchRepo } from "./overnight/run.ts";
 
 const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets } = Dume;
 
@@ -32,6 +43,8 @@ const Text = Schema.String.check(Schema.isPattern(/\S/));
 const Positive = Schema.Number.check(Schema.isGreaterThan(0));
 const Commands = Schema.Array(Text);
 
+const Model = Schema.Struct({ instanceId: Text, model: Text });
+
 const Task = Schema.Struct({
   title: Text,
   text: Text,
@@ -45,7 +58,9 @@ const Task = Schema.Struct({
 const Input = Schema.Struct({
   /** The repository's folder, as it is added to Dum-E. */
   project: Text,
-  builder: Schema.Struct({ instanceId: Text, model: Text }),
+  builder: Model,
+  /** Reads each checked change. Another model than the builder's. */
+  reviewer: Model,
   tasks: Schema.Array(Task).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
   setup: Schema.optional(Commands),
   /** What every task starts from: the project folder's HEAD when left out. */
@@ -71,7 +86,8 @@ const Night = Schema.Struct({
   base: Schema.String,
   date: Schema.String,
   remote: Schema.String,
-  builder: Schema.Struct({ instanceId: Schema.String, model: Schema.String }),
+  builder: Model,
+  reviewer: Model,
   setup: Commands,
   tasks: Schema.Array(Task),
   limits: Schema.Struct({
@@ -92,14 +108,51 @@ const Built = Schema.Struct({
   note: Schema.optional(Schema.String),
 });
 
+const Finding = Schema.Struct({
+  file: Schema.String,
+  line: Schema.Int,
+  problem: Schema.String,
+  reproduce: Schema.String,
+  blocking: Schema.Boolean,
+});
+
+const Review = Schema.Struct({
+  status: Schema.Literals(["reviewed", "blocked"]),
+  commit: Schema.optional(Schema.String),
+  /** Left out only by a reviewer that is blocked. */
+  findings: Schema.optional(Schema.Array(Finding)),
+  note: Schema.optional(Schema.String),
+});
+
+const Checked = Schema.Struct({
+  ok: Schema.Boolean,
+  /** The branch's commit, when it has one. */
+  tip: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  /** What failed, when it is something the builder may fix. */
+  failure: Schema.optional(Schema.String),
+  ms: Schema.Number,
+});
+
+const Reviewed = Schema.Struct({
+  now: Schema.Number,
+  /** Why there is no review to go by. */
+  reason: Schema.optional(Schema.String),
+  findings: Schema.Array(Finding),
+});
+
 const Outcome = Schema.Struct({
   task: Schema.Number,
   title: Schema.String,
-  status: Schema.Literals(["checked", "parked", "skipped", "not_run"]),
+  status: Schema.Literals(["reviewed", "parked", "skipped", "not_run"]),
   reason: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
   commit: Schema.optional(Schema.String),
   threadId: Schema.optional(Schema.String),
+  /** Fix rounds used. */
+  rounds: Schema.optional(Schema.Number),
+  /** What the last review found that does not block. */
+  findings: Schema.optional(Schema.Array(Finding)),
 });
 
 const branchOf = (date: string, number: number) => `overnight-task/${date}-${number}`;
@@ -107,11 +160,12 @@ const branchOf = (date: string, number: number) => `overnight-task/${date}-${num
 const promised = <A>(run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error) => error as Error });
 
-const quotaCheck = (
-  night: Pick<typeof Night.Type, "builder" | "limits" | "trial">,
-): ReturnType<typeof quota.check> =>
+type Guarded = Pick<typeof Night.Type, "limits" | "trial">;
+type Role = (typeof Model)["Type"];
+
+const quotaCheck = (night: Guarded, who: Role): ReturnType<typeof quota.check> =>
   quota.check({
-    ...night.builder,
+    ...who,
     session: night.limits.session,
     longer: night.limits.longer,
     allowUnmetered: night.trial,
@@ -119,16 +173,26 @@ const quotaCheck = (
 
 // Only the Replay agent passes `quota.check` with no limit windows: a real account without any is
 // refused. That is how a trial knows it, and the one guard a trial gets past is `agents.check`.
-const agentCheck = Effect.fnUntraced(function* (
-  night: Pick<typeof Night.Type, "builder" | "limits" | "trial">,
-  cwd: string,
-) {
+const agentCheck = Effect.fnUntraced(function* (night: Guarded, who: Role, cwd: string) {
   if (night.trial) {
-    const room = yield* quotaCheck(night);
+    const room = yield* quotaCheck(night, who);
     if (room.ok && room.windows.length === 0) return { ok: true as const };
   }
-  return yield* agents.check({ ...night.builder, cwd });
+  return yield* agents.check({ ...who, cwd });
 });
+
+/** The kind of key `text` holds, or why it could not be told. Undefined when it may be passed on. */
+const keyIn = (key: string, text: string) =>
+  Effect.gen(function* () {
+    const scratch = yield* promised(() => scratchRepo(key, text));
+    const scan = yield* secrets
+      .scan({ cwd: scratch.cwd, commit: "HEAD" })
+      .pipe(Effect.ensuring(Effect.sync(scratch.remove)));
+    if (scan.ok) return undefined;
+    return "matches" in scan
+      ? `It holds something that looks like a key: ${[...new Set(scan.matches.map((m) => m.type))].join(", ")}.`
+      : scan.reason;
+  });
 
 const refuse = (reason: string) => ({ ok: false as const, reason });
 
@@ -144,8 +208,8 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       }
     }
     const limits = { ...DEFAULTS, ...input.limits };
-    if (limits.turnMinutes >= limits.taskMinutes) {
-      return refuse("`turnMinutes` must be less than `taskMinutes`, to leave time for the checks.");
+    if (input.reviewer.model === input.builder.model) {
+      return refuse("The reviewer must be a different model from the builder.");
     }
     if (limits.session > 100 || limits.longer > 100) {
       return refuse("Quota caps are percents, up to 100.");
@@ -182,6 +246,7 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       date,
       remote: input.remote ?? "origin",
       builder: input.builder,
+      reviewer: input.reviewer,
       setup: input.setup ?? [],
       tasks: input.tasks,
       limits,
@@ -190,11 +255,13 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     };
     const scan = yield* secrets.scan({ cwd: project, commit: base, remote: night.remote });
     if (!scan.ok) return refuse(scan.reason);
-    const allowed = yield* agentCheck(night, project);
-    // Codex, and Claude after a restart, show the deny list only once they have had a turn.
-    if (!allowed.ok && !("notCheckedYet" in allowed)) return refuse(allowed.reason);
-    const room = yield* quotaCheck(night);
-    if (!room.ok) return refuse(room.reason);
+    for (const who of [night.builder, night.reviewer]) {
+      const allowed = yield* agentCheck(night, who, project);
+      // Codex, and Claude after a restart, show the deny list only once they have had a turn.
+      if (!allowed.ok && !("notCheckedYet" in allowed)) return refuse(allowed.reason);
+      const room = yield* quotaCheck(night, who);
+      if (!room.ok) return refuse(room.reason);
+    }
     const failed = yield* Effect.interruptible(
       promised((signal) =>
         runClean({
@@ -208,119 +275,380 @@ const prepare = (input: typeof Input.Type, runId: string) =>
         }),
       ),
     );
-    if (failed !== undefined) return refuse(`The unchanged code does not pass. ${failed}`);
+    if (failed !== undefined) {
+      const held = yield* keyIn(`${runId}/prepare`, failed);
+      return refuse(
+        `The unchanged code does not pass. ${held === undefined ? failed : `Output withheld. ${held}`}`,
+      );
+    }
     return { ok: true as const, night };
   });
-
-/** Text as Markdown shows it: every mark literal, on one line. */
-const plain = (text: string) => text.replace(/\s+/g, " ").replace(/[!-/:-@[-`{-~]/g, "\\$&");
-
-/** A command or path exactly as it will run. A new line in one shows as ⏎. */
-const code = (text: string) => {
-  const flat = text.trim().replace(/\r?\n/g, " ⏎ ");
-  const fence = "`".repeat(1 + Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length)));
-  const space = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
-  return `${fence}${space}${flat}${space}${fence}`;
-};
-
-const codes = (texts: ReadonlyArray<string>) => texts.map(code).join(", ");
-
-/** The title is one line, as lists show it. What is being approved is the body, in Markdown. */
-const question = (night: typeof Night.Type) => ({
-  title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${NodePath.basename(night.project)}?`,
-  body: [
-    night.tasks
-      .map((task, index) =>
-        [
-          `${index + 1}. ${plain(task.title)}${task.needs?.length ? ` (after ${task.needs[0]})` : ""}`,
-          `   - Checks: ${codes(task.checks)}`,
-          ...(task.mayChange?.length ? [`   - May change: ${codes(task.mayChange)}`] : []),
-        ].join("\n"),
-      )
-      .join("\n"),
-    [
-      ...(night.setup.length > 0 ? [`- Setup: ${codes(night.setup)}`] : []),
-      `- Build: ${plain(`${night.builder.instanceId} ${night.builder.model}`)}`,
-      "- No review yet: read the branches yourself",
-      `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
-    ].join("\n"),
-    "Runs on this computer, under your account. Nothing is merged or pushed.",
-  ].join("\n\n"),
-});
-
-const brief = (night: typeof Night.Type, number: number) => {
-  const task = night.tasks[number - 1]!;
-  return [
-    `${task.title}\n\n${task.text}`,
-    "You are working unattended, in a worktree and branch made for this task. Commit your work on that branch. Do not push, merge or switch branches.",
-    `These commands must pass on your commit, in a clean checkout:\n${[...night.setup, ...task.checks].join("\n")}`,
-    `Do not change existing tests, CI files, agent instructions, test or build settings, or the scripts in package.json${task.mayChange?.length ? `, except: ${task.mayChange.join(", ")}` : ""}. New test files are welcome.`,
-    'When you are done, submit status "done" with your commit. If you cannot do the task without an answer, submit "blocked" with the question in `note`. If an existing test is wrong, submit "tests_look_wrong" and say why in `note`.',
-  ].join("\n\n");
-};
 
 /** The agent's word counts for nothing: the commit is read from Git and checked from scratch. */
 const check = (
   night: typeof Night.Type,
-  runId: string,
-  number: number,
-  from: string,
-  reported: string | undefined,
-  deadline: number,
+  input: {
+    readonly key: string;
+    readonly number: number;
+    /** What the task started from, and the commit the last round left. */
+    readonly from: string;
+    readonly before: string | undefined;
+    readonly reported: string | undefined;
+    readonly leftMs: number;
+    readonly nightEnd: number;
+  },
 ) =>
   Effect.gen(function* () {
+    const started = Date.now();
     const { project, limits } = night;
-    const branch = branchOf(night.date, number);
-    const task = night.tasks[number - 1]!;
-    const worktree = yield* promised(() => worktreeOf(project, branch));
-    const allowed = yield* agentCheck(night, worktree ?? project);
-    if (!allowed.ok) return refuse(allowed.reason);
+    const { from, reported } = input;
+    const branch = branchOf(night.date, input.number);
+    const task = night.tasks[input.number - 1]!;
     const tip = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
-    if (tip === undefined) return refuse(`There is no branch ${branch}.`);
-    if (tip === from) return refuse("Nothing was committed.");
+    const park = (reason: string) => ({
+      ok: false,
+      tip,
+      reason,
+      ms: Date.now() - started,
+    });
+    const fixable = (reason: string, failure: string) => ({ ...park(reason), failure });
+    const worktree = yield* promised(() => worktreeOf(project, branch));
+    const allowed = yield* agentCheck(night, night.builder, worktree ?? project);
+    if (!allowed.ok) return park(allowed.reason);
+    if (tip === undefined) return park(`There is no branch ${branch}.`);
+    if (input.before !== undefined && tip === input.before) {
+      return park("The fix made no new commit.");
+    }
+    if (tip === from) return park("Nothing was committed.");
     if (!(yield* promised(() => descendsFrom(project, tip, from)))) {
-      return refuse(`${branch} no longer descends from the commit the task started on.`);
+      return park(`${branch} no longer descends from the commit the task started on.`);
     }
     if (reported !== undefined && (yield* promised(() => commitOf(project, reported))) !== tip) {
-      return refuse(`The agent reported ${reported}, but ${branch} is at ${tip}.`);
+      return park(`The agent reported ${reported}, but ${branch} is at ${tip}.`);
     }
-    const changed = yield* promised(() =>
-      protectedChanges({
-        cwd: project,
-        base: from,
-        commit: tip,
-        mayChange: task.mayChange ?? [],
-      }),
-    );
-    if (changed.length > 0) return refuse(`Changed protected files: ${changed.join(", ")}`);
+    // Before anything that a builder could be sent back for: a key goes to no agent.
     const scan = yield* secrets.scan({ cwd: project, commit: tip, remote: night.remote });
     if (!scan.ok) {
       const where =
         "matches" in scan
           ? ` ${scan.matches.map((m) => `${m.type} in ${m.file ?? "a commit message"}:${m.line}`).join(", ")}`
           : "";
-      return refuse(`${scan.reason}${where}`);
+      return park(`${scan.reason}${where}`);
     }
-    const now = Date.now();
+    const changed = yield* promised(() =>
+      protectedChanges({ cwd: project, base: from, commit: tip, mayChange: task.mayChange ?? [] }),
+    );
+    if (changed.length > 0) {
+      const reason = `Changed protected files: ${cut(changed.join(", "), 2_000)}`;
+      return fixable(reason, reason);
+    }
     const failed = yield* Effect.interruptible(
       promised((signal) =>
         runClean({
           repo: project,
           commit: tip,
-          key: `${runId}/check-${number}`,
+          key: input.key,
           commands: [...night.setup, ...task.checks],
           commandMs: limits.checkMinutes * MINUTE,
-          totalMs: Math.min((limits.taskMinutes - limits.turnMinutes) * MINUTE, deadline - now),
+          totalMs: Math.min(input.leftMs, input.nightEnd - Date.now()),
           signal,
         }),
       ),
     );
-    if (failed !== undefined) return refuse(failed);
-    if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== tip) {
-      return refuse(`${branch} moved while it was being checked.`);
+    if (failed !== undefined) {
+      const held = yield* keyIn(input.key, failed);
+      // The first line is the command and how it failed; the rest is what it printed.
+      const which = failed.split("\n", 1)[0]!;
+      return held === undefined
+        ? fixable(failed, which)
+        : park(`${which} Output withheld. ${held}`);
     }
-    return { ok: true as const, commit: tip };
+    if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== tip) {
+      return park(`${branch} moved while it was being checked.`);
+    }
+    return { ok: true, tip, ms: Date.now() - started };
   });
+
+/** What the builder's worktree holds uncommitted, which a review must leave as it was. */
+const uncommitted = (project: string, branch: string) =>
+  promised(async () => {
+    const worktree = await worktreeOf(project, branch);
+    return worktree === undefined ? "" : git(worktree, "status", "--porcelain");
+  });
+
+/**
+ * Whether a finished turn of the reviewer is a review of `commit` to go by. It also puts the task
+ * branch back if it moved: nothing the reviewer makes may end up on it.
+ */
+const judgeReview = (
+  night: typeof Night.Type,
+  input: {
+    readonly key: string;
+    readonly number: number;
+    readonly commit: string;
+    readonly dirt: string;
+    readonly cwd: string;
+    readonly failed: string | undefined;
+    readonly review: (typeof Review)["Type"] | undefined;
+  },
+) =>
+  Effect.gen(function* () {
+    const { project } = night;
+    const { commit, review } = input;
+    const branch = branchOf(night.date, input.number);
+    const judged = (
+      reason: string | undefined,
+      findings: (typeof Reviewed)["Type"]["findings"],
+    ) => ({ now: Date.now(), reason, findings });
+    const none = (reason: string) => judged(reason, []);
+    const tip = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
+    if (tip !== commit) {
+      yield* promised(() =>
+        git(project, "update-ref", `refs/heads/${branch}`, commit, ...(tip ? [tip] : [])),
+      );
+      return none(
+        `${branch} moved during the review, to ${tip ?? "nothing"}. It was put back at ${commit}.`,
+      );
+    }
+    if ((yield* uncommitted(project, branch)) !== input.dirt) {
+      return none("Files in the builder's worktree changed during the review.");
+    }
+    if (review === undefined) return none(`No review: ${cut(input.failed ?? "it gave none")}`);
+    const allowed = yield* agentCheck(night, night.reviewer, input.cwd);
+    if (!allowed.ok) return none(`No review to go by. ${allowed.reason}`);
+    if (review.status === "blocked") {
+      return none(`The reviewer could not review it: ${cut(review.note ?? "no note")}`);
+    }
+    const read = review.commit;
+    if (read === undefined || (yield* promised(() => commitOf(project, read))) !== commit) {
+      return none(`The review is of ${read ?? "no commit"}, not of ${commit}.`);
+    }
+    if (review.findings === undefined) return none("The review gave no list of findings.");
+    const findings = trimFindings(review.findings);
+    const held = yield* keyIn(input.key, describeFindings(findings));
+    if (held !== undefined) return none(`The review was withheld. ${held}`);
+    return judged(undefined, findings);
+  });
+
+/** Room for one turn of `who`: a limit that resets before the night ends is waited out. */
+const roomFor = Effect.fnUntraced(function* (
+  night: typeof Night.Type,
+  who: Role,
+  /** Names the steps, apart for each turn asked for. */
+  name: string,
+  nightEnd: number,
+  and: Effect.Effect<string | undefined, Error, never> | undefined,
+) {
+  for (let tries = 1; ; tries++) {
+    const gate = yield* step(
+      `${name}-${tries}`,
+      {
+        returns: Schema.Struct({
+          now: Schema.Number,
+          ok: Schema.Boolean,
+          reason: Schema.optional(Schema.String),
+          resetsAt: Schema.optional(Schema.String),
+          /** The builder's uncommitted files before a review. */
+          dirt: Schema.optional(Schema.String),
+        }),
+      },
+      Effect.gen(function* () {
+        const room = yield* quotaCheck(night, who);
+        if (!room.ok) {
+          return { now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
+        }
+        if (and === undefined) return { now: Date.now(), ok: true };
+        // A reviewer has had no turn here yet when Codex cannot say what it enforces.
+        const allowed = yield* agentCheck(night, who, night.project);
+        if (!allowed.ok && !("notCheckedYet" in allowed)) {
+          return { now: Date.now(), ok: false, reason: allowed.reason };
+        }
+        const dirt = yield* and;
+        return { now: Date.now(), ok: true, dirt };
+      }),
+    );
+    if (gate.now >= nightEnd) {
+      return { over: `The night's ${night.limits.nightHours} hours were over.` };
+    }
+    if (gate.ok) return { now: gate.now, dirt: gate.dirt ?? "" };
+    const resetsAt = gate.resetsAt === undefined ? undefined : Date.parse(gate.resetsAt);
+    if (resetsAt === undefined) return { parked: gate.reason ?? "No room for a turn." };
+    if (resetsAt + 2 * MINUTE >= nightEnd || tries > 3) {
+      return { over: gate.reason ?? "Out of quota." };
+    }
+    yield* sleep(`${name}-${tries}-wait`, Math.max(MINUTE, resetsAt + 2 * MINUTE - gate.now));
+  }
+});
+
+/**
+ * One task: build, then check and review, with up to two fix rounds in the builder's own thread.
+ * `over` is set when the night has no room left, for this task or any after it.
+ */
+const runTask = Effect.fnUntraced(function* (
+  night: typeof Night.Type,
+  run: { readonly id: string },
+  number: number,
+  from: string,
+  nightEnd: number,
+) {
+  const { limits, project } = night;
+  const task = night.tasks[number - 1]!;
+  const branch = branchOf(night.date, number);
+  const about = { task: number, title: task.title };
+  let thread: { readonly threadId: string } | undefined;
+  let rounds = 0;
+  let spent = 0;
+  let before: string | undefined;
+  let feedback: string | undefined;
+  /** Why the last commit went back to the builder. */
+  let sentBack = "";
+  const failures = new Set<string>();
+
+  const kept = () =>
+    thread === undefined ? about : { ...about, branch, threadId: thread.threadId, rounds };
+  const parked = (reason: string, over?: string) => ({
+    outcome: { ...kept(), status: "parked" as const, reason },
+    over,
+  });
+  /** What one turn may take: of the turn's limit, the task's time and the night's. */
+  const turnMs = (now: number) =>
+    Math.min(limits.turnMinutes * MINUTE, limits.taskMinutes * MINUTE - spent, nightEnd - now);
+  const outOfTime = `The task's ${limits.taskMinutes} minutes were used up.`;
+
+  for (;;) {
+    const suffix = rounds === 0 ? `${number}` : `${number}-${rounds}`;
+    const room = yield* roomFor(night, night.builder, `gate-${suffix}`, nightEnd, undefined);
+    if (room.over !== undefined) {
+      return thread === undefined
+        ? { outcome: { ...about, status: "not_run" as const, reason: room.over }, over: room.over }
+        : parked(`${room.over} ${sentBack}`.trim(), room.over);
+    }
+    if (room.parked !== undefined) return parked(room.parked);
+    if (turnMs(room.now!) <= 0) return parked(outOfTime);
+
+    const built = yield* agent.try(rounds === 0 ? `build-${number}` : `fix-${suffix}`, {
+      returns: Built,
+      timeout: turnMs(room.now!),
+      limitWaits: 3,
+      ...(thread === undefined
+        ? {
+            brief: buildBrief(night.setup, task),
+            model: night.builder,
+            project,
+            title: `Overnight ${number}: ${task.title}`,
+            workspace: { type: "worktree" as const, baseRef: from, branch },
+            runtimeMode: "auto" as const,
+          }
+        : { brief: feedback!, thread }),
+    });
+    thread = built.thread ?? thread;
+    const turned = yield* step(
+      `built-${suffix}`,
+      { returns: Schema.Number },
+      Effect.sync(() => Date.now()),
+    );
+    spent += Math.max(0, turned - room.now! - (built.waitedMs ?? 0));
+    if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
+    if (built.value.status !== "done") {
+      return parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
+    }
+
+    const checking = yield* step.try(
+      `check-${suffix}`,
+      { returns: Checked },
+      check(night, {
+        key: `${run.id}/check-${suffix}`,
+        number,
+        from,
+        before,
+        reported: built.value.commit,
+        leftMs: limits.taskMinutes * MINUTE - spent,
+        nightEnd,
+      }),
+    );
+    if (checking.outcome === "failed") return parked(checking.reason);
+    const checkedAt = checking.value;
+    spent += checkedAt.ms;
+    before = checkedAt.tip;
+    if (!checkedAt.ok) {
+      const reason = checkedAt.reason!;
+      if (checkedAt.failure === undefined) return parked(reason);
+      if (failures.has(checkedAt.failure)) {
+        return parked(`The same check failed twice. ${reason}`);
+      }
+      if (rounds === FIX_ROUNDS) return parked(reason);
+      failures.add(checkedAt.failure);
+      feedback = fixBrief("checks", reason);
+      sentBack = reason;
+      rounds++;
+      continue;
+    }
+
+    const commit = checkedAt.tip!;
+    const turn = `${number}-${rounds}`;
+    const reviewing = yield* roomFor(
+      night,
+      night.reviewer,
+      `review-gate-${turn}`,
+      nightEnd,
+      uncommitted(project, branch),
+    );
+    if (reviewing.over !== undefined) {
+      return parked(`No review. ${reviewing.over}`, reviewing.over);
+    }
+    if (reviewing.parked !== undefined) return parked(`No review. ${reviewing.parked}`);
+    if (turnMs(reviewing.now!) <= 0) return parked(`No review. ${outOfTime}`);
+    // A branch of its own, so nothing it commits lands on the task's.
+    const reading = `overnight-review/${night.date}-${turn}-${run.id.slice(0, 8)}`;
+    const review = yield* agent.try(`review-${turn}`, {
+      brief: reviewBrief(task, from, commit),
+      returns: Review,
+      model: night.reviewer,
+      project,
+      title: `Overnight ${number} review: ${task.title}`,
+      workspace: { type: "worktree", baseRef: commit, branch: reading },
+      runtimeMode: "auto",
+      timeout: turnMs(reviewing.now!),
+      limitWaits: 3,
+    });
+    const judged = yield* step.try(
+      `reviewed-${turn}`,
+      { returns: Reviewed },
+      Effect.gen(function* () {
+        const cwd = yield* promised(() => worktreeOf(project, reading));
+        return yield* judgeReview(night, {
+          key: `${run.id}/reviewed-${turn}`,
+          number,
+          commit,
+          dirt: reviewing.dirt!,
+          cwd: cwd ?? project,
+          failed: review.outcome === "failed" ? review.reason : undefined,
+          review: review.outcome === "done" ? review.value : undefined,
+        });
+      }),
+    );
+    if (judged.outcome === "failed") return parked(judged.reason);
+    spent += Math.max(0, judged.value.now - reviewing.now! - (review.waitedMs ?? 0));
+    if (judged.value.reason !== undefined) return parked(judged.value.reason);
+
+    const blocking = judged.value.findings.filter((finding) => finding.blocking);
+    const open = judged.value.findings.filter((finding) => !finding.blocking);
+    if (blocking.length === 0) {
+      return {
+        outcome: { ...kept(), status: "reviewed" as const, commit, findings: open },
+        over: undefined,
+      };
+    }
+    const problems = describeFindings(blocking);
+    if (rounds === FIX_ROUNDS) {
+      const done = parked(`The review still blocks it.\n${cut(problems, 2_000)}`);
+      return { ...done, outcome: { ...done.outcome, findings: open } };
+    }
+    feedback = fixBrief("review", problems);
+    sentBack = `The review blocked it.\n${cut(problems, 2_000)}`;
+    rounds++;
+  }
+});
 
 export default workflow(
   "overnight",
@@ -380,13 +708,13 @@ export default workflow(
     const nightEnd = startedAt + limits.nightHours * HOUR;
 
     const tasks: Array<typeof Outcome.Type> = [];
-    const checked = new Map<number, string>();
+    const reviewed = new Map<number, string>();
     let over: string | undefined;
     for (const [index, task] of night.tasks.entries()) {
       const number = index + 1;
       const about = { task: number, title: task.title };
       const needed = task.needs?.[0];
-      if (needed !== undefined && !checked.has(needed)) {
+      if (needed !== undefined && !reviewed.has(needed)) {
         tasks.push({ ...about, status: "skipped", reason: `Needs task ${needed}.` });
         continue;
       }
@@ -394,113 +722,14 @@ export default workflow(
         tasks.push({ ...about, status: "not_run", reason: over });
         continue;
       }
-
-      // Room for a turn: a limit that resets before the night ends is waited out.
-      let turnMs = 0;
-      let parked: string | undefined;
-      for (let tries = 1; turnMs === 0; tries++) {
-        const gate = yield* step(
-          `gate-${number}-${tries}`,
-          {
-            returns: Schema.Struct({
-              now: Schema.Number,
-              ok: Schema.Boolean,
-              reason: Schema.optional(Schema.String),
-              resetsAt: Schema.optional(Schema.String),
-            }),
-          },
-          Effect.gen(function* () {
-            const room = yield* quotaCheck(night);
-            const now = Date.now();
-            return room.ok
-              ? { now, ok: true }
-              : { now, ok: false, reason: room.reason, resetsAt: room.resetsAt };
-          }),
-        );
-        if (gate.now >= nightEnd) {
-          over = `The night's ${limits.nightHours} hours were over.`;
-          break;
-        }
-        if (gate.ok) {
-          turnMs = Math.min(limits.turnMinutes * MINUTE, nightEnd - gate.now);
-          break;
-        }
-        const resetsAt = gate.resetsAt === undefined ? undefined : Date.parse(gate.resetsAt);
-        if (resetsAt === undefined) {
-          parked = gate.reason;
-          break;
-        }
-        if (resetsAt + 2 * MINUTE >= nightEnd || tries > 3) {
-          over = gate.reason ?? "Out of quota.";
-          break;
-        }
-        yield* sleep(
-          `quota-${number}-${tries}`,
-          Math.max(MINUTE, resetsAt + 2 * MINUTE - gate.now),
-        );
-      }
-      if (turnMs === 0) {
-        tasks.push(
-          parked === undefined
-            ? { ...about, status: "not_run", reason: over }
-            : { ...about, status: "parked", reason: parked },
-        );
-        continue;
-      }
-
-      const from = needed === undefined ? night.base : checked.get(needed)!;
-      const branch = branchOf(night.date, number);
-      const built = yield* agent.try(`build-${number}`, {
-        brief: brief(night, number),
-        returns: Built,
-        model: night.builder,
-        project,
-        title: `Overnight ${number}: ${task.title}`,
-        workspace: { type: "worktree", baseRef: from, branch },
-        runtimeMode: "auto",
-        timeout: turnMs,
-        limitWaits: 3,
-      });
-      const kept = {
-        ...about,
-        branch,
-        ...(built.thread === undefined ? {} : { threadId: built.thread.threadId }),
-      };
-      if (built.outcome === "failed") {
-        tasks.push({ ...kept, status: "parked", reason: built.reason });
-        continue;
-      }
-      if (built.value.status !== "done") {
-        tasks.push({
-          ...kept,
-          status: "parked",
-          reason: `${built.value.status}: ${built.value.note ?? "no note"}`,
-        });
-        continue;
-      }
-      const result = yield* step.try(
-        `check-${number}`,
-        {
-          returns: Schema.Union([
-            Schema.Struct({ ok: Schema.Literal(true), commit: Schema.String }),
-            Schema.Struct({ ok: Schema.Literal(false), reason: Schema.String }),
-          ]),
-        },
-        check(night, run.id, number, from, built.value.commit, nightEnd),
-      );
-      // Review and fix rounds go here (3.7 PR 4): until then a failed check parks the task.
-      if (result.outcome === "failed" || !result.value.ok) {
-        const reason =
-          result.outcome === "failed"
-            ? result.reason
-            : (result.value as { readonly reason: string }).reason;
-        tasks.push({ ...kept, status: "parked", reason });
-        continue;
-      }
-      checked.set(number, result.value.commit);
-      tasks.push({ ...kept, status: "checked", commit: result.value.commit });
+      const from = needed === undefined ? night.base : reviewed.get(needed)!;
+      const done = yield* runTask(night, run, number, from, nightEnd);
+      over = done.over;
+      tasks.push(done.outcome);
+      if (done.outcome.status === "reviewed") reviewed.set(number, done.outcome.commit);
     }
-    // Combining the checked branches goes here (3.7 PR 5).
+    // Combining the reviewed branches goes here (3.7 PR 5), with the commit link and the check
+    // that `main` did not move.
     return { trial: night.trial, base: night.base, pushed: false as const, tasks };
   }),
 );

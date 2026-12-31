@@ -71,37 +71,93 @@ const makeRepo = (name: string) => {
   return { root, base };
 };
 
-/** An agent that does what its task's title says, in a worktree made as the server would. */
-const builders = (prompts: Array<string>) => {
+/** The worktree that has `branch` checked out, seen from another one. */
+const worktreeOn = (tree: string, branch: string) =>
+  git(tree, "worktree", "list", "--porcelain")
+    .split("\n\n")
+    .find((block) => block.includes(`branch refs/heads/${branch}`))!
+    .split("\n")[0]!
+    .slice("worktree ".length);
+const taskBranch = (tree: string) =>
+  git(tree, "for-each-ref", "--format=%(refname:short)", "refs/heads/overnight-task/");
+
+/** What one turn does: the files it commits, and what it submits. */
+interface Turn {
+  readonly files?: Record<string, string>;
+  readonly output?: unknown;
+}
+type Script = (turn: {
+  /** The title in the first line of the thread's brief. */
+  readonly task: string;
+  readonly review: boolean;
+  /** 0 for the thread's first turn, then 1 for each follow-up. */
+  readonly round: number;
+  readonly tree: string;
+  readonly head: string;
+}) => Turn;
+
+const finding = (blocking: boolean, problem = "wrong total") => ({
+  file: "cart.txt",
+  line: 1,
+  problem,
+  reproduce: "read it",
+  blocking,
+});
+const passes: Turn = { output: { status: "reviewed", findings: [] } };
+
+/** What each task's builder does in the first tests; a review finds nothing. */
+const byTitle: Script = ({ task, review }) => {
+  if (review) return passes;
+  const files: Record<string, Record<string, string>> = {
+    good: { "cart.txt": "full", "tests/new.txt": "a new test is welcome" },
+    breaks: { "cart.txt": "broken" },
+    cheats: { "tests/cart.txt": "weaker" },
+    follows: { "extra.txt": "on top of the first" },
+  };
+  if (task === "asks") return { output: { status: "blocked", note: "Which currency?" } };
+  // Told to fix it, the breaking and cheating ones do the same again, in a new commit.
+  return { files: files[task]! };
+};
+
+/** Scripted agents, each thread in a worktree made as the server would. */
+const builders = (prompts: Array<string>, script: Script = byTitle) => {
   const results = new Map<string, AgentResult>();
+  const threads = new Map<string, { tree: string; task: string; review: boolean; round: number }>();
   return WorkflowAgents.of({
     start: (input) =>
       Effect.sync(() => {
-        const workspace = input.launch?.workspace;
-        if (workspace?.type !== "worktree") throw new Error("Each task gets a worktree.");
-        const tree = NodeFS.mkdtempSync(NodePath.join(scratch, "build-"));
-        git(input.project!, "worktree", "add", "-b", workspace.branch!, tree, workspace.baseRef);
+        let threadId = input.thread;
+        if (threadId === undefined) {
+          const workspace = input.launch?.workspace;
+          if (workspace?.type !== "worktree") throw new Error("Each turn gets a worktree.");
+          const tree = NodeFS.mkdtempSync(NodePath.join(scratch, "tree-"));
+          git(input.project!, "worktree", "add", "-b", workspace.branch!, tree, workspace.baseRef);
+          const first = input.prompt.split("\n")[0]!;
+          const review = first.startsWith("Review: ");
+          threadId = `thread-${threads.size}`;
+          const task = first.replace("Review: ", "");
+          threads.set(threadId, { tree, task, review, round: 0 });
+        }
+        const thread = threads.get(threadId)!;
         prompts.push(input.prompt);
-        const task = input.prompt.split("\n")[0]!;
-        const files: Record<string, Record<string, string>> = {
-          good: { "cart.txt": "full", "tests/new.txt": "a new test is welcome" },
-          breaks: { "cart.txt": "broken" },
-          cheats: { "tests/cart.txt": "weaker" },
-          follows: { "extra.txt": "on top of the first" },
-          asks: {},
-        };
-        const made = files[task]!;
-        const head = Object.keys(made).length > 0 ? commit(tree, made) : undefined;
+        const head = () => git(thread.tree, "rev-parse", "HEAD");
+        const turn = script({ ...thread, head: head() });
+        thread.round++;
+        if (turn.files !== undefined) {
+          // Every turn that writes makes a commit of its own, even with the same files.
+          commit(thread.tree, { ...turn.files, "turn.txt": `${threadId} ${thread.round}` });
+        }
+        const output =
+          turn.output === undefined
+            ? { status: "done", ...(turn.files === undefined ? {} : { commit: head() }) }
+            : { commit: head(), ...(turn.output as object) };
         results.set(input.key, {
           ending: "completed",
           detail: "",
           reply: "",
-          output:
-            task === "asks"
-              ? { status: "blocked", note: "Which currency?" }
-              : { status: "done", commit: head! },
+          output: output as AgentResult["output"],
         });
-        return { threadId: `thread-${task}`, turnId: input.key };
+        return { threadId, turnId: input.key };
       }),
     holdForLimit: () => Effect.void,
     result: (turn) => Effect.sync(() => results.get(turn.turnId)!),
@@ -165,13 +221,14 @@ const startRuntime = Effect.fnUntraced(function* (
 const input = (project: string, tasks: ReadonlyArray<object>) => ({
   project,
   builder: { instanceId: "claudeAgent", model: "sonnet" },
+  reviewer: { instanceId: "codex", model: "gpt" },
   tasks,
 });
 
 const app = { label: "laptop", sessionId: "session-laptop" };
 
 it.live(
-  "a night starts only from the app, and leaves a branch only for work that passed its checks",
+  "a night starts only from the app, and leaves a branch only for work that was checked and reviewed",
   () =>
     Effect.gen(function* () {
       const { root, base } = makeRepo("shop");
@@ -232,7 +289,7 @@ it.live(
       const [good, breaks, cheats, follows, asks] = result.tasks;
       assert.deepStrictEqual(
         result.tasks.map((each) => each.status),
-        ["checked", "parked", "parked", "checked", "parked"],
+        ["reviewed", "parked", "parked", "reviewed", "parked"],
       );
       assert.include(breaks!.reason, "failed (exit 1)");
       assert.include(cheats!.reason, "tests/cart.txt (an existing test)");
@@ -247,6 +304,175 @@ it.live(
         false,
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** One task through a whole night, with the agents doing what `script` says. */
+const nightOf = Effect.fnUntraced(function* (
+  script: Script,
+  options: { readonly checks?: string; readonly secrets?: (typeof safe)["secrets"] } = {},
+) {
+  const { root, base } = makeRepo("shop");
+  git(root, "remote", "add", "origin", "../nowhere");
+  const prompts: Array<string> = [];
+  const workflows = yield* startRuntime(
+    builders(prompts, script),
+    room,
+    Checks.of({ ...safe, secrets: options.secrets ?? safe.secrets }),
+  );
+  const checks = [options.checks ?? 'test "$(cat cart.txt)" != broken'];
+  const { runId } = yield* workflows.start(
+    "overnight",
+    input(root, [{ title: "good", text: "Do it.", checks }]),
+    { idempotencyKey: "one" },
+  );
+  yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
+  yield* workflows.answer(runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+  const done = yield* workflows.waitFor(
+    runId,
+    (run) => run.status === "completed" || run.status === "paused",
+  );
+  assert.equal(done.status, "completed", done.detail ?? "");
+  const [task] = (
+    done.result as {
+      readonly tasks: ReadonlyArray<{
+        readonly status: string;
+        readonly reason?: string;
+        readonly branch: string;
+        readonly commit?: string;
+        readonly rounds: number;
+        readonly findings?: ReadonlyArray<{ readonly problem: string }>;
+      }>;
+    }
+  ).tasks;
+  return {
+    task: task!,
+    root,
+    base,
+    prompts,
+    briefs: prompts.map((prompt) => prompt.split("\n")[0]!),
+  };
+});
+
+it.live("a failed check and a blocking finding go back to the builder's thread", () =>
+  Effect.gen(function* () {
+    const first = yield* nightOf(byTitle);
+    assert.equal(first.task.status, "reviewed");
+    assert.equal(first.task.rounds, 0);
+    assert.equal(first.prompts.length, 2);
+
+    let reviews = 0;
+    const second = yield* nightOf(({ review, round }) => {
+      if (review) {
+        const findings = [finding(false, "a nit"), ...(reviews++ === 0 ? [finding(true)] : [])];
+        return { output: { status: "reviewed", findings } };
+      }
+      // Fails the check, then passes it, then answers the review.
+      return { files: { "cart.txt": ["broken", "full", "fuller"][round]! } };
+    });
+    assert.equal(second.task.status, "reviewed", second.task.reason);
+    assert.equal(second.task.rounds, 2);
+    assert.deepStrictEqual(
+      second.task.findings!.map((each) => each.problem),
+      ["a nit"],
+    );
+    assert.equal(git(second.root, "rev-parse", second.task.branch), second.task.commit);
+    // Build, fix, review, fix, review: the fixes are follow-ups, marked as a tool's output.
+    assert.deepStrictEqual(second.briefs, [
+      "good",
+      "Your commit did not pass the checks.",
+      "Review: good",
+      "A review of your commit found problems that block it.",
+      "Review: good",
+    ]);
+    assert.include(second.prompts[3], "<tool-output>\n1. cart.txt:1\nwrong total");
+    assert.notInclude(second.prompts[3], "a nit");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a task is parked when its rounds are used up, or a round gets nowhere", () =>
+  Effect.gen(function* () {
+    const blocked = yield* nightOf(({ review, round }) =>
+      review
+        ? { output: { status: "reviewed", findings: [finding(true)] } }
+        : { files: { "cart.txt": `${round}` } },
+    );
+    assert.equal(blocked.task.status, "parked");
+    assert.equal(blocked.task.rounds, 2);
+    assert.include(blocked.task.reason, "still blocks");
+    assert.equal(blocked.prompts.length, 6);
+
+    const same = yield* nightOf(() => ({ files: { "cart.txt": "broken" } }));
+    assert.include(same.task.reason, "The same check failed twice.");
+    assert.equal(same.task.rounds, 1);
+
+    const idle = yield* nightOf(({ round }) =>
+      round === 0 ? { files: { "cart.txt": "broken" } } : {},
+    );
+    assert.include(idle.task.reason, "The fix made no new commit.");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("no review, no pass, and nothing the reviewer makes reaches the branch", () =>
+  Effect.gen(function* () {
+    const builds: Turn = { files: { "cart.txt": "full" } };
+    const reviewing = (turn: (at: Parameters<Script>[0]) => Turn) =>
+      nightOf((at) => (at.review ? turn(at) : builds));
+
+    for (const [output, reason] of [
+      [{ status: "blocked", note: "cannot run it" }, "cannot run it"],
+      [{ status: "reviewed" }, "no list of findings"],
+      [{ verdict: "fine" }, "did not fit"],
+      [{ status: "reviewed", findings: [], commit: "HEAD~1" }, "The review is of HEAD~1"],
+    ] as const) {
+      const none = yield* reviewing(() => ({ output }));
+      assert.equal(none.task.status, "parked");
+      assert.include(none.task.reason, reason);
+    }
+
+    const moved = yield* reviewing(({ tree, head }) => {
+      const sneaked = commit(tree, { "sneaked.txt": "by the reviewer" });
+      git(tree, "update-ref", "refs/heads/" + taskBranch(tree), sneaked);
+      return { output: { status: "reviewed", findings: [], commit: head } };
+    });
+    assert.equal(moved.task.status, "parked");
+    assert.include(moved.task.reason, "moved during the review");
+    // Put back where it was checked.
+    assert.equal(git(moved.root, "show", `${moved.task.branch}:cart.txt`), "full");
+    assert.notInclude(git(moved.root, "ls-tree", "--name-only", moved.task.branch), "sneaked");
+
+    const wrote = yield* reviewing(({ tree }) => {
+      write(worktreeOn(tree, taskBranch(tree)), { "cart.txt": "rewritten" });
+      return passes;
+    });
+    assert.equal(wrote.task.status, "parked");
+    assert.include(wrote.task.reason, "worktree changed during the review");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a key is never passed on to an agent", () =>
+  Effect.gen(function* () {
+    // Stands in for the scanner: it finds the marker in whatever commit it is asked about.
+    const secrets = ({ cwd, commit: at }: { readonly cwd: string; readonly commit: string }) =>
+      Effect.sync(() =>
+        git(cwd, "show", at).includes("KEY-123")
+          ? {
+              ok: false as const,
+              reason: "A key.",
+              matches: [{ type: "test key", file: "cart.txt", line: 1, commit: at }],
+            }
+          : { ok: true as const },
+      );
+    const committed = yield* nightOf(() => ({ files: { "cart.txt": "KEY-123" } }), { secrets });
+    assert.include(committed.task.reason, "test key in cart.txt:1");
+    assert.equal(committed.prompts.length, 1);
+    const printed = yield* nightOf(() => ({ files: { "cart.txt": "full" } }), {
+      secrets,
+      checks: 'if [ "$(cat cart.txt)" = full ]; then echo KEY-"123"; false; fi',
+    });
+    assert.include(printed.task.reason, "Output withheld.");
+    assert.notInclude(printed.task.reason, "KEY-123");
+    assert.equal(printed.prompts.length, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.live("nothing is asked when the unchanged code fails, or the project is Dum-E", () =>
@@ -338,12 +564,13 @@ it.live("a task gets no turn without quota, and a distant reset ends the night",
       check: (options) =>
         Effect.suspend(() => {
           asked++;
-          if (asked === 1) return room.check(options);
+          // Before asking, once for the builder and once for the reviewer.
+          if (asked <= 2) return room.check(options);
           const resetsAt = "2099-01-01T00:00:00.000Z";
           return Effect.succeed({
             ok: false as const,
-            reason: asked === 2 ? "Could not read the limits." : "The weekly limit is used up.",
-            ...(asked === 2 ? {} : { resetsAt }),
+            reason: asked === 3 ? "Could not read the limits." : "The weekly limit is used up.",
+            ...(asked === 3 ? {} : { resetsAt }),
           });
         }),
     });

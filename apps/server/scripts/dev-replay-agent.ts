@@ -246,6 +246,8 @@ function permissionRejectedToolCallId(request: LogicalFrame, answer: unknown): s
 }
 
 const WORKER = { id: "worker", name: "Worker" };
+// The Worker under another name, for a workflow that wants a second model to review.
+const REVIEWER = { id: "reviewer", name: "Reviewer" };
 const WORKER_SCRIPT = ".dume-worker.json";
 const WORKER_STATE = ".dume-worker-state";
 
@@ -480,7 +482,7 @@ function runAgent(): void {
   const defaultScenario = scenarios[0]!;
   const models: ReadonlyArray<{ readonly id: string; readonly name: string }> = PROTOCOL_V2
     ? scenarios
-    : [...scenarios, WORKER];
+    : [...scenarios, WORKER, REVIEWER];
   const turnsByScenario = new Map<string, ReadonlyArray<ReplayTurn>>();
   const loadTurns = (scenarioId: string) => {
     const cached = turnsByScenario.get(scenarioId);
@@ -693,7 +695,7 @@ function runAgent(): void {
             data: { resetsAt: new Date(Date.now() + 2 * 60_000).toISOString() },
           });
         }
-        if (session.model === WORKER.id) {
+        if (session.model === WORKER.id || session.model === REVIEWER.id) {
           const controller = new AbortController();
           session.cancel = () => controller.abort();
           try {
