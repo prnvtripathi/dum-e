@@ -179,7 +179,11 @@ import type {
   ProviderUserInputAnswers,
 } from "@dume/contracts/providerPolicy";
 import type { ProviderRuntimeModeLimitReason } from "@dume/contracts/server";
-import { ClaudeSettings, resolveIdleCompaction } from "@dume/contracts/settings";
+import {
+  ClaudeSettings,
+  DEFAULT_SERVER_SETTINGS,
+  resolveIdleCompaction,
+} from "@dume/contracts/settings";
 
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure note filter.
@@ -250,6 +254,8 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { makeClaudeDenyListHook } from "../../denyList/claudeHook.ts";
+import { gitBranches } from "../../denyList/gitBranches.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@dume/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@dume/provider-core/server/processGroup";
@@ -3137,6 +3143,8 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  /** Dum-E's deny list. A hook, so no permission mode, launch argument or setting skips it. */
+  readonly denyListHook?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -3309,9 +3317,12 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(browserInstructions || input.onStop !== undefined
+    ...(browserInstructions || input.onStop !== undefined || input.denyListHook !== undefined
       ? {
           hooks: {
+            ...(input.denyListHook === undefined
+              ? {}
+              : { PreToolUse: [{ hooks: [input.denyListHook] }] }),
             ...(browserInstructions
               ? {
                   SubagentStart: [
@@ -7341,6 +7352,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
+  const serverConfig = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerConfig.ServerConfig),
+  );
+  const denyListContext = yield* Effect.context<never>();
+  const denyListHook = makeClaudeDenyListHook({
+    readGroups: () =>
+      Effect.runPromiseWith(denyListContext)(
+        Option.isSome(serverSettings)
+          ? Effect.map(serverSettings.value.getSettings, (settings) => settings.denyList)
+          : Effect.succeed(DEFAULT_SERVER_SETTINGS.denyList),
+      ),
+    facts: {
+      homeDir: adapterOptions.environment.HOME ?? hostHome,
+      stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
+      ...gitBranches,
+    },
+    onError: (cause) =>
+      Effect.runForkWith(denyListContext)(
+        Effect.logError("Claude deny list check failed", { cause }),
+      ),
+  });
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
@@ -17581,6 +17613,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            denyListHook,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),

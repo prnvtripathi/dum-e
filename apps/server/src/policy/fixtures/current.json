@@ -299,6 +299,16 @@
       },
       "locked": true
     },
+    "denyList": {
+      "value": {
+        "force-push": true,
+        "protected-branches": true,
+        "destroy-infrastructure": true,
+        "credential-files": true,
+        "agent-rules": true
+      },
+      "locked": true
+    },
     "storageCleanup": {
       "value": {
         "worktreeKeepWhen": "uncommitted-changes",

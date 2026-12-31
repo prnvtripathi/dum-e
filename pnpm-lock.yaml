@@ -565,6 +565,9 @@ importers:
       tldts:
         specifier: 'catalog:'
         version: 7.4.2
+      unbash:
+        specifier: ^5.0.0
+        version: 5.0.0
       undici:
         specifier: 8.12.4
         version: 8.12.4

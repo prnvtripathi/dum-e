@@ -11,6 +11,7 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -73,6 +74,31 @@ describe("storage cleanup settings", () => {
     expect(() =>
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "unknown" } }),
     ).toThrow();
+  });
+});
+
+describe("deny list settings", () => {
+  const everything = {
+    "force-push": true,
+    "protected-branches": true,
+    "destroy-infrastructure": true,
+    "credential-files": true,
+    "agent-rules": true,
+  };
+
+  it("turns every group on for an existing settings file", () => {
+    expect(decodeServerSettings({}).denyList).toEqual(everything);
+    expect(decodeServerSettings({ denyList: { "agent-rules": false } }).denyList).toEqual({
+      ...everything,
+      "agent-rules": false,
+    });
+  });
+
+  it("changes one switch at a time and has no per-project override", () => {
+    expect(decodeServerSettingsPatch({ denyList: { "force-push": false } }).denyList).toEqual({
+      "force-push": false,
+    });
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).not.toContain("denyList");
   });
 });
 
