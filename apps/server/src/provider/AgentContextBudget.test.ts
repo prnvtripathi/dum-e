@@ -23,6 +23,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as DenyList from "../denyList/DenyList.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -181,6 +182,7 @@ const layerSecrets = Layer.mergeAll(
 
 const layerIdentityAndStores = Layer.mergeAll(
   ServerEnvironment.layer,
+  DenyList.layer,
   AssetSigner.layer,
   DocumentText.layer,
   EnvironmentThemeService.layer,
