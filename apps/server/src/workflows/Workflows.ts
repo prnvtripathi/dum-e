@@ -150,6 +150,8 @@ export class Workflows extends Context.Service<
     >;
     readonly list: (filter?: {
       readonly status?: WorkflowStore.WorkflowRunStatus;
+      /** Only runs of this workflow, as one page: give `limit` or `before` with it. */
+      readonly workflow?: string;
       /** Only runs their workflow tagged with this. */
       readonly tag?: string;
       /** Only runs about this: their subject's web address, or its key, such as a thread id. */

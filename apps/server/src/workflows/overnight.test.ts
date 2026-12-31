@@ -14,6 +14,7 @@ import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { afterAll } from "vite-plus/test";
 
 import { question } from "../../../../workflows/overnight/prompts.ts";
@@ -29,10 +30,14 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
+import * as NightReport from "./NightReport.ts";
 import { Quota } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
+import * as WorkflowReads from "./WorkflowReads.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -186,7 +191,7 @@ const safe = Checks.of({
   secrets: () => Effect.succeed({ ok: true as const }),
 });
 
-const startRuntime = Effect.fnUntraced(function* (
+const nightRuntime = Effect.fnUntraced(function* (
   agents: WorkflowAgents["Service"],
   quota = room,
   checks = safe,
@@ -207,23 +212,25 @@ const startRuntime = Effect.fnUntraced(function* (
     ),
     database,
   );
-  const context = yield* Layer.build(
-    Layer.effectContext(
-      WorkflowRuntime.make(
-        Effect.succeed((definitions, before) =>
-          WorkflowEngine.layer(definitions, undefined, before).pipe(
-            Layer.provide(Layer.succeed(WorkflowAgents, agents)),
-            Layer.provide(Layer.succeed(Quota, quota)),
-            Layer.provide(Layer.succeed(Checks, checks)),
-            Layer.provide(database),
-            Layer.provide(NodeCrypto.layer),
-          ),
-        ),
-        NIGHT,
-        Effect.succeed(true),
+  const runtime = WorkflowRuntime.make(
+    Effect.succeed((definitions, before) =>
+      WorkflowEngine.layer(definitions, undefined, before).pipe(
+        Layer.provide(Layer.succeed(WorkflowAgents, agents)),
+        Layer.provide(Layer.succeed(Quota, quota)),
+        Layer.provide(Layer.succeed(Checks, checks)),
+        Layer.provide(database),
+        Layer.provide(NodeCrypto.layer),
       ),
     ),
+    NIGHT,
+    Effect.succeed(true),
   );
+  return { runtime, database };
+});
+
+const startRuntime = Effect.fnUntraced(function* (...input: Parameters<typeof nightRuntime>) {
+  const { runtime } = yield* nightRuntime(...input);
+  const context = yield* Layer.build(Layer.effectContext(runtime));
   return Context.get(context, Workflows.Workflows);
 });
 
@@ -235,6 +242,17 @@ const input = (project: string, tasks: ReadonlyArray<object>) => ({
 });
 
 const app = { label: "laptop", sessionId: "session-laptop" };
+
+const morning = (workflows: Workflows.Workflows["Service"], stoppedBy?: string) =>
+  NightReport.latest().pipe(
+    Effect.provideService(Workflows.Workflows, workflows),
+    Effect.provideService(RunGate.RunGate, {
+      current: Effect.succeed(
+        stoppedBy === undefined ? null : { stoppedAt: "2027-01-01T00:00:00.000Z", stoppedBy },
+      ),
+    } as unknown as RunGate.RunGate["Service"]),
+    Effect.provide(VcsProcess.layer),
+  );
 
 it.live(
   "a night starts only from the app, and leaves a branch only for work that was checked and reviewed",
@@ -276,6 +294,13 @@ it.live(
         request.data.body,
         '1. good\n   - Text: 1 line, 8 characters, below\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
       );
+      const before = (yield* morning(workflows))!;
+      assert.equal(before.state, "waiting_for_start");
+      assert.equal(before.projectPath, root);
+      assert.deepStrictEqual(
+        before.needsDecision.map((decision) => decision.kind),
+        ["start"],
+      );
       // An agent's shell can answer, but it has no session: asked again, and nothing runs.
       yield* workflows.answer(runId, "start-1", { choice: "Start" });
       yield* asking("start-2");
@@ -313,6 +338,38 @@ it.live(
         git(root, "worktree", "list").includes(`/dume-night-${process.getuid?.()}/`),
         false,
       );
+
+      const report = (yield* morning(workflows))!;
+      const titles = (tasks: ReadonlyArray<{ readonly title: string }>) =>
+        tasks.map((each) => each.title);
+      assert.equal(report.state, "finished");
+      assert.deepStrictEqual(
+        report.needsDecision.map((each) => [each.kind, each.task?.title, each.task?.detail]),
+        [["task", "asks", "Which currency?"]],
+      );
+      assert.deepStrictEqual(titles(report.failed), ["breaks", "cheats"]);
+      assert.deepStrictEqual(titles(report.ready), ["good", "follows"]);
+      assert.equal(report.branch?.at, "there");
+      assert.equal(report.branch?.merged, false);
+
+      // Read from Git at each ask: merged, then the branch deleted, then the folder gone.
+      const nightBranch = report.branch!.name;
+      git(root, "merge", "--quiet", "--no-ff", nightBranch);
+      assert.deepStrictEqual((yield* morning(workflows))!.branch, {
+        name: nightBranch,
+        at: "there",
+        merged: true,
+      });
+      git(root, "branch", "--quiet", "-D", nightBranch);
+      assert.deepStrictEqual((yield* morning(workflows))!.branch, {
+        name: nightBranch,
+        at: "gone",
+        merged: true,
+      });
+      NodeFS.renameSync(root, `${root}-moved`);
+      const gone = (yield* morning(workflows))!;
+      assert.deepStrictEqual(gone.branch, { name: nightBranch, at: "unknown" });
+      assert.deepStrictEqual(titles(gone.ready), ["good", "follows"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -925,6 +982,98 @@ it.live("renames, deletes, modes, links and package scripts all count as changes
   }),
 );
 
+/** The report on a run as a file of another age, or one that is broken, might leave it. */
+const reportOn = (run: object, steps: ReadonlyArray<object> = []) => {
+  const epoch = "1970-01-01T00:00:00.000Z";
+  const row = { runId: "run", status: "completed", endedAt: epoch, detail: null, ...run };
+  return morning(
+    Workflows.Workflows.of({
+      ...Workflows.disabled,
+      list: () => Effect.succeed([row] as never),
+      get: () => Effect.succeed({ run: row, steps, references: [], questions: [] } as never),
+    }),
+  );
+};
+
+it.effect("the morning report groups, orders, and guesses nothing", () =>
+  Effect.gen(function* () {
+    const found = { problem: "x" };
+    const report = (yield* reportOn({
+      result: {
+        tasks: [
+          { task: 1, title: "plain", status: "combined" },
+          { task: 2, title: "fixed", status: "combined", rounds: 2 },
+          { task: 3, title: "found\n\u202eout", status: "combined", findings: [found] },
+          { task: 4, title: "old", status: "parked", reason: "tests_look_wrong: Is it?" },
+          { task: 5, title: "new", status: "parked", reason: "no", asked: true },
+          { task: 6, title: "broke", status: "parked", reason: "Failed.\nlong output" },
+          { task: 7, title: "after", status: "skipped" },
+          { task: 8, title: "late", status: "not_run" },
+          { task: 9, status: "something new" },
+          "not a task",
+        ],
+      },
+    }))!;
+    assert.deepStrictEqual(
+      report.ready.map((each) => each.title),
+      ["found out", "fixed", "plain"],
+    );
+    assert.deepStrictEqual(
+      report.needsDecision.map((each) => [each.kind, each.task?.detail]),
+      [
+        ["wrong_test", "Is it?"],
+        ["task", "no"],
+      ],
+    );
+    assert.deepStrictEqual(report.failed[0]?.detail, "Failed.");
+    assert.deepStrictEqual(
+      report.didNotRun.map((each) => each.title),
+      ["after", "late"],
+    );
+    assert.equal(report.unknown.length, 2);
+    // Nothing the result leaves out is filled in.
+    assert.equal(report.branch, undefined);
+    assert.equal(report.main, undefined);
+    assert.equal(report.trial, undefined);
+
+    const unreadable = (yield* reportOn({ result: "nonsense" }))!;
+    assert.equal(unreadable.unreadable, true);
+    assert.deepStrictEqual(unreadable.ready, []);
+
+    const paused = (yield* reportOn(
+      { status: "paused", endedAt: null, detail: "Stopped by you." },
+      [
+        { name: "prepare", result: { outcome: "done", value: { ok: true, night: {} } } },
+        { name: "gate-2-1", startedAt: "b", result: null },
+        { name: "main-1", startedAt: "a", result: { moved: "main moved.", read: true } },
+      ],
+    ))!;
+    assert.deepStrictEqual(
+      paused.needsDecision.map((each) => each.kind),
+      ["paused", "main_moved"],
+    );
+    assert.equal(paused.current?.task.number, 2);
+
+    const refused = (yield* reportOn(
+      { status: "stopped", detail: "The unchanged code does not pass." },
+      [
+        {
+          name: "prepare",
+          result: { outcome: "done", value: { ok: false, reason: "no", project: "/shop" } },
+        },
+      ],
+    ))!;
+    assert.equal(refused.state, "stopped");
+    assert.equal(refused.projectPath, "/shop");
+    assert.equal(refused.reason, "The unchanged code does not pass.");
+
+    yield* TestClock.adjust("73 hours");
+    assert.equal(yield* reportOn({}), null);
+    // Workflows off: no card, and no error.
+    assert.equal(yield* morning(Workflows.off), null);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it("the Start question shows each task's text literally, after the list and the limits", () => {
   const text = [
     "# Not a heading, <b>not bold</b> [no](link)",
@@ -1001,5 +1150,67 @@ it.live("the planning skill's example input reaches the Start question", () =>
     assert.include(body, "(after 1)");
     assert.include(body, "May change: `package.json`");
     assert.include(body, "Up to 6 hours");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("while everything is stopped the runs are still read, and nothing starts", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const { runtime, database } = yield* nightRuntime(builders([], writes({ one: { a: "a" } })));
+    // Open for as long as the server is.
+    const sql = yield* Layer.build(database);
+    let held: string | null = null;
+    const gated = yield* WorkflowRuntime.gate(
+      runtime,
+      NIGHT,
+      Effect.sync(() => held),
+      (reason) => WorkflowReads.stopped(reason).pipe(Effect.provide(sql)),
+    );
+    const workflows = Context.get(gated.context, Workflows.Workflows);
+    const night = (key: string) =>
+      workflows.start("overnight", input(root, [task("one")]), { idempotencyKey: key });
+    const hold = (reason: string | null) => {
+      held = reason;
+      return gated.turn(true);
+    };
+    yield* hold(null);
+    const finished = yield* night("finished");
+    yield* workflows.waitFor(finished.runId, (run) => run.detail === "start-1");
+    yield* workflows.answer(finished.runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+    yield* workflows.waitFor(finished.runId, (run) => run.status === "completed");
+
+    yield* hold("Everything is stopped.");
+    const done = (yield* morning(workflows, "phone"))!;
+    assert.equal(done.state, "finished");
+    assert.equal(done.ready.length, 1);
+    assert.deepStrictEqual(done.needsDecision, []);
+
+    yield* hold(null);
+    // The same date's branches are in the way of a second night.
+    git(root, "branch", "--quiet", "-m", done.branch!.name, "kept/night");
+    for (const branch of taskBranch(root).split("\n"))
+      git(root, "branch", "-m", branch, `kept/${branch}`);
+    const open = yield* night("open");
+    yield* workflows.waitFor(open.runId, (run) => run.detail === "start-1");
+
+    yield* hold("Everything is stopped.");
+    const paused = (yield* morning(workflows, "phone"))!;
+    assert.equal(paused.runId, open.runId);
+    assert.equal(paused.state, "paused");
+    assert.deepStrictEqual(
+      paused.needsDecision.map((each) => [each.kind, each.text]),
+      [
+        ["paused", "Everything is stopped, from phone."],
+        ["start", paused.needsDecision[1]!.text],
+      ],
+    );
+    assert.equal((yield* workflows.list()).length, 2);
+    assert.equal((yield* workflows.get(finished.runId)).run.status, "completed");
+    const refused = yield* Effect.flip(night("third"));
+    assert.equal(refused.message, "Everything is stopped.");
+    const unanswered = yield* Effect.flip(
+      workflows.answer(open.runId, "start-1", { choice: "Start" }, Effect.succeed(app)),
+    );
+    assert.equal(unanswered.message, "Everything is stopped.");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

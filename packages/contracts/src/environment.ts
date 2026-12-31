@@ -112,6 +112,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sideChats: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.getThreadPreviews`; the Overview shows no text where absent. */
   threadPreviews: Schema.optionalKey(Schema.Boolean),
+  /** Serves `workflows.nightReport`; the Overview shows no night card where absent. */
+  nightReport: Schema.optionalKey(Schema.Boolean),
   /** Serves the `projectNotes.*` calls; the Overview asks to update where absent. */
   projectNotes: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),

@@ -1532,6 +1532,31 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
   });
 
+  const workflowCounts = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:workflows:counts",
+    tag: WS_METHODS.workflowsCounts,
+  });
+  // Stopping everything moves no count, so the stop is watched too.
+  const workflowRunStop = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:workflows:run-stop",
+    tag: WS_METHODS.subscribeRunStop,
+  });
+  // Read when the Overview opens, and again when either changes: never on a timer.
+  const nightReport = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:workflows:night-report",
+    tag: WS_METHODS.workflowsNightReport,
+    idleTtlMs: 0,
+    refreshTrigger: ({ environmentId }) => {
+      const counts = workflowCounts({ environmentId, input: {} });
+      const stopped = workflowRunStop({ environmentId, input: {} });
+      return Atom.make((get) => {
+        const value = Option.getOrUndefined(AsyncResult.value(get(counts)));
+        const stop = Option.getOrUndefined(AsyncResult.value(get(stopped)));
+        return `${value?.needsYou}:${value?.active}:${value?.total}:${stop?.stop?.stoppedAt ?? ""}`;
+      });
+    },
+  });
+
   // Read when an item's view opens: the live list holds only the newest runs of every subject.
   const workflowRunsAbout = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:server:workflows:about",
@@ -1765,6 +1790,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    nightReport,
     workflowsLive,
     workflowsLiveAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {

@@ -25,6 +25,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { NightReportCards } from "./NightReportCards";
 import { ProjectNotesSection } from "./ProjectNotesSection";
 import { useEnvironmentPreviews } from "./useOverviewPreviews";
 
@@ -151,6 +152,15 @@ export function OverviewPage({ project }: { project: string | null }) {
         </WorkspacePageHeader>
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="readable">
+            <NightReportCards
+              project={
+                project === null
+                  ? null
+                  : (projects.find(
+                      (entry) => projectKey(entry.environmentId, entry.id) === project,
+                    ) ?? null)
+              }
+            />
             <WithPreviews
               environmentIds={environments.map((entry) => entry.environmentId)}
               overview={overview}

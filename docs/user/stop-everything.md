@@ -27,7 +27,7 @@ The stop is saved, so restarting Dum-E does not release it. If Dum-E is not runn
 - Queued messages stay held. New messages, launches and delegations are refused.
 - Schedules do not run and their gate scripts are ended. A run that comes due is marked missed.
 - Webhooks are refused with a `503` and logged. Deliveries Dum-E was still holding are dropped.
-- Workflows are off: none move, and they cannot be started, answered or cancelled until release. A code step that was running is cut off.
+- Workflows are off: none move, and they cannot be started, answered or cancelled until release. A code step that was running is cut off. Their runs can still be read, and the [Overview](./overview.md) shows a night in progress as paused.
 - Worktree setup and settle scripts that are running are ended, and new ones are refused.
 - Usage-limit resume is switched off on stopped threads, and their pull request watches end.
 
