@@ -61,6 +61,7 @@ import {
 } from "./workflow.ts";
 import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
+import { Checks, unavailableChecks } from "./checks.ts";
 import { Quota, unavailableQuota } from "./quota.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
@@ -150,6 +151,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
   );
   const quota = Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota);
+  const checks = Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks);
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -963,7 +965,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             }),
           ),
         ),
-        Effect.provideContext(forStep(store, keyValues, link, forge, quota, row.run_id, END_STEP)),
+        Effect.provideContext(
+          forStep(store, keyValues, link, forge, quota, checks, row.run_id, END_STEP),
+        ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({

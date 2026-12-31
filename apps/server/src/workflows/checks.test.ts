@@ -4,12 +4,14 @@ import type { DenyListStatus } from "@dume/contracts/denyList";
 import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { ProviderRuntimeModeLimit, ServerProvider } from "@dume/contracts/server";
 import * as HostProcess from "@dume/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ServerConfig from "../config.ts";
 import * as DenyList from "../denyList/DenyList.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
@@ -55,18 +57,27 @@ const checksIn = (world: World) =>
       getProviders: Effect.succeed([world.provider ?? provider()]),
       runtimeModeLimits: () => Effect.succeed(world.limits ?? []),
     });
-    return yield* make.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(ProviderRegistry.ProviderRegistry, registry),
-          Layer.mock(DenyList.DenyList)({
-            status: () => Effect.succeed(world.status === undefined ? covered : world.status),
-          }),
-          ServerSettings.layerTest(
-            world.groupsOff ? { denyList: { "force-push": false } } : {},
-          ),
-        ),
+    // The real deny list, told what an agent's adapter would tell it.
+    const settings = ServerSettings.layerTest(
+      world.groupsOff ? { denyList: { "force-push": false } } : {},
+    );
+    const services = yield* Layer.build(
+      DenyList.layer.pipe(
+        Layer.provideMerge(settings),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "dume-checks-state-" })),
       ),
+    );
+    const denyList = Context.get(services, DenyList.DenyList);
+    if (world.status !== null) {
+      yield* denyList.report(
+        ProviderInstanceId.make(INSTANCE),
+        ProviderDriverKind.make("claudeAgent"),
+        world.status ?? covered,
+      );
+    }
+    return yield* make.pipe(
+      Effect.provideContext(services),
+      Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
     );
   });
 
@@ -132,7 +143,10 @@ const repository = Effect.gen(function* () {
         ChildProcess.make(
           "git",
           ["-c", "user.name=t", "-c", "user.email=t@example.com", "-C", cwd, ...args],
-          { env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, extendEnv: true },
+          {
+            env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+            extendEnv: true,
+          },
         ),
       )
       .pipe(Effect.map((out) => out.trim()));
@@ -182,7 +196,7 @@ it.layer(NodeServices.layer)("secrets.scan", (it) => {
       const unable = (result: { readonly ok: boolean }, reason: RegExp) => {
         assert.strictEqual(result.ok, false);
         assert.notProperty(result, "matches");
-        assert.match((result as { readonly reason: string }).reason, reason);
+        assert.match("reason" in result ? String(result.reason) : "", reason);
       };
       unable(yield* scan(cwd, first), /no remote "origin"/);
       yield* git("remote", "add", "origin", `${root}/origin.git`);
