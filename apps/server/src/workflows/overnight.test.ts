@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { afterAll } from "vite-plus/test";
 
+import { question } from "../../../../workflows/overnight/prompts.ts";
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
 import { runClean } from "../../../../workflows/overnight/run.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
@@ -282,7 +283,7 @@ it.live(
       assert.include(request.data.body, "Combine what passes into `overnight/");
       assert.include(
         request.data.body,
-        '1. good\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
+        '1. good\n   - Text: 1 line, 8 characters, below\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
       );
       const before = (yield* morning(workflows))!;
       assert.equal(before.state, "waiting_for_start");
@@ -1062,4 +1063,83 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
     // Workflows off: no card, and no error.
     assert.equal(yield* morning(Workflows.off), null);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("the Start question shows each task's text literally, after the list and the limits", () => {
+  const text = [
+    "# Not a heading, <b>not bold</b> [no](link)",
+    "```",
+    "  indented `$HOME`",
+    "```",
+    "a\u202Eb\u200Bc\u0007d\re\u2028f\u{E0041}",
+    "crlf\r",
+    "last",
+  ].join("\n");
+  const model = { instanceId: "claudeAgent", model: "sonnet" };
+  const { body } = question({
+    trial: false,
+    project: "/code/shop",
+    base: "0123456789abcdef",
+    builder: model,
+    reviewer: model,
+    branch: "overnight/2027-01-01",
+    threadLinks: false,
+    setup: [],
+    tasks: [{ title: "good\u202E", text, checks: ["true\u200B"] }],
+    limits: { nightHours: 8, taskMinutes: 120 },
+  });
+  // A fence longer than any in the text, so nothing in it can close the block early.
+  assert.include(
+    body,
+    [
+      "````text",
+      "# Not a heading, <b>not bold</b> [no](link)",
+      "```",
+      "  indented `$HOME`",
+      "```",
+      "a⟨U+202E⟩b⟨U+200B⟩c⟨U+0007⟩d⟨U+000D⟩e⟨U+2028⟩f⟨U+E0041⟩",
+      "crlf",
+      "last",
+      "````",
+    ].join("\n"),
+  );
+  assert.notMatch(body, /[\u202E\u200B\u0007\r\u2028\u{E0041}]/u);
+  assert.include(body, "Text: 7 lines");
+  assert.isBelow(body.indexOf("Up to 8 hours"), body.indexOf("````text"));
+});
+
+it.live("the planning skill's example input reaches the Start question", () =>
+  Effect.gen(function* () {
+    const skill = NodeFS.readFileSync(
+      new URL("../../../../skills/dume-overnight/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const example = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(skill)![1]!) as {
+      readonly tasks: ReadonlyArray<{ readonly title: string; readonly text: string }>;
+    };
+    const { root } = makeRepo("shop");
+    git(root, "remote", "add", "origin", "../nowhere");
+    const workflows = yield* startRuntime(builders([]));
+    // Only what names the person's own repository and tools is swapped out.
+    const { runId } = yield* workflows.start(
+      "overnight",
+      {
+        ...example,
+        project: root,
+        setup: ["true"],
+        tasks: example.tasks.map((task) => ({ ...task, checks: ["true"] })),
+      },
+      { idempotencyKey: "example" },
+    );
+    yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
+    const { body } = (
+      (yield* workflows.get(runId)).questions[0]!.request as {
+        readonly data: { readonly body: string };
+      }
+    ).data;
+    for (const task of example.tasks) assert.include(body, task.text);
+    assert.include(body, "(after 1)");
+    assert.include(body, "May change: `package.json`");
+    assert.include(body, "Up to 6 hours");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

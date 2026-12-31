@@ -28,22 +28,57 @@ const KEPT_FINDINGS = 20;
 const FIELD_LENGTH = 500;
 const FEEDBACK_LENGTH = 4_000;
 
+/** What a reader would not see, or would see in another order. New lines and tabs stay. */
+const HIDDEN =
+  /(?![\n\t])[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+
+/** An agent wrote the text that a person approves, so each such character is named instead. */
+const visible = (text: string) =>
+  text
+    .replace(/\r\n/g, "\n")
+    .replace(
+      HIDDEN,
+      (hidden) => `⟨U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
+    );
+
 /** Text as Markdown shows it: every mark literal, on one line. */
-const plain = (text: string) => text.replace(/\s+/g, " ").replace(/[!-/:-@[-`{-~]/g, "\\$&");
+const plain = (text: string) =>
+  visible(text)
+    .replace(/\s+/g, " ")
+    .replace(/[!-/:-@[-`{-~]/g, "\\$&");
+
+/** A backtick fence that nothing in `text` can close. */
+const fenceFor = (text: string, least: number) =>
+  "`".repeat(Math.max(least, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
 
 /** A command or path exactly as it will run. A new line in one shows as ⏎. */
 const code = (text: string) => {
-  const flat = text.trim().replace(/\r?\n/g, " ⏎ ");
-  const fence = "`".repeat(1 + Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length)));
+  const flat = visible(text).trim().replace(/\n/g, " ⏎ ");
+  const fence = fenceFor(flat, 1);
   const space = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
   return `${fence}${space}${flat}${space}${fence}`;
+};
+
+/** Text kept as written, line by line. */
+const block = (text: string) => {
+  const shown = visible(text);
+  const fence = fenceFor(shown, 3);
+  return `${fence}text\n${shown}\n${fence}`;
+};
+
+const size = (text: string) => {
+  const lines = text.split("\n").length;
+  return `${lines} ${lines === 1 ? "line" : "lines"}, ${text.length} characters`;
 };
 
 const codes = (texts: ReadonlyArray<string>) => texts.map(code).join(", ");
 
 const modelName = (model: Model) => plain(`${model.instanceId} ${model.model}`);
 
-/** The title is one line, as lists show it. What is being approved is the body, in Markdown. */
+/**
+ * The title is one line, as lists show it. What is being approved is the body, in Markdown. The
+ * tasks' texts come last, so that a long one pushes neither the list nor the limits out of view.
+ */
 export const question = (night: {
   readonly trial: boolean;
   readonly project: string;
@@ -56,12 +91,13 @@ export const question = (night: {
   readonly tasks: ReadonlyArray<PromptTask>;
   readonly limits: { readonly nightHours: number; readonly taskMinutes: number };
 }) => ({
-  title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${NodePath.basename(night.project)}?`,
+  title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${visible(NodePath.basename(night.project))}?`,
   body: [
     night.tasks
       .map((task, index) =>
         [
           `${index + 1}. ${plain(task.title)}${task.needs?.length ? ` (after ${task.needs.join(", ")})` : ""}`,
+          `   - Text: ${size(task.text)}, below`,
           `   - Checks: ${codes(task.checks)}`,
           ...(task.mayChange?.length ? [`   - May change: ${codes(task.mayChange)}`] : []),
         ].join("\n"),
@@ -75,6 +111,11 @@ export const question = (night: {
       `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
     ].join("\n"),
     "Runs on this computer, under your account. Your branches are not changed and nothing is pushed.",
+    "What each task's builder is told to do, as written. A mark like ⟨U+202E⟩ stands for a character you would not see.",
+    ...night.tasks.flatMap((task, index) => [
+      `**Task ${index + 1}: ${plain(task.title)}**`,
+      block(task.text),
+    ]),
   ].join("\n\n"),
 });
 
