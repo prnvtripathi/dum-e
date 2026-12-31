@@ -311,6 +311,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
         layerThreadManagement,
         layerReceipts,
         layerOutbox,
+        layerDatabase,
         layerGit,
         layerCheckpointStore,
         layerTerminalManager,

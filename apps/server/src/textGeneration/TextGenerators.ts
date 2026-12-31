@@ -20,6 +20,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
@@ -60,6 +61,7 @@ const generatorLabel = (config: TextGeneratorConfig) => {
 export const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
+  const runGate = yield* RunGate.RunGate;
   const http = yield* HttpClient.HttpClient;
   const modelCache = yield* Ref.make(new Map<ProviderInstanceId, CachedModels>());
   // Settings already drop saved generators under an allow-list; this stops unsaved ones too.
@@ -179,6 +181,9 @@ export const make = Effect.gen(function* () {
             detail: `${connection.label} lists no models to test with.`,
           });
         }
+        yield* runGate.check.pipe(
+          Effect.mapError((cause) => new TextGeneratorRequestError({ detail: cause.message })),
+        );
         yield* driver
           .generate(connection, model, "Reply with OK.")
           .pipe(Effect.provideService(HttpClient.HttpClient, http));
@@ -197,4 +202,5 @@ export const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(TextGenerators, make).pipe(
   Layer.provide(SecretResolverLayer.layer),
+  Layer.provide(RunGate.layer),
 );

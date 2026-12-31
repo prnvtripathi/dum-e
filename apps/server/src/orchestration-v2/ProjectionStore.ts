@@ -243,7 +243,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "armed-resume";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -7933,6 +7934,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE active.thread_id = queued.thread_id
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
+              `;
+            case "armed-resume":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.limitRecovery.autoResume') IS 1
+                  ELSE 0 END
               `;
             case "unread-steers":
               return sql`

@@ -66,6 +66,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as RunGate from "./RunGate.ts";
 import {
   makeDynamicToolItem,
   makeMessage,
@@ -1075,7 +1076,7 @@ describe("EventSinkV2 batching and isolation", () => {
 
       let eventlessNotifications = 0;
       const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-        Effect.provide(ServerSettings.layerTest()),
+        Effect.provide(Layer.merge(RunGate.layer, ServerSettings.layerTest())),
         Effect.provideService(EffectOutbox.EffectOutboxV2, {
           ...outbox,
           signalCancellations: (ids) =>

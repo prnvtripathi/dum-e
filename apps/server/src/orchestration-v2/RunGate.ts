@@ -21,6 +21,16 @@ export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunR
 
 export const isRunRefusedError = Schema.is(RunRefusedError);
 
+/** The refusal under a wrapping error, so a client is told why rather than only what failed. */
+export function findRunRefusal(cause: unknown): RunRefusedError | undefined {
+  for (let value = cause, depth = 0; depth < 6; depth++) {
+    if (isRunRefusedError(value)) return value;
+    if (typeof value !== "object" || value === null || !("cause" in value)) return undefined;
+    value = value.cause;
+  }
+  return undefined;
+}
+
 const RELEASE_HINT =
   "Nothing can start until a person releases the stop, in the Dum-E app or with `dume stop-all --release` in a terminal outside Dum-E.";
 
@@ -60,9 +70,7 @@ const UNREADABLE: RunStop = {
 };
 
 const mergeReports = (previous: RunStopReport | undefined, next: RunStopReport): RunStopReport => ({
-  stoppedThreadIds: [
-    ...new Set([...(previous?.stoppedThreadIds ?? []), ...next.stoppedThreadIds]),
-  ],
+  stoppedThreadIds: [...new Set([...(previous?.stoppedThreadIds ?? []), ...next.stoppedThreadIds])],
   heldMessages: Math.max(previous?.heldMessages ?? 0, next.heldMessages),
   // Only the last sweep knows what is still running.
   failures: next.failures,
@@ -94,14 +102,13 @@ export const make = Effect.gen(function* () {
   );
   const state = yield* SubscriptionRef.make<RunStop | null>(yield* load);
 
-  const save = (stop: RunStop) =>
-    Effect.gen(function* () {
-      const report = stop.report === undefined ? null : yield* encodeReport(stop.report);
-      yield* sql`
+  const save = Effect.fn("RunGate.save")(function* (stop: RunStop) {
+    const report = stop.report === undefined ? null : yield* encodeReport(stop.report);
+    yield* sql`
         INSERT OR REPLACE INTO run_stop (id, stopped_at, stopped_by, report_json)
         VALUES (1, ${stop.stoppedAt}, ${stop.stoppedBy}, ${report})
       `;
-    });
+  });
   const failed = (message: string) => (cause: unknown) =>
     Effect.logError(message, { cause }).pipe(
       Effect.andThen(Effect.fail(new RunStopError({ message }))),
@@ -116,8 +123,8 @@ export const make = Effect.gen(function* () {
     ),
     current,
     changes: SubscriptionRef.changes(state),
-    stop: (from) =>
-      writes.withPermit(
+    stop: Effect.fn("RunGate.stop")(function* (from) {
+      return yield* writes.withPermit(
         Effect.gen(function* () {
           const existing = yield* current;
           if (existing !== null && existing.unreadable !== true) return existing;
@@ -136,9 +143,10 @@ export const make = Effect.gen(function* () {
           );
           return stop;
         }),
-      ),
-    record: (report) =>
-      writes.withPermit(
+      );
+    }),
+    record: Effect.fn("RunGate.record")(function* (report) {
+      yield* writes.withPermit(
         Effect.gen(function* () {
           const existing = yield* current;
           if (existing === null) return;
@@ -152,7 +160,8 @@ export const make = Effect.gen(function* () {
             ...(existing.unreadable === true ? { unreadable: true } : {}),
           });
         }),
-      ),
+      );
+    }),
     release: writes.withPermit(
       sql`DELETE FROM run_stop`.pipe(
         Effect.catchCause(failed("The stop could not be released, so it stays in force.")),

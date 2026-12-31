@@ -169,8 +169,10 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "./ProjectStore.ts";
+import * as RunGate from "./RunGate.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 import {
@@ -544,6 +546,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  RunGate.RunRefusedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -1346,6 +1349,26 @@ function worktreeSetupPending(
         run.workspacePreparation?.type === "worktree",
     )
   );
+}
+
+/**
+ * Whether a command asks an agent to work. A steer follow-up only files an already accepted message
+ * in the queue, where the stop holds it.
+ */
+function commandStartsWork(command: DispatchCommand): boolean {
+  switch (command.type) {
+    case "message.dispatch":
+      return command.steerFollowUpOfRunId === undefined;
+    case "delegated_task.request":
+    case "prepared-run.retry":
+    case "queue.resume":
+    case "queued-run.start":
+    case "queued-message.promote-to-steer":
+    case "runtime-request.respond":
+      return true;
+    default:
+      return false;
+  }
 }
 
 function nextQueuedRun(
@@ -2172,6 +2195,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const backgroundCompactions = yield* BackgroundCompactions;
+  const runGate = yield* RunGate.RunGate;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
@@ -3249,6 +3273,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
+      // Queued messages stay held while nothing may start.
+      if ((yield* runGate.current) !== null) return;
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
@@ -7712,6 +7738,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...runtimeModeCeiling,
     });
   });
+
+  /** Whatever the command is called, it may not plan a run that would start on its own. */
+  const refusePlannedRunsWhileStopped = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+    events.some(
+      (event) =>
+        event.type === "run.created" &&
+        (event.payload.status === "preparing" ||
+          event.payload.status === "starting" ||
+          event.payload.status === "running" ||
+          (event.payload.status === "queued" && event.payload.queueHeld !== true)),
+    )
+      ? runGate.check
+      : Effect.void;
 
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
@@ -20439,6 +20478,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    // Refused before anything is saved, so the same command can be sent again after a release.
+    if (commandStartsWork(command)) yield* runGate.check;
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -20471,6 +20513,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+      Effect.tap((planned) => refusePlannedRunsWhileStopped(planned.events)),
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
@@ -20508,7 +20551,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            cause._tag === "RunRefusedError"
           ) {
             return yield* cause;
           }
@@ -22282,6 +22326,7 @@ export const layer: Layer.Layer<
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2
+  | SqlClient.SqlClient
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
   | TaskFolderStore.TaskFolderStore
@@ -22289,4 +22334,5 @@ export const layer: Layer.Layer<
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.
   Layer.provide(Layer.merge(ThreadCommandExecutor.layer, WorktreeSetupTracker.layer)),
+  Layer.provide(RunGate.layer),
 );

@@ -48,6 +48,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@dume/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import * as RunGate from "./RunGate.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
 import { makeStepRetention } from "./StepRetention.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -428,6 +429,7 @@ it.effect("startup keeps other usage limits when one limited thread cannot be de
     `;
     const restored = [] as Array<string | undefined>;
     const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      Effect.provide(RunGate.layer),
       Effect.provideService(DelegateLaunches.DelegateLaunches, {
         ...launches,
         observe: (_instanceId, item) =>
@@ -460,6 +462,7 @@ it.effect("a database failure in a later read still stops startup recovery", () 
       activeAttemptId: RunAttemptId.make("attempt:database-failure"),
     });
     const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      Effect.provide(RunGate.layer),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         ...projections,
         getThreadRecords: (...args) =>

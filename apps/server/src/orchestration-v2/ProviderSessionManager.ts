@@ -50,6 +50,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { normalizeModelMetricLabel } from "../observability/Attributes.ts";
@@ -66,6 +67,7 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSessions from "@dume/provider-core/server/McpProviderSessions";
+import * as RunGate from "./RunGate.ts";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
   type McpProviderSessionConfig,
@@ -294,6 +296,13 @@ export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error
 
 export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
+  /**
+   * Closes every live session and keeps the manager usable. One that fails does not keep the
+   * others open; the failures are returned.
+   */
+  readonly closeAll: Effect.Effect<
+    ReadonlyArray<{ readonly providerSessionId: ProviderSessionId; readonly message: string }>
+  >;
   readonly open: (input: {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
@@ -559,6 +568,7 @@ export const layerWithOptions = (
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ProviderInstallationGate.ProviderInstallationGate
+  | SqlClient.SqlClient
   | ThreadCommandExecutor.ThreadCommandExecutor
   | AgentPullRequestEnds.AgentPullRequestEnds
   | ThreadViewers.ThreadViewers
@@ -610,6 +620,7 @@ export const layerWithOptions = (
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const runGate = yield* RunGate.RunGate;
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const agentScope = yield* AgentScope;
@@ -3240,6 +3251,26 @@ export const layerWithOptions = (
               ),
             ),
           );
+        // The last check before the agent is called, for whatever an earlier one missed.
+        const refuseTurn = (
+          input: Pick<
+            ProviderAdapter.ProviderAdapterTurnInput,
+            "threadId" | "providerThread" | "runId"
+          >,
+        ) =>
+          runGate.check.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: runtime.driver,
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThread.id,
+                  runId: input.runId,
+                  cause,
+                  refusedBeforePrompt: true,
+                }),
+            ),
+          );
         return {
           ...runtime,
           // Pi replaces its session snapshot as metadata changes.
@@ -3368,6 +3399,7 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               prepareTextCache(input.message.attachments).pipe(
+                Effect.andThen(refuseTurn(input)),
                 Effect.andThen(runtime.startTurn(input)),
                 turnMetrics("send", input.modelSelection.model),
               ),
@@ -3377,7 +3409,8 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    refuseTurn(input).pipe(
+                      Effect.andThen(runtime.resumeTurn!(input)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -3387,7 +3420,8 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    refuseTurn(input).pipe(
+                      Effect.andThen(runtime.compactThread!(input)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3399,7 +3433,9 @@ export const layerWithOptions = (
                   Effect.acquireUseRelease(
                     Ref.update(preparingCompactions, (count) => count + 1),
                     () =>
-                      prepareCompaction(input).pipe(
+                      Effect.flatMap(runGate.current, (stop) =>
+                        stop === null ? prepareCompaction(input) : Effect.succeed(null),
+                      ).pipe(
                         // Only an applied or discarded copy says it is done. Pi's extension takes its copy unseen.
                         Effect.tap((prepared) =>
                           prepared === null || applyPreparedCompaction === undefined
@@ -3431,6 +3467,19 @@ export const layerWithOptions = (
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(prepareTextCache(input.message.attachments)),
+              Effect.andThen(
+                runGate.check.pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver: runtime.driver,
+                        providerThreadId: input.providerThread.id,
+                        providerTurnId: input.providerTurnId,
+                        cause,
+                      }),
+                  ),
+                ),
+              ),
               Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
@@ -4082,8 +4131,36 @@ export const layerWithOptions = (
           ),
         );
 
+      const closeAll = Effect.gen(function* () {
+        const live = [...(yield* Ref.get(sessions)).values()];
+        const failures = yield* Effect.forEach(
+          live,
+          (entry) => {
+            const { providerSessionId } = entry.runtime;
+            return releaseEntry({
+              providerSessionId,
+              reason: "manual_shutdown",
+              detail: "Everything was stopped.",
+            }).pipe(
+              Effect.as([]),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestration-v2.driver-session.stop-release-failed", {
+                  providerSessionId,
+                  cause,
+                }).pipe(
+                  Effect.as([{ providerSessionId, message: Cause.pretty(cause).split("\n")[0]! }]),
+                ),
+              ),
+            );
+          },
+          { concurrency: "unbounded" },
+        );
+        return failures.flat();
+      }).pipe(Effect.withSpan("ProviderSessionManager.closeAll"));
+
       return ProviderSessionManagerV2.of({
         shutdown,
+        closeAll,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
@@ -4092,6 +4169,17 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const refuseOpen = runGate.check.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderSessionOpenError({
+                      instanceId: input.modelSelection.instanceId,
+                      providerSessionId: input.providerSessionId,
+                      cause,
+                    }),
+                ),
+              );
+              yield* refuseOpen;
               const openScope = yield* Effect.scope;
               const holdOpen = ({ openScopes }: LiveSessionEntry) =>
                 Effect.acquireRelease(
@@ -4411,6 +4499,17 @@ export const layerWithOptions = (
               if (runtime.releaseOnNetworkChange)
                 entry.internetAddressByThread.set(input.threadId, yield* internetAddress);
               yield* holdOpen(entry);
+              // A stop saved while this opened may have closed the sessions before this one was
+              // listed. It is listed now, so either that sweep closed it or this sees the stop.
+              yield* refuseOpen.pipe(
+                Effect.tapError(() =>
+                  releaseEntry({
+                    providerSessionId: input.providerSessionId,
+                    reason: "manual_shutdown",
+                    detail: "Everything was stopped.",
+                  }).pipe(logReleaseFailure(input.providerSessionId)),
+                ),
+              );
               return exposedRuntime;
             }),
           ),
@@ -4784,6 +4883,7 @@ export const layerWithOptions = (
           ),
       } satisfies ProviderSessionManagerV2Shape);
     }),
-  );
+    // Layers memoize by reference, so this is the one gate the rest of the server reads.
+  ).pipe(Layer.provide(RunGate.layer));
 
 export const layer = layerWithOptions();
