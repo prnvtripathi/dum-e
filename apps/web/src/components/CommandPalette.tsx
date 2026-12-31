@@ -61,6 +61,8 @@ import { SourceControlProviderKind } from "@dume/contracts/sourceControl";
 import type { EnvironmentProject } from "@dume/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { openNextThreadNeedingYou } from "./overview/openNextThreadNeedingYou";
+import { requestStopEverything } from "./runStop/runStopStore";
+import { useStopEverythingSupported } from "./runStop/useStopEverythingSupported";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
@@ -76,6 +78,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
+  OctagonXIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
@@ -426,6 +429,7 @@ function OpenCommandPaletteDialog(props: {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
+  const canStopEverything = useStopEverythingSupported();
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
@@ -2013,6 +2017,20 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/overview" });
     },
   });
+
+  if (canStopEverything) {
+    actionItems.push({
+      kind: "action",
+      value: "action:stop-everything",
+      searchTerms: ["stop everything", "stop all", "halt", "pause", "kill", "agents", "emergency"],
+      title: gt`Stop everything`,
+      icon: <OctagonXIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "everything.stop",
+      run: async () => {
+        requestStopEverything();
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

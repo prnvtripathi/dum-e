@@ -38,6 +38,8 @@ import {
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { registerOpenFavoriteEditorCommand } from "./chat/OpenInPickerShortcut";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
+import { RunStopBanner } from "./runStop/RunStopBanner";
+import { AreaNotice } from "./ui/sidebar";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -78,6 +80,7 @@ const MAIN_WINDOW_COMMANDS = [
   "usage.open",
   "overview.open",
   "thread.nextNeedsYou",
+  "everything.stop",
   "theme.select",
   "themeEditor.toggle",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
@@ -187,6 +190,9 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
           <PortalContainerContext value={popout.popups}>
             <ConfirmDialogHost />
             <SharedTooltipProvider>
+              <AreaNotice>
+                <RunStopBanner titlebar />
+              </AreaNotice>
               <ComposerHandleContext value={composerRef}>
                 <ChatView
                   environmentId={threadRef.environmentId}

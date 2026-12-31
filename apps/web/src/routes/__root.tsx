@@ -18,6 +18,9 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
+import { RunStopBanner } from "../components/runStop/RunStopBanner";
+import { RunStopDialogHost } from "../components/runStop/RunStopDialogHost";
+import { SidebarInsetNoticeContext } from "../components/ui/sidebar";
 import { CommandPalette } from "../components/CommandPaletteHost";
 import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
@@ -193,6 +196,7 @@ function RootRouteBranch() {
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <SshPasswordPromptDialog />
+      <RunStopDialogHost />
       <SnapShotCoordinator />
       <ReopenClosedViewShortcut />
       {/* Each of these draws in the window the user works in when it opens: see DialogWindow. */}
@@ -210,12 +214,14 @@ function RootRouteBranch() {
   );
   const appShell = (
     <CommandPalette>
-      {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
-        <Outlet />
-      </AppSidebarLayout>
-      {/* Beside the layout, so a pop-out does not read the main window's sidebar state. */}
-      <ThreadPopoutHost />
+      <SidebarInsetNoticeContext value={<RunStopBanner titlebar />}>
+        {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
+        <AppSidebarLayout showSidebar={!isWelcome}>
+          <Outlet />
+        </AppSidebarLayout>
+        {/* Beside the layout, so a pop-out does not read the main window's sidebar state. */}
+        <ThreadPopoutHost />
+      </SidebarInsetNoticeContext>
     </CommandPalette>
   );
 
