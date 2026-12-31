@@ -1,8 +1,10 @@
 import { RunStop, RunStopError, RunStopReport } from "@dume/contracts/runStop";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Stream from "effect/Stream";
@@ -94,6 +96,8 @@ export const make = Effect.gen(function* () {
       ...(report === undefined ? {} : { report }),
     } satisfies RunStop;
   }).pipe(
+    // One busy read must not turn into a stop that nobody asked for.
+    Effect.retry({ times: 3, schedule: Schedule.spaced(Duration.millis(100)) }),
     Effect.catchCause((cause) =>
       Effect.logError("Could not read the saved stop; treating the server as stopped", {
         cause,
@@ -149,16 +153,13 @@ export const make = Effect.gen(function* () {
       yield* writes.withPermit(
         Effect.gen(function* () {
           const existing = yield* current;
-          if (existing === null) return;
-          const { unreadable: _, ...kept } = existing;
-          const stop: RunStop = { ...kept, report: mergeReports(existing.report, report) };
+          // Writing would replace a stop that may still be readable next time.
+          if (existing === null || existing.unreadable === true) return;
+          const stop: RunStop = { ...existing, report: mergeReports(existing.report, report) };
           yield* save(stop).pipe(
             Effect.catchCause(failed("The result of the stop could not be saved.")),
           );
-          yield* SubscriptionRef.set(state, {
-            ...stop,
-            ...(existing.unreadable === true ? { unreadable: true } : {}),
-          });
+          yield* SubscriptionRef.set(state, stop);
         }),
       );
     }),

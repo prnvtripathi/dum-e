@@ -16,6 +16,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
@@ -50,7 +51,7 @@ export class RunStopService extends Context.Service<
   }
 >()("dume/orchestration-v2/RunStopService") {}
 
-const make = Effect.gen(function* () {
+export const make = Effect.gen(function* () {
   const runGate = yield* RunGate.RunGate;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -192,9 +193,18 @@ const make = Effect.gen(function* () {
     // Saved first: a failure to save is reported, but the sweep still runs.
     const saved = yield* Effect.exit(runGate.stop(from));
     const report = yield* sweep(waitForInterrupts);
-    yield* runGate.record(report);
-    const stop = yield* saved;
-    return { stop: (yield* runGate.current) ?? stop, report } satisfies RunStopResult;
+    const recorded = yield* Effect.exit(runGate.record(report));
+    // Recording saves the whole stop, so only both failing leaves it unsaved.
+    if (Exit.isFailure(recorded)) {
+      yield* Exit.isFailure(saved)
+        ? saved
+        : Effect.logError("The result of the stop could not be saved", { cause: recorded.cause });
+    }
+
+    return {
+      stop: (yield* runGate.current) ?? (yield* saved),
+      report,
+    } satisfies RunStopResult;
   });
 
   const state = Effect.map(runGate.current, (stop) => ({ stop }));
@@ -207,7 +217,8 @@ const make = Effect.gen(function* () {
     release: inTurn(runGate.release.pipe(Effect.andThen(state))),
     finishStop: inTurn(
       Effect.flatMap(runGate.current, (stop) =>
-        stop === null
+        // An unreadable stop refuses new work, but may not be a stop at all: change nothing.
+        stop === null || stop.unreadable === true
           ? Effect.void
           : // No session is live yet and the effect worker has not started, so nothing to wait for.
             stopAndSweep(stop.stoppedBy, false),

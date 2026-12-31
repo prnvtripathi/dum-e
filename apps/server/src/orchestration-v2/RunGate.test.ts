@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@dume/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -40,6 +41,21 @@ it.layer(SqlitePersistence.layerMemory)("RunGate", (it) => {
     }),
   );
 
+  it.effect("reads the stop again when one read fails", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let reads = 0;
+      const flaky = new Proxy(sql, {
+        apply: (target, self, args) =>
+          reads++ === 0 ? Effect.fail("busy") : Reflect.apply(target, self, args),
+      });
+      const gate = yield* TestClock.withLive(
+        restarted.pipe(Effect.provideService(SqlClient.SqlClient, flaky)),
+      );
+      yield* gate.check;
+    }),
+  );
+
   it.effect("counts a stop it cannot read as stopped, and says so", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -47,7 +63,7 @@ it.layer(SqlitePersistence.layerMemory)("RunGate", (it) => {
         INSERT INTO run_stop (id, stopped_at, stopped_by, report_json)
         VALUES (1, '2026-12-31T23:41:00.000Z', 'MacBook', 'not json')
       `;
-      const gate = yield* restarted;
+      const gate = yield* TestClock.withLive(restarted);
       const refusal = yield* gate.check.pipe(Effect.flip);
       assert.include(refusal.message, "could not be read");
       assert.isTrue((yield* gate.current)?.unreadable);
