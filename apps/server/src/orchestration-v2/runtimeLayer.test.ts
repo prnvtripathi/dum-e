@@ -4520,6 +4520,87 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* runStops.finishStop;
       assert.deepEqual((yield* statuses(crashed))[1], ["queued", true]);
       assert.notEqual((yield* statuses(crashed))[0]?.[0], "preparing");
+      yield* runStops.release;
+
+      // A steer the ended turn never confirmed is normally sent again as a follow-up.
+      const unread = ThreadId.make("run-stop-unread-thread");
+      yield* prepare(unread);
+      const run = (yield* orchestrator.getThreadProjection(unread)).runs[0]!;
+      const messageId = MessageId.make("run-stop-unread-steer");
+      const now = yield* DateTime.now;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
+        Effect.provide(IdAllocator.layer),
+      );
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("run-stop-unread:run"),
+            type: "run.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            id: EventId.make("run-stop-unread:message"),
+            type: "message.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              role: "user",
+              text: "Also check the tests.",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: idAllocator.derive.userTurnItem({ messageId }),
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 50,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              createdBy: "user",
+              creationSource: "web",
+              text: "Also check the tests.",
+              attachments: [],
+              status: "pending",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      yield* gate.stop("MacBook");
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* gate.release;
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* orchestrator.getThreadProjection(unread);
+      assert.isFalse(after.runs.some((entry) => entry.userMessageId === messageId));
+      assert.isTrue(after.turnItems.some((item) => item.type === "system_notice"));
     }),
   );
 

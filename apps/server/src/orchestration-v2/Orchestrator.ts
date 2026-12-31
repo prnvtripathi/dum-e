@@ -4668,10 +4668,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         continue;
       }
-      // Stop drops user steers. An unread launch result joins the held queue instead.
+      // Stop drops user steers. An unread launch result joins the held queue instead. Under
+      // Stop everything a refused follow-up would be tried again after release, so drop it too.
+      const stopAll = yield* runGate.current;
       if (
         item.type === "user_message" &&
-        (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+        ((stopAll !== null && stopAll.unreadable !== true) ||
+          (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)))
       ) {
         const now = yield* DateTime.now;
         yield* writeSystemEvents([
