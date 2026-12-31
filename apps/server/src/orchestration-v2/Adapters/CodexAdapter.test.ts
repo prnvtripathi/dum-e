@@ -709,6 +709,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly client?: FakeCodexClientOptions;
     readonly windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>;
     readonly compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"];
+    readonly denyList?: CodexAdapter.CodexAdapterOptions["denyList"];
     readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
@@ -744,6 +745,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
         ),
     },
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
+    ...(options.denyList === undefined ? {} : { denyList: options.denyList }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
     ...(options.models === undefined ? {} : { models: options.models }),
     digest: yield* Digest.Digest,
@@ -1322,6 +1324,42 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
         assert.deepEqual(reply, { action: "accept", content: { approval: "once" } });
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("warns a thread once when Codex does not run the deny list hook", () =>
+    Effect.gen(function* () {
+      const reason = "Codex does not trust Dum-E's hook.";
+      const finish = yield* Queue.unbounded<void>();
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "deny-list-warning",
+        denyList: {
+          codexHookCommand: "hook",
+          writeSwitches: Effect.void,
+          confirmCodex: () => Effect.succeed(reason),
+          textRules: () => Effect.succeed([]),
+          report: () => Effect.void,
+          status: () => Effect.die("unused"),
+        },
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Queue.take(finish).pipe(
+              Effect.andThen(controller.completeTurn({ threadId, turnId, status: "completed" })),
+            ),
+        },
+      });
+      const notices = () => harness.turnItems().filter((item) => item.type === "system_notice");
+
+      const first = yield* thread.startTurn("Hello");
+      yield* harness.awaitEventOf("turn_item.updated");
+      yield* Queue.offer(finish, undefined);
+      yield* first.awaitTerminal();
+      const second = yield* thread.startTurn("Again");
+      yield* Queue.offer(finish, undefined);
+      yield* second.awaitTerminal();
+
+      assert.lengthOf(notices(), 1);
+      assert.include(notices()[0]?.type === "system_notice" ? notices()[0]!.message : "", reason);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([
