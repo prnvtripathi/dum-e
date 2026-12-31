@@ -92,7 +92,10 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   scopes,
   viaServer,
   locally,
+  timeout = REQUEST_TIMEOUT,
 }: {
+  /** How long the server may take to reply. */
+  readonly timeout?: Duration.Duration;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly viaServer: (client: ServerClient) => Effect.Effect<A, E, R>;
   readonly locally: Effect.Effect<A, E2, R2>;
@@ -115,7 +118,7 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   const { origin } = running.value;
   return yield* serverClient(origin, scopes).pipe(
     Effect.flatMap(viaServer),
-    Effect.timeout(REQUEST_TIMEOUT),
+    Effect.timeout(timeout),
     Effect.scoped,
     // A refused connection reached no server, so the lock decides whether one still runs.
     Effect.catchIf(neverConnected, (cause) =>

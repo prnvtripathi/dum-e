@@ -51,6 +51,7 @@ Dum-E is an open-source control plane for coding agents. It gives the coding age
 - [Overview](./overview.md) — Threads that need you, what is running, and what finished since yesterday.
 - [Messages and context](./composer.md) — Composer formatting, attachments, queueing/steering, `@` threads/models, `#` PRs, `/goal`, stash, and rewind.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
+- [Stop everything](./stop-everything.md) — Stopping every agent at once with `dume stop-all`, and releasing the stop.
 - [Deny list](./deny-list.md) — Actions agents are blocked from in every permission mode, and the switches for them.
 - [Diffs and workspace files](./diffs.md) — Turn diffs, branch comparisons, commits view, file editor, and inline review comments.
 - [Source control](./source-control.md) — GitHub issues and pull requests, PR review guides, stacks, and PR watching.

@@ -14,6 +14,7 @@ See [Install Dum-E](./install.md#command-line) for installation.
 | `dume up`                    | Interactive setup for remote access plus background service (`--lan`, `--no-lan`, `--yes`).                  |
 | `dume status`                | Show how other devices can reach this host (`--json`).                                                       |
 | `dume pair`                  | Generate a one-time pairing URL / QR code (`--tailscale`, `--scope <scope>`).                                |
+| `dume stop-all`              | [Stop every agent](./stop-everything.md) and refuse new work until released (`--release`).                   |
 
 ## Background service and updates
 
