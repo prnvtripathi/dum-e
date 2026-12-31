@@ -16,6 +16,8 @@ import { ScheduledTaskWebhookDeliveryId, ScheduledTaskError } from "@dume/contra
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Workflows from "../workflows/Workflows.ts";
@@ -55,6 +57,12 @@ const makeWebhookRouteHarness = (
         Layer.mergeAll(layerConfig, layerSecretStore, ServerSettings.layerTest(), layerNode),
       ),
     );
+    const runGate = Context.get(
+      yield* Layer.build(RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))).pipe(
+        Effect.orDie,
+      ),
+      RunGate.RunGate,
+    );
     const layerObservedScheduledTasks = Layer.effect(
       ScheduledTaskService,
       Effect.map(Effect.service(ScheduledTaskService), (real) =>
@@ -92,6 +100,7 @@ const makeWebhookRouteHarness = (
       Layer.provide(WebhookRoute.layer),
       Layer.provide(layerObservedScheduledTasks),
       Layer.provide(Layer.mergeAll(layerWorkflows, ManagedPolicy.layerTest())),
+      Layer.provide(Layer.succeed(RunGate.RunGate, runGate)),
       Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, secretStore)),
       Layer.provide(Layer.succeed(ServerEnvironment.ServerEnvironment, env)),
       Layer.provide(
@@ -105,7 +114,7 @@ const makeWebhookRouteHarness = (
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
-    return { handler, workflowDeliveries };
+    return { handler, workflowDeliveries, runGate };
   });
 
 const post = (
@@ -119,7 +128,7 @@ describe("webhook route", () => {
     Effect.scoped(
       Effect.gen(function* () {
         let tasks = 0;
-        const { handler, workflowDeliveries } = yield* makeWebhookRouteHarness(() => {
+        const { handler, workflowDeliveries, runGate } = yield* makeWebhookRouteHarness(() => {
           tasks += 1;
           return Effect.succeed({ _tag: "not_found" });
         });
@@ -137,6 +146,14 @@ describe("webhook route", () => {
         expect([busy.status, busy.headers.get("retry-after")]).toEqual([429, "60"]);
         expect(yield* Effect.promise(() => busy.json())).toEqual({ error: "rate_limited" });
         expect(tasks).toBe(0);
+        const delivered = workflowDeliveries.length;
+        yield* runGate.stop("test");
+        const refused = yield* send("tok");
+        expect([refused.status, yield* Effect.promise(() => refused.json())]).toEqual([
+          503,
+          { error: "everything_stopped" },
+        ]);
+        expect(workflowDeliveries).toHaveLength(delivered);
         expect(workflowDeliveries[0]).toMatchObject({
           hookId: "wf-inbound.push",
           request: {

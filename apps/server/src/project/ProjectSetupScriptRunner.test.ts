@@ -30,6 +30,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
@@ -275,6 +276,7 @@ const makeHarness = Effect.fn(function* (options: {
   );
   const context = yield* Layer.build(
     ProjectSetupScriptRunner.layer.pipe(
+      Layer.provideMerge(RunGate.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provide(
         Layer.mergeAll(
           terminals,
@@ -287,6 +289,7 @@ const makeHarness = Effect.fn(function* (options: {
     ),
   );
   const runner = Context.get(context, ProjectSetupScriptRunner.ProjectSetupScriptRunner);
+  const runGate = Context.get(context, RunGate.RunGate);
   const start = runner.runForThread({
     threadId,
     worktreePath,
@@ -353,6 +356,7 @@ const makeHarness = Effect.fn(function* (options: {
     emitExit,
     emitActivity,
     emitClosed,
+    runGate,
     openedSessions,
     processes,
   };
@@ -374,6 +378,28 @@ const setup = Effect.fn(function* (
 });
 
 describe("ProjectSetupScriptRunner", () => {
+  it.effect(
+    "ends a running script when everything is stopped, and starts none until released",
+    () =>
+      Effect.gen(function* () {
+        const { runGate, completion, processes, start, writes } = yield* setup({
+          shell: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        });
+        yield* Queue.take(writes);
+
+        yield* runGate.stop("test");
+        expect(processes[0]?.killed).toBe(true);
+        expect(yield* completion).toMatchObject({ exitCode: null });
+        const refusal = yield* Effect.flip(start);
+        expect(refusal.message).toContain("Everything was stopped");
+        expect(processes).toHaveLength(1);
+
+        yield* runGate.release;
+        yield* start;
+        expect(processes).toHaveLength(2);
+      }),
+  );
+
   it.effect("writes immediately when the spawned fallback is PowerShell", () =>
     Effect.gen(function* () {
       const { writes } = yield* setup({

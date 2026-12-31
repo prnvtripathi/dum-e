@@ -16,6 +16,7 @@ import type {
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -33,6 +34,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
@@ -950,42 +952,52 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     R | Scope.Scope
   >,
   where: string,
+  /** Why workflows may not run just now whatever the switch says, or null. */
+  held: Effect.Effect<string | null> = Effect.succeed(null),
 ) {
   const path = yield* Path.Path;
   const outer = yield* Scope.Scope;
   const services = yield* Effect.context<R>();
   const target = path.resolve(where);
   const single = DEFINITION_FILE.test(path.basename(target));
-  const off = { message: Workflows.OFF };
-  const offDefinitions = WorkflowDefinitions.of({
-    read: Effect.succeed({
-      directory: single ? path.dirname(target) : target,
-      single,
-      files: [],
-      problems: [off],
-      revision: 0,
-      problem: null,
-    }),
-    save: Effect.fn("WorkflowDefinitions.save")(function* () {
-      return yield* Effect.succeed({ changed: false, problems: [off] });
-    }),
-    remove: Effect.fn("WorkflowDefinitions.remove")(function* () {
-      return yield* Effect.succeed({ changed: false, problems: [off] });
-    }),
-  });
-  const offContext = Context.make(Workflows.Workflows, Workflows.off).pipe(
-    Context.add(WorkflowDefinitions, offDefinitions),
-  );
+  const offContext = (message: string) => {
+    const off = { message };
+    const definitions = WorkflowDefinitions.of({
+      read: Effect.succeed({
+        directory: single ? path.dirname(target) : target,
+        single,
+        files: [],
+        problems: [off],
+        revision: 0,
+        problem: null,
+      }),
+      save: Effect.fn("WorkflowDefinitions.save")(function* () {
+        return yield* Effect.succeed({ changed: false, problems: [off] });
+      }),
+      remove: Effect.fn("WorkflowDefinitions.remove")(function* () {
+        return yield* Effect.succeed({ changed: false, problems: [off] });
+      }),
+    });
+    return Context.make(Workflows.Workflows, Workflows.offWith(message)).pipe(
+      Context.add(WorkflowDefinitions, definitions),
+    );
+  };
 
   const lock = yield* Semaphore.make(1);
   let ready = Deferred.makeUnsafe<Context.Context<Workflows.Workflows | WorkflowDefinitions>>();
-  Deferred.doneUnsafe(ready, Exit.succeed(offContext));
+  Deferred.doneUnsafe(ready, Exit.succeed(offContext(Workflows.OFF)));
+  /** What the refusals say while off. */
+  let offMessage = Workflows.OFF;
   let scope: Scope.Closeable | undefined;
   const turns = yield* SubscriptionRef.make(0);
 
   const turn = Effect.fn("WorkflowRuntime.turn")(
-    function* (on: boolean) {
-      if (on === (scope !== undefined)) return;
+    function* (wanted: boolean) {
+      // Read in turn, so a switch flipped at the same moment as a stop cannot start anything.
+      const reason = yield* held;
+      const on = wanted && reason === null;
+      const message = wanted && reason !== null ? reason : Workflows.OFF;
+      if (on ? scope !== undefined : scope === undefined && message === offMessage) return;
       const next =
         Deferred.makeUnsafe<Context.Context<Workflows.Workflows | WorkflowDefinitions>>();
       ready = next;
@@ -1006,7 +1018,8 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           yield* Effect.logWarning("Workflows did not start", Cause.pretty(started.cause));
         }
       }
-      if (scope === undefined) yield* Deferred.succeed(next, offContext);
+      offMessage = message;
+      if (scope === undefined) yield* Deferred.succeed(next, offContext(message));
       yield* SubscriptionRef.update(turns, (count) => count + 1);
       yield* Effect.logInfo(scope === undefined ? "Workflows are off" : "Workflows are on");
     },
@@ -1110,6 +1123,23 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
 });
 
 /**
+ * Schedule triggers that came due while everything was stopped are missed, not caught up. A
+ * forgotten one starts no run and takes its next slot from now.
+ */
+export const skipMissedSchedules = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    DELETE FROM workflow_triggers
+    WHERE (trigger_id LIKE '%/every:%' OR trigger_id LIKE '%/daily:%')
+      AND next_at <= ${DateTime.formatIso(yield* DateTime.now)}
+  `;
+}).pipe(
+  Effect.catch((cause) =>
+    Effect.logError("Could not skip the workflow runs missed while stopped", { cause }),
+  ),
+);
+
+/**
  * The workflow service for this server, and its definition files: those in the `workflows`
  * folder of the Dum-E home, or wherever `DUME_WORKFLOWS` points instead. A file that does not
  * load is reported and never stops the server. Nothing runs until `workflowsEnabled` is on.
@@ -1123,6 +1153,7 @@ export const layer = Layer.effectContext(
     const checks = Layer.succeed(Checks.Checks, yield* Checks.make);
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const runGate = yield* RunGate.RunGate;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
@@ -1146,15 +1177,29 @@ export const layer = Layer.effectContext(
         ),
       ),
       where,
+      runGate.check.pipe(
+        Effect.as(null),
+        Effect.catch((refusal) => Effect.succeed(refusal.message)),
+      ),
     );
-    const enabled = yield* settings.getSettings.pipe(
+    const enabled = settings.getSettings.pipe(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),
     );
-    yield* gated.turn(enabled);
-    yield* changes.pipe(
-      Stream.map((current) => current.workflowsEnabled),
-      Stream.runForEach(gated.turn),
+    let stopSeen = false;
+    const apply = Effect.gen(function* () {
+      if ((yield* runGate.current) !== null) stopSeen = true;
+      else if (stopSeen) {
+        stopSeen = false;
+        yield* skipMissedSchedules.pipe(Effect.provideService(SqlClient.SqlClient, sql));
+      }
+      yield* gated.turn(yield* enabled);
+    });
+    // Before anything is swept, so no run sees its agent stopped and carries on.
+    yield* runGate.onStop(apply);
+    yield* apply;
+    yield* Stream.merge(changes, runGate.changes).pipe(
+      Stream.runForEach(() => apply),
       Effect.forkScoped,
     );
     return gated.context;

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@dume/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -38,6 +39,47 @@ it.layer(SqlitePersistence.layerMemory)("RunGate", (it) => {
       yield* reopened.release;
       yield* reopened.check;
       yield* (yield* restarted).check;
+    }),
+  );
+
+  it.effect("runs stop hooks before the stop returns, and counts the stops", () =>
+    Effect.gen(function* () {
+      const gate = yield* restarted;
+      yield* gate.release;
+      const seen: Array<boolean> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* gate.onStop(Effect.die("a broken hook does not stop the others"));
+          yield* gate.onStop(
+            Effect.map(gate.current, (stop) => {
+              seen.push(stop !== null);
+            }),
+          );
+          yield* gate.stop("test");
+          assert.deepEqual(seen, [true]);
+          yield* gate.release;
+        }),
+      );
+      yield* gate.stop("test");
+      assert.deepEqual(seen, [true]);
+      assert.equal(yield* gate.stops, 2);
+      yield* gate.release;
+    }),
+  );
+
+  it.effect("does not wait for a hook that hangs", () =>
+    Effect.gen(function* () {
+      const gate = yield* restarted;
+      yield* gate.release;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* gate.onStop(Effect.never);
+          const stopping = yield* Effect.forkChild(gate.stop("test"));
+          yield* TestClock.adjust("11 seconds");
+          assert.equal((yield* Fiber.join(stopping)).stoppedBy, "test");
+        }),
+      );
+      yield* gate.release;
     }),
   );
 
