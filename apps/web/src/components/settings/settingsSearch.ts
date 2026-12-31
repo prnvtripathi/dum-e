@@ -30,6 +30,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/deny-list"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -109,6 +110,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/browser": msg("Browser"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/deny-list": msg("Deny list"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -154,6 +156,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/deny-list",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -526,6 +529,42 @@ const SETTINGS_ROWS = [
     title: msg("Resume after usage limits"),
     to: "/settings/threads",
     searchTerms: [msg("usage quota rate limit reset recover continue")],
+  },
+  {
+    id: "deny-list-force-push",
+    title: msg("Force push"),
+    to: "/settings/deny-list",
+    searchTerms: [msg("block guard safety agents git push force-with-lease")],
+  },
+  {
+    id: "deny-list-protected-branches",
+    title: msg("Protected branches"),
+    to: "/settings/deny-list",
+    searchTerms: [msg("block guard safety agents main master default branch push delete")],
+  },
+  {
+    id: "deny-list-destroy-infrastructure",
+    title: msg("Destroying infrastructure"),
+    to: "/settings/deny-list",
+    searchTerms: [
+      msg(
+        "block guard safety agents terraform tofu pulumi cdk destroy kubectl helm aws gcloud az gh repo delete",
+      ),
+    ],
+  },
+  {
+    id: "deny-list-credential-files",
+    title: msg("Reading credential files"),
+    to: "/settings/deny-list",
+    searchTerms: [msg("block guard safety agents secrets env ssh keys tokens netrc npmrc")],
+  },
+  {
+    id: "deny-list-agent-rules",
+    title: msg("Editing agent rules or hooks"),
+    to: "/settings/deny-list",
+    searchTerms: [
+      msg("block guard safety agents AGENTS.md CLAUDE.md claude codex opencode git hooks"),
+    ],
   },
   {
     id: "working-shelf",
@@ -1476,6 +1515,16 @@ export type SettingsSearchItemId = (typeof SETTINGS_ROWS)[number]["id"];
 
 // Panels take their section headings from here, so search finds each row by the heading shown above it.
 const SETTINGS_SUBSECTIONS = {
+  "deny-list": {
+    title: msg("Blocked actions"),
+    rows: [
+      "deny-list-force-push",
+      "deny-list-protected-branches",
+      "deny-list-destroy-infrastructure",
+      "deny-list-credential-files",
+      "deny-list-agent-rules",
+    ],
+  },
   notifications: {
     title: msg("Notifications"),
     rows: ["thread-notifications", "notifications-only-when-needed", "in-app-notifications"],
@@ -1690,6 +1739,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/deny-list": "environment-defaults",
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
