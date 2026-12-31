@@ -128,7 +128,13 @@ export function applyUsageLimitsUpdate(input: {
     return previous;
   }
   const unavailable =
-    previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
+    previous === undefined
+      ? {
+          reason: "probeFailed" as const,
+          message:
+            "Could not read limits. A running turn reported a limit before the first read finished.",
+        }
+      : previous.unavailable;
   const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() });
   const probe = previous && probes.get(previous.windows);
   probes.set(limits.windows, probe === undefined ? (previous ?? null) : probe);
@@ -181,7 +187,12 @@ export function resolveUsageLimitsAfterProbe(input: {
     (published.unavailable.reason !== "probeFailed" || previous === undefined)
   )
     return probed;
-  if (probed?.unavailable?.reason === "probeFailed") return published;
+  if (probed?.unavailable?.reason === "probeFailed") {
+    // Windows a running turn put up stay, under the latest failed read's cause.
+    return published.unavailable && probed.unavailable.message
+      ? { ...published, unavailable: probed.unavailable }
+      : published;
+  }
   if (
     probed &&
     !probed.unavailable &&

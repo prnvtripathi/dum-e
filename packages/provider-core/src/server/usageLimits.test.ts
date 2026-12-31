@@ -118,4 +118,22 @@ describe("resolveUsageLimitsAfterProbe", () => {
     expect(resolveUsageLimitsAfterProbe({ published, probed: unsupported })).toBe(unsupported);
     expect(resolveUsageLimitsAfterProbe({ published: undefined, probed: failed })).toBe(failed);
   });
+
+  it("names the latest cause while only a running turn has reported limits", () => {
+    const live = applyUsageLimitsUpdate({
+      previous: undefined,
+      update: { windows: published.windows },
+      checkedAt,
+    });
+    expect(live?.unavailable?.message).toBe(
+      "Could not read limits. A running turn reported a limit before the first read finished.",
+    );
+    const unavailable = { reason: "probeFailed" as const, message: "Could not read limits. Why." };
+    expect(
+      resolveUsageLimitsAfterProbe({
+        published: live,
+        probed: { checkedAt, windows: [], unavailable },
+      }),
+    ).toEqual({ ...live, unavailable });
+  });
 });

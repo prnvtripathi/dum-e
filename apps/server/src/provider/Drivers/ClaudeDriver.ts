@@ -16,7 +16,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { makeUnavailableUsageLimits } from "@dume/provider-core/server/usageLimits";
 
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as ProviderLatestVersions from "@dume/provider-core/server/ProviderLatestVersions";
@@ -33,12 +32,17 @@ import {
 } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
-import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+import {
+  makeClaudeScopedLimitNames,
+  makeFailedClaudeUsageLimits,
+  recordClaudeUsageResponse,
+} from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkClaudeProviderStatus,
   makePendingClaudeProvider,
+  claudeStartFailure,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
   type ClaudeCapabilitiesProbe,
@@ -80,8 +84,11 @@ const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 const CAPABILITIES_PROBE_TTL = Duration.minutes(5);
 
-const withoutUsage = (capabilities: ClaudeCapabilitiesProbe): ClaudeCapabilitiesProbe => {
-  const result = { ...capabilities };
+const withoutUsage = (
+  capabilities: ClaudeCapabilitiesProbe,
+  usageFailure: string,
+): ClaudeCapabilitiesProbe => {
+  const result = { ...capabilities, usageFailure };
   delete result.usage;
   return result;
 };
@@ -222,7 +229,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           },
           {
             scopedLimitNames,
-            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            onUsageLimits: (update) =>
+              snapshot.getSnapshot.pipe(
+                Effect.tap(({ usageLimits }) =>
+                  usageLimits === undefined && update.windows.length > 0
+                    ? Effect.logWarning("Claude limits read failed.", {
+                        cause: "A running turn reported a limit before the first read finished.",
+                      })
+                    : Effect.void,
+                ),
+                Effect.andThen(snapshot.applyUsageLimits(update)),
+              ),
             onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
             modelCatalog,
             routeModelCatalog: modelRoutes.route,
@@ -270,7 +287,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                         workspaceId === capabilities.workspaceId
                           ? Effect.succeed({
                               _tag: "fallback" as const,
-                              capabilities: withoutUsage(capabilities),
+                              capabilities: withoutUsage(
+                                capabilities,
+                                claudeStartFailure(error, processEnv),
+                              ),
                             })
                           : Effect.fail(error),
                       ),
@@ -358,7 +378,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         "usageOnly",
       ).pipe(Effect.result);
       if (probed._tag === "Failure") {
-        return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+        return makeFailedClaudeUsageLimits(
+          checkedAt,
+          claudeStartFailure(probed.failure, processEnv),
+        );
       }
       const capabilities = probed.success;
       const usesSavedOAuth =
@@ -386,7 +409,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       }
       if (!capabilities.usage) {
         return {
-          usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+          usageLimits: makeFailedClaudeUsageLimits(checkedAt, capabilities.usageFailure),
           ...(auth ? { auth } : {}),
         };
       }
@@ -423,6 +446,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       checkProvider,
       checkUsageLimits,
+      recoverUsageOnInterval: true,
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       awaitEnrichmentOnRefresh: true,
       // Counted from creation, the first check would land before the startup usage reading expires.
