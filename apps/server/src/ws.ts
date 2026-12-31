@@ -238,6 +238,7 @@ import {
 import { dedupeSnapshotBodies } from "@dume/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadPreviews from "./orchestration-v2/ThreadPreviews.ts";
+import * as ProjectNotes from "./project/ProjectNotes.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import {
@@ -3302,6 +3303,7 @@ const layerWsRpc = (
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const threadPreviews = yield* ThreadPreviews.ThreadPreviews;
+        const projectNotes = yield* ProjectNotes.ProjectNotes;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -4426,6 +4428,12 @@ const layerWsRpc = (
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
             ),
+          [WS_METHODS.projectNotesList]: (input) => projectNotes.list(input),
+          [WS_METHODS.projectNotesSave]: ({ projectId, noteId, text }) =>
+            noteId === undefined
+              ? projectNotes.add({ projectId, author: "user", thread: undefined, text })
+              : projectNotes.edit({ projectId, noteId, text }),
+          [WS_METHODS.projectNotesDelete]: (input) => projectNotes.remove(input),
           [WS_METHODS.projectsCreateNew]: (input) =>
             managedFolders
               .createNamedProject(input)

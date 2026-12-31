@@ -238,6 +238,7 @@ export const make = Effect.gen(function* () {
       commitThreadLinks: true,
       sideChats: true,
       threadPreviews: true,
+      projectNotes: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,

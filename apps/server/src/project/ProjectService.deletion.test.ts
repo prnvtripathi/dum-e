@@ -116,6 +116,11 @@ it.effect("retries a partial project deletion without repeating child events or 
     const threadIds = [ThreadId.make("thread:delete-a"), ThreadId.make("thread:delete-b")] as const;
     const commandId = CommandId.make("command:partial-project-delete");
     yield* seedProject(projectId);
+    yield* sql`
+      INSERT INTO project_notes (project_id, author, text, created_at)
+      VALUES (${projectId}, 'user', 'kept until the project goes', '2026-09-04T12:00:00.000Z')
+    `;
+    const readNotes = sql`SELECT note_id FROM project_notes WHERE project_id = ${projectId}`;
     yield* TestClock.setTime(Date.parse("2026-09-04T12:00:00.000Z"));
 
     yield* Effect.gen(function* () {
@@ -195,8 +200,11 @@ it.effect("retries a partial project deletion without repeating child events or 
         ],
       );
 
+      // A delete that failed part way keeps them.
+      assert.lengthOf(yield* readNotes, 1);
       const deletedProject = yield* service.delete(input);
       assert.isNotNull(deletedProject.deletedAt);
+      assert.lengthOf(yield* readNotes, 0);
       assert.isTrue(Option.isNone(yield* service.getById(projectId)));
       assert.deepEqual(attempts, [firstThreadId, failedThreadId, failedThreadId]);
       for (const threadId of threadIds) {
