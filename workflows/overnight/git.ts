@@ -3,6 +3,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- plain Node: a workflow file may import nothing from Dum-E.
 import * as NodeChildProcess from "node:child_process";
 
+export type GitError = Error & { readonly code: unknown; readonly stdout: string };
+
 export function git(cwd: string, ...args: ReadonlyArray<string>): Promise<string> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
@@ -18,9 +20,22 @@ export function git(cwd: string, ...args: ReadonlyArray<string>): Promise<string
         "core.fsmonitor=false",
         ...args,
       ],
-      { cwd, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 64 * 1024 * 1024 },
+      {
+        cwd,
+        env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+        maxBuffer: 64 * 1024 * 1024,
+        // Only a remote can take this long, or ask for a password nobody will type.
+        timeout: args[0] === "ls-remote" ? 30_000 : 0,
+      },
       (error, stdout, stderr) =>
-        error ? reject(new Error(`git ${args[0]} failed: ${stderr.trim()}`)) : resolve(stdout),
+        error
+          ? reject(
+              Object.assign(new Error(`git ${args[0]} failed: ${stderr.trim()}`), {
+                code: error.code,
+                stdout,
+              }),
+            )
+          : resolve(stdout),
     );
   });
 }

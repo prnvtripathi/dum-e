@@ -1,6 +1,6 @@
-// Builds approved tasks overnight and leaves each one that passes its checks and a review by a
-// second model on a branch of its own. Nothing is merged or pushed. Turning it on and its limits:
-// docs/user/overnight.md.
+// Builds approved tasks overnight and combines each one that passes its checks and a review by a
+// second model into `overnight/<date>`. No other branch of yours is moved and nothing is pushed.
+// Turning it on and its limits: docs/user/overnight.md.
 //
 // A doubt parks the task. The input is read once, before anyone is asked, and the night goes by
 // what that step stored: never by the workflow `store`, which agents can write to.
@@ -10,6 +10,15 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  type MainAt,
+  mainAt,
+  mainMoved,
+  mergeCommit,
+  mergeMessage,
+  moveBranch,
+  movedBySomeone,
+} from "./overnight/combine.ts";
 import { commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
 import {
   buildBrief,
@@ -50,7 +59,7 @@ const Task = Schema.Struct({
   text: Text,
   checks: Commands.check(Schema.isMinLength(1)),
   /** The number of an earlier task, from 1. One at most until task branches are combined. */
-  needs: Schema.optional(Schema.Array(Schema.Int).check(Schema.isMaxLength(1))),
+  needs: Schema.optional(Schema.Array(Schema.Int)),
   /** Protected files this task may change, as paths from the repository's root. */
   mayChange: Schema.optional(Schema.Array(Text)),
 });
@@ -77,6 +86,8 @@ const Input = Schema.Struct({
       longer: Schema.optionalKey(Positive),
     }),
   ),
+  /** `false` leaves the build thread's line off the merge commits. */
+  threadLinks: Schema.optional(Schema.Boolean),
   /** A dev copy's free Replay agent may stand in for Claude or Codex. */
   trial: Schema.optional(Schema.Boolean),
 });
@@ -100,6 +111,9 @@ const Night = Schema.Struct({
   }),
   trial: Schema.Boolean,
   askedAt: Schema.Number,
+  /** The night's own branch, `overnight/<date>`. */
+  branch: Schema.String,
+  threadLinks: Schema.Boolean,
 });
 
 const Built = Schema.Struct({
@@ -144,7 +158,7 @@ const Reviewed = Schema.Struct({
 const Outcome = Schema.Struct({
   task: Schema.Number,
   title: Schema.String,
-  status: Schema.Literals(["reviewed", "parked", "skipped", "not_run"]),
+  status: Schema.Literals(["combined", "parked", "skipped", "not_run"]),
   reason: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
   commit: Schema.optional(Schema.String),
@@ -153,7 +167,18 @@ const Outcome = Schema.Struct({
   rounds: Schema.optional(Schema.Number),
   /** What the last review found that does not block. */
   findings: Schema.optional(Schema.Array(Finding)),
+  /** The merge commit on the night's branch. */
+  merge: Schema.optional(Schema.String),
 });
+
+const MainSchema = Schema.Struct({
+  branch: Schema.String,
+  local: Schema.NullOr(Schema.String),
+  remote: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+/** A look at the default branch: what moved, and whether the remote could be read. */
+const Looked = Schema.Struct({ moved: Schema.optional(Schema.String), read: Schema.Boolean });
 
 const branchOf = (date: string, number: number) => `overnight-task/${date}-${number}`;
 
@@ -234,8 +259,13 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
       .map((part) => String(part).padStart(2, "0"))
       .join("-");
-    for (const index of input.tasks.keys()) {
-      const branch = branchOf(date, index + 1);
+    const combined = `overnight/${date}`;
+    // `overnight` itself too: Git cannot hold it beside `overnight/<date>`.
+    for (const branch of [
+      "overnight",
+      combined,
+      ...input.tasks.map((_, index) => branchOf(date, index + 1)),
+    ]) {
       if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== undefined) {
         return refuse(`The branch ${branch} is already there. Rename or delete it first.`);
       }
@@ -252,6 +282,8 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       limits,
       trial: input.trial ?? false,
       askedAt: now.getTime(),
+      branch: combined,
+      threadLinks: input.threadLinks ?? true,
     };
     const scan = yield* secrets.scan({ cwd: project, commit: base, remote: night.remote });
     if (!scan.ok) return refuse(scan.reason);
@@ -480,6 +512,105 @@ const roomFor = Effect.fnUntraced(function* (
   }
 });
 
+/** Compares the default branch, here and on the remote, with where the night found it. */
+const look = (night: typeof Night.Type, name: string, found: MainAt) =>
+  step(
+    name,
+    { returns: Looked },
+    promised(async () => {
+      const now = await mainAt(night.project, night.remote, found.branch);
+      return { moved: mainMoved(found, now, night.remote), read: now.remote !== undefined };
+    }),
+  );
+
+/** Builds the merge of a reviewed task and checks it. No ref moves here. */
+const merge = (
+  night: typeof Night.Type,
+  input: {
+    readonly key: string;
+    readonly number: number;
+    readonly commit: string;
+    readonly threadId: string;
+    /** Where the night's branch was left, and the tasks already on it. */
+    readonly tip: string | undefined;
+    readonly combined: ReadonlyArray<number>;
+    readonly nightEnd: number;
+  },
+) =>
+  Effect.gen(function* () {
+    const { project, branch, limits } = night;
+    const failed = (reason: string) => ({ ok: false, reason });
+    const at = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
+    if (at !== input.tip) return failed(movedBySomeone(branch, at, input.tip));
+    const task = night.tasks[input.number - 1]!;
+    const made = yield* promised(() =>
+      mergeCommit({
+        cwd: project,
+        onto: input.tip ?? night.base,
+        commit: input.commit,
+        message: mergeMessage(
+          input.number,
+          task.title,
+          night.threadLinks ? input.threadId : undefined,
+        ),
+      }),
+    );
+    if ("conflicts" in made) {
+      return failed(`It conflicts with ${branch} in ${cut(made.conflicts.join(", "), 2_000)}.`);
+    }
+    const scan = yield* secrets.scan({ cwd: project, commit: made.commit, remote: night.remote });
+    if (!scan.ok) {
+      const where =
+        "matches" in scan
+          ? ` ${scan.matches.map((m) => `${m.type} in ${m.file ?? "a commit message"}:${m.line}`).join(", ")}`
+          : "";
+      return failed(`${scan.reason}${where}`);
+    }
+    const checks = [...input.combined, input.number].flatMap(
+      (number) => night.tasks[number - 1]!.checks,
+    );
+    const broke = yield* Effect.interruptible(
+      promised((signal) =>
+        runClean({
+          repo: project,
+          commit: made.commit,
+          key: input.key,
+          commands: [...night.setup, ...new Set(checks)],
+          commandMs: limits.checkMinutes * MINUTE,
+          totalMs: input.nightEnd - Date.now(),
+          signal,
+        }),
+      ),
+    );
+    if (broke === undefined) return { ok: true, commit: made.commit };
+    const held = yield* keyIn(input.key, broke);
+    const output =
+      held === undefined ? broke : `${broke.split("\n", 1)[0]!} Output withheld. ${held}`;
+    return failed(`Combined with the other tasks, it does not pass. ${output}`);
+  });
+
+const firstLine = (text: string) => cut(text.split("\n", 1)[0]!, 200);
+
+/** The night in words, which the run page and its lists show first. */
+const summarize = (
+  night: typeof Night.Type,
+  tasks: ReadonlyArray<typeof Outcome.Type>,
+  tip: string | undefined,
+  main: string,
+) => {
+  const count = tasks.filter((task) => task.status === "combined").length;
+  return [
+    tip === undefined
+      ? `Nothing was combined, so ${night.branch} was not made.`
+      : `${count} of ${tasks.length} task(s) combined into ${night.branch}, at ${tip.slice(0, 10)}. Not pushed.`,
+    ...tasks.map(
+      (task) =>
+        `${task.task}. ${task.status.replace("_", " ")}: ${task.title.replace(/\s+/g, " ")}${task.reason === undefined ? "" : ` (${firstLine(task.reason)})`}`,
+    ),
+    main,
+  ].join("\n");
+};
+
 /**
  * One task: build, then check and review, with up to two fix rounds in the builder's own thread.
  * `over` is set when the night has no room left, for this task or any after it.
@@ -490,6 +621,7 @@ const runTask = Effect.fnUntraced(function* (
   number: number,
   from: string,
   nightEnd: number,
+  found: MainAt,
 ) {
   const { limits, project } = night;
   const task = night.tasks[number - 1]!;
@@ -506,10 +638,16 @@ const runTask = Effect.fnUntraced(function* (
 
   const kept = () =>
     thread === undefined ? about : { ...about, branch, threadId: thread.threadId, rounds };
+  /** Whether the remote could be read at the last look. */
+  let read = true;
+  let moved: string | undefined;
   const parked = (reason: string, over?: string) => ({
     outcome: { ...kept(), status: "parked" as const, reason },
     over,
+    moved,
+    read,
   });
+  const stopped = () => parked(`The night stopped: ${moved}`, `The night stopped: ${moved}`);
   /** What one turn may take: of the turn's limit, the task's time and the night's. */
   const turnMs = (now: number) =>
     Math.min(limits.turnMinutes * MINUTE, limits.taskMinutes * MINUTE - spent, nightEnd - now);
@@ -520,7 +658,12 @@ const runTask = Effect.fnUntraced(function* (
     const room = yield* roomFor(night, night.builder, `gate-${suffix}`, nightEnd, undefined);
     if (room.over !== undefined) {
       return thread === undefined
-        ? { outcome: { ...about, status: "not_run" as const, reason: room.over }, over: room.over }
+        ? {
+            outcome: { ...about, status: "not_run" as const, reason: room.over },
+            over: room.over,
+            moved,
+            read,
+          }
         : parked(`${room.over} ${sentBack}`.trim(), room.over);
     }
     if (room.parked !== undefined) return parked(room.parked);
@@ -548,6 +691,8 @@ const runTask = Effect.fnUntraced(function* (
       Effect.sync(() => Date.now()),
     );
     spent += Math.max(0, turned - room.now! - (built.waitedMs ?? 0));
+    ({ moved, read } = yield* look(night, `main-${suffix}`, found));
+    if (moved !== undefined) return stopped();
     if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
     if (built.value.status !== "done") {
       return parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
@@ -629,14 +774,24 @@ const runTask = Effect.fnUntraced(function* (
     );
     if (judged.outcome === "failed") return parked(judged.reason);
     spent += Math.max(0, judged.value.now - reviewing.now! - (review.waitedMs ?? 0));
+    ({ moved, read } = yield* look(night, `main-review-${turn}`, found));
+    if (moved !== undefined) return stopped();
     if (judged.value.reason !== undefined) return parked(judged.value.reason);
 
     const blocking = judged.value.findings.filter((finding) => finding.blocking);
     const open = judged.value.findings.filter((finding) => !finding.blocking);
     if (blocking.length === 0) {
       return {
-        outcome: { ...kept(), status: "reviewed" as const, commit, findings: open },
+        outcome: {
+          ...kept(),
+          status: "reviewed" as const,
+          commit,
+          threadId: thread!.threadId,
+          findings: open,
+        },
         over: undefined,
+        moved,
+        read,
       };
     }
     const problems = describeFindings(blocking);
@@ -656,8 +811,17 @@ export default workflow(
     version: 1,
     payload: Input,
     returns: Schema.Struct({
+      summary: Schema.String,
       trial: Schema.Boolean,
       base: Schema.String,
+      branch: Schema.String,
+      /** Where the night's branch is, when anything was combined. */
+      commit: Schema.optional(Schema.String),
+      main: Schema.Struct({
+        branch: Schema.String,
+        unchanged: Schema.Literals(["confirmed", "moved", "not_confirmed"]),
+        detail: Schema.String,
+      }),
       pushed: Schema.Literal(false),
       tasks: Schema.Array(Outcome),
     }),
@@ -707,29 +871,129 @@ export default workflow(
     }
     const nightEnd = startedAt + limits.nightHours * HOUR;
 
+    const found = yield* step(
+      "main-start",
+      { returns: MainSchema },
+      promised(() => mainAt(project, night.remote)),
+    );
+
     const tasks: Array<typeof Outcome.Type> = [];
-    const reviewed = new Map<number, string>();
+    /** The tasks on the night's branch, in the order they got there. */
+    const combined: Array<number> = [];
+    let tip: string | undefined;
     let over: string | undefined;
+    let moved: string | undefined;
     for (const [index, task] of night.tasks.entries()) {
       const number = index + 1;
       const about = { task: number, title: task.title };
-      const needed = task.needs?.[0];
-      if (needed !== undefined && !reviewed.has(needed)) {
-        tasks.push({ ...about, status: "skipped", reason: `Needs task ${needed}.` });
+      const needed = task.needs ?? [];
+      const missing = needed.filter((each) => !combined.includes(each));
+      if (missing.length > 0) {
+        const reason = `Needs task ${missing.join(", ")}, not combined.`;
+        tasks.push({ ...about, status: "skipped", reason });
         continue;
       }
       if (over !== undefined) {
         tasks.push({ ...about, status: "not_run", reason: over });
         continue;
       }
-      const from = needed === undefined ? night.base : reviewed.get(needed)!;
-      const done = yield* runTask(night, run, number, from, nightEnd);
+      // A task that needs others starts from the night's branch, which holds them all.
+      const from = needed.length === 0 ? night.base : tip!;
+      const done = yield* runTask(night, run, number, from, nightEnd, found);
       over = done.over;
-      tasks.push(done.outcome);
-      if (done.outcome.status === "reviewed") reviewed.set(number, done.outcome.commit);
+      moved = done.moved;
+      const outcome = done.outcome;
+      if (outcome.status !== "reviewed") {
+        tasks.push(outcome);
+        continue;
+      }
+      const park = (reason: string) => tasks.push({ ...outcome, status: "parked", reason });
+      const merged = yield* step.try(
+        `merge-${number}`,
+        {
+          returns: Schema.Struct({
+            ok: Schema.Boolean,
+            commit: Schema.optional(Schema.String),
+            reason: Schema.optional(Schema.String),
+          }),
+        },
+        merge(night, {
+          key: `${run.id}/merge-${number}`,
+          number,
+          commit: outcome.commit,
+          threadId: outcome.threadId,
+          tip,
+          combined,
+          nightEnd,
+        }),
+      );
+      if (merged.outcome === "failed" || !merged.value.ok) {
+        park(merged.outcome === "failed" ? merged.reason : merged.value.reason!);
+        continue;
+      }
+      const made = merged.value.commit!;
+      // Apart from the check, so that asking again after a restart only finds it done.
+      const move = yield* step.try(
+        `move-${number}`,
+        {
+          returns: Schema.Struct({
+            moved: Schema.optional(Schema.String),
+            reason: Schema.optional(Schema.String),
+          }),
+        },
+        promised(async () => {
+          // The checks took a while: nothing is combined once the default branch has moved.
+          const gone = mainMoved(
+            found,
+            await mainAt(project, night.remote, found.branch),
+            night.remote,
+          );
+          if (gone !== undefined) return { moved: gone };
+          const input = { cwd: project, branch: night.branch, from: tip, to: made };
+          return { reason: await moveBranch(input) };
+        }),
+      );
+      if (move.outcome === "failed") {
+        park(move.reason);
+      } else if (move.value.moved !== undefined) {
+        moved = move.value.moved;
+        over = `The night stopped: ${moved}`;
+        park(over);
+      } else if (move.value.reason !== undefined) {
+        park(move.value.reason);
+      } else {
+        tip = made;
+        combined.push(number);
+        tasks.push({ ...outcome, status: "combined", merge: made });
+      }
     }
-    // Combining the reviewed branches goes here (3.7 PR 5), with the commit link and the check
-    // that `main` did not move.
-    return { trial: night.trial, base: night.base, pushed: false as const, tasks };
+
+    const last = yield* look(night, "main-end", found);
+    moved ??= last.moved;
+    const read = found.remote !== undefined && last.read;
+    const main = {
+      branch: found.branch,
+      ...(moved !== undefined
+        ? { unchanged: "moved" as const, detail: moved }
+        : read
+          ? {
+              unchanged: "confirmed" as const,
+              detail: `${found.branch} is unchanged here and on ${night.remote}.`,
+            }
+          : {
+              unchanged: "not_confirmed" as const,
+              detail: `${found.branch} is unchanged here, but ${night.remote} could not be read, so it is not known there.`,
+            }),
+    };
+    return {
+      summary: summarize(night, tasks, tip, main.detail),
+      trial: night.trial,
+      base: night.base,
+      branch: night.branch,
+      commit: tip,
+      main,
+      pushed: false as const,
+      tasks,
+    };
   }),
 );

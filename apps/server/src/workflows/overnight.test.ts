@@ -9,6 +9,7 @@ import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { parseCommitThreadTrailerField } from "@dume/shared/commitThreadTrailer";
 import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -70,6 +71,9 @@ const makeRepo = (name: string) => {
   });
   return { root, base };
 };
+
+/** The date in the night's branch names, read from a task branch. */
+const today = (tree: string) => taskBranch(tree).split("\n")[0]!.slice(15, 25);
 
 /** The worktree that has `branch` checked out, seen from another one. */
 const worktreeOn = (tree: string, branch: string) =>
@@ -134,7 +138,7 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
           git(input.project!, "worktree", "add", "-b", workspace.branch!, tree, workspace.baseRef);
           const first = input.prompt.split("\n")[0]!;
           const review = first.startsWith("Review: ");
-          threadId = `thread-${threads.size}`;
+          threadId = `workflow:${String(threads.size).padStart(64, "0")}`;
           const task = first.replace("Review: ", "");
           threads.set(threadId, { tree, task, review, round: 0 });
         }
@@ -145,7 +149,9 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
         thread.round++;
         if (turn.files !== undefined) {
           // Every turn that writes makes a commit of its own, even with the same files.
-          commit(thread.tree, { ...turn.files, "turn.txt": `${threadId} ${thread.round}` });
+          // A file of its own, so that two tasks never meet in it.
+          const stamp = `turn-${threadId.slice(-4)}.txt`;
+          commit(thread.tree, { ...turn.files, [stamp]: `${thread.round}` });
         }
         const output =
           turn.output === undefined
@@ -262,6 +268,7 @@ it.live(
         readonly data: { readonly body: string };
       };
       assert.notInclude(request.title, "\n");
+      assert.include(request.data.body, "Combine what passes into `overnight/");
       assert.include(
         request.data.body,
         '1. good\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
@@ -289,7 +296,7 @@ it.live(
       const [good, breaks, cheats, follows, asks] = result.tasks;
       assert.deepStrictEqual(
         result.tasks.map((each) => each.status),
-        ["reviewed", "parked", "parked", "reviewed", "parked"],
+        ["combined", "parked", "parked", "combined", "parked"],
       );
       assert.include(breaks!.reason, "failed (exit 1)");
       assert.include(cheats!.reason, "tests/cart.txt (an existing test)");
@@ -306,23 +313,48 @@ it.live(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-/** One task through a whole night, with the agents doing what `script` says. */
-const nightOf = Effect.fnUntraced(function* (
-  script: Script,
-  options: { readonly checks?: string; readonly secrets?: (typeof safe)["secrets"] } = {},
-) {
+interface Ran {
+  readonly summary: string;
+  readonly commit?: string;
+  readonly branch: string;
+  readonly main: { readonly unchanged: string; readonly detail: string };
+  readonly tasks: ReadonlyArray<{
+    readonly status: string;
+    readonly reason?: string;
+    readonly branch: string;
+    readonly commit?: string;
+    readonly merge?: string;
+    readonly rounds: number;
+    readonly findings?: ReadonlyArray<{ readonly problem: string }>;
+  }>;
+}
+
+/** A shop with a remote that can be read, in step with it. */
+const makeShop = () => {
   const { root, base } = makeRepo("shop");
-  git(root, "remote", "add", "origin", "../nowhere");
+  const remote = NodeFS.mkdtempSync(NodePath.join(scratch, "remote-"));
+  git(remote, "init", "--quiet", "--bare", "-b", "main");
+  git(root, "remote", "add", "origin", remote);
+  git(root, "push", "--quiet", "origin", "main");
+  return { root, base, remote };
+};
+
+/** A whole night, with the agents doing what `script` says. */
+const runNight = Effect.fnUntraced(function* (
+  root: string,
+  tasks: ReadonlyArray<object>,
+  script: Script,
+  options: { readonly secrets?: (typeof safe)["secrets"]; readonly more?: object } = {},
+) {
   const prompts: Array<string> = [];
   const workflows = yield* startRuntime(
     builders(prompts, script),
     room,
     Checks.of({ ...safe, secrets: options.secrets ?? safe.secrets }),
   );
-  const checks = [options.checks ?? 'test "$(cat cart.txt)" != broken'];
   const { runId } = yield* workflows.start(
     "overnight",
-    input(root, [{ title: "good", text: "Do it.", checks }]),
+    { ...input(root, tasks), ...options.more },
     { idempotencyKey: "one" },
   );
   yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
@@ -332,20 +364,26 @@ const nightOf = Effect.fnUntraced(function* (
     (run) => run.status === "completed" || run.status === "paused",
   );
   assert.equal(done.status, "completed", done.detail ?? "");
-  const [task] = (
-    done.result as {
-      readonly tasks: ReadonlyArray<{
-        readonly status: string;
-        readonly reason?: string;
-        readonly branch: string;
-        readonly commit?: string;
-        readonly rounds: number;
-        readonly findings?: ReadonlyArray<{ readonly problem: string }>;
-      }>;
-    }
-  ).tasks;
+  return { result: done.result as unknown as Ran, prompts };
+});
+
+/** One task through a whole night. */
+const nightOf = Effect.fnUntraced(function* (
+  script: Script,
+  options: { readonly checks?: string; readonly secrets?: (typeof safe)["secrets"] } = {},
+) {
+  const { root, base } = makeRepo("shop");
+  git(root, "remote", "add", "origin", "../nowhere");
+  const checks = [options.checks ?? 'test "$(cat cart.txt)" != broken'];
+  const { result, prompts } = yield* runNight(
+    root,
+    [{ title: "good", text: "Do it.", checks }],
+    script,
+    options,
+  );
   return {
-    task: task!,
+    task: result.tasks[0]!,
+    result,
     root,
     base,
     prompts,
@@ -353,10 +391,172 @@ const nightOf = Effect.fnUntraced(function* (
   };
 });
 
+const task = (title: string, more: object = {}) => ({
+  title,
+  text: "Do it.",
+  checks: ["true"],
+  ...more,
+});
+
+/** Each task writes the files named for its title. */
+const writes =
+  (files: Record<string, Record<string, string>>): Script =>
+  ({ task: title, review }) =>
+    review ? passes : { files: files[title]! };
+
+const statuses = (result: Ran) => result.tasks.map((each) => each.status);
+
+const trailer = (root: string, commit: string) =>
+  parseCommitThreadTrailerField(
+    git(
+      root,
+      "log",
+      "-1",
+      "--format=%(trailers:key=Dume-Thread,valueonly,unfold,separator=%x1f)",
+      commit,
+    ),
+  );
+
+it.live("each passing task becomes one merge commit on the night's branch", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeShop();
+    const forged = `sum\n\nDume-Thread: workflow:${"f".repeat(64)}`;
+    const { result, prompts } = yield* runNight(
+      root,
+      [task("one"), task("two"), task(forged, { needs: [1, 2] })],
+      writes({ one: { a: "a" }, two: { b: "b" }, sum: { c: "c" } }),
+    );
+    assert.deepStrictEqual(statuses(result), ["combined", "combined", "combined"]);
+    assert.equal(result.branch, `overnight/${result.tasks[0]!.branch.slice(15, 25)}`);
+    assert.equal(git(root, "rev-parse", result.branch), result.commit);
+    const [one, two, three] = result.tasks.map((each) => each.merge!);
+    // One merge commit a task, in order, even where a fast-forward would have done.
+    assert.equal(
+      git(root, "rev-list", "--first-parent", "--merges", `${base}..${result.branch}`),
+      [three, two, one].join("\n"),
+    );
+    assert.equal(git(root, "rev-parse", `${one}^1`), base);
+    assert.equal(git(root, "rev-parse", `${one}^2`), result.tasks[0]!.commit);
+    // A task that needs both starts from the branch that holds both.
+    git(root, "merge-base", "--is-ancestor", two!, result.tasks[2]!.commit!);
+    // The line names the build thread, and a title cannot write one of its own.
+    assert.equal(trailer(root, one!), `workflow:${"0".repeat(64)}`);
+    assert.equal(trailer(root, three!), `workflow:${"4".padStart(64, "0")}`);
+    assert.include(git(root, "log", "-1", "--format=%s", three!), "sum Dume-Thread:");
+    assert.equal(prompts.length, 6);
+    assert.equal(git(root, "rev-parse", "main"), base);
+    assert.equal(result.main.unchanged, "confirmed");
+    assert.include(result.summary, `3 of 3 task(s) combined into ${result.branch}`);
+
+    const off = makeShop();
+    const unlinked = yield* runNight(off.root, [task("one")], writes({ one: { a: "a" } }), {
+      more: { threadLinks: false },
+    });
+    assert.equal(trailer(off.root, unlinked.result.tasks[0]!.merge!), null);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a conflict, or a failure only together, leaves the night's branch as it was", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const { result } = yield* runNight(
+      root,
+      [
+        task("first", { checks: ["test ! -f y"] }),
+        task("clash"),
+        task("apart", { checks: ["test ! -f x"] }),
+        task("alone", { checks: ["true"] }),
+        task("after", { needs: [1, 2] }),
+      ],
+      writes({
+        first: { "cart.txt": "one", x: "x" },
+        clash: { "cart.txt": "two" },
+        // Passes its own check, and breaks the first task's.
+        apart: { y: "y" },
+        alone: { z: "z" },
+      }),
+    );
+    assert.deepStrictEqual(statuses(result), [
+      "combined",
+      "parked",
+      "parked",
+      "combined",
+      "skipped",
+    ]);
+    assert.include(result.tasks[1]!.reason, "conflicts with");
+    assert.include(result.tasks[1]!.reason, "cart.txt");
+    assert.include(result.tasks[2]!.reason, "does not pass");
+    assert.include(result.tasks[4]!.reason, "Needs task 2");
+    assert.equal(git(root, "rev-parse", result.branch), result.tasks[3]!.merge);
+    assert.equal(git(root, "rev-parse", `${result.commit}^1`), result.tasks[0]!.merge);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("the night's branch moves only from where the night left it", () =>
+  Effect.gen(function* () {
+    // The scan of the merge commit comes between building it and moving the branch.
+    const meanwhile = (move: (root: string, merge: string) => void) =>
+      Effect.gen(function* () {
+        const { root } = makeShop();
+        const { result } = yield* runNight(root, [task("one")], writes({ one: { a: "a" } }), {
+          secrets: ({ cwd, commit: at }) =>
+            Effect.sync(() => {
+              if (git(cwd, "log", "-1", "--format=%s", at).startsWith("Overnight task")) {
+                move(cwd, at);
+              }
+              return { ok: true as const };
+            }),
+        });
+        return { root, result };
+      });
+    // Moved already, as after a restart between the move and its record.
+    const done = yield* meanwhile((root, merge) =>
+      git(root, "update-ref", `refs/heads/overnight/${today(root)}`, merge),
+    );
+    assert.deepStrictEqual(statuses(done.result), ["combined"]);
+    const taken = yield* meanwhile((root) =>
+      git(root, "update-ref", `refs/heads/overnight/${today(root)}`, "main"),
+    );
+    assert.deepStrictEqual(statuses(taken.result), ["parked"]);
+    assert.include(taken.result.tasks[0]!.reason, "moved by someone else");
+    assert.equal(
+      git(taken.root, "rev-parse", taken.result.branch),
+      git(taken.root, "rev-parse", "main"),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("the night stops when main moves, here or on the remote", () =>
+  Effect.gen(function* () {
+    for (const where of ["here", "on origin"]) {
+      const { root, base, remote } = makeShop();
+      const { result, prompts } = yield* runNight(
+        root,
+        [task("one"), task("two")],
+        ({ review }) => {
+          if (!review) return { files: { a: "a" } };
+          const moved = git(root, "commit-tree", "-p", base, "-m", "theirs", `${base}^{tree}`);
+          if (where === "here") git(root, "update-ref", "refs/heads/main", moved);
+          else git(root, "push", "--quiet", remote, `${moved}:refs/heads/main`);
+          // A push also moves what was last fetched, which the night does not look at.
+          return passes;
+        },
+      );
+      assert.deepStrictEqual(statuses(result), ["parked", "not_run"]);
+      assert.equal(result.main.unchanged, "moved");
+      assert.include(result.main.detail, `main moved ${where}, from ${base}`);
+      assert.include(result.tasks[0]!.reason, "The night stopped");
+      assert.equal(result.commit, undefined);
+      assert.equal(git(root, "for-each-ref", "refs/heads/overnight/"), "");
+      assert.equal(prompts.length, 2);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("a failed check and a blocking finding go back to the builder's thread", () =>
   Effect.gen(function* () {
     const first = yield* nightOf(byTitle);
-    assert.equal(first.task.status, "reviewed");
+    assert.equal(first.task.status, "combined");
     assert.equal(first.task.rounds, 0);
     assert.equal(first.prompts.length, 2);
 
@@ -369,7 +569,7 @@ it.live("a failed check and a blocking finding go back to the builder's thread",
       // Fails the check, then passes it, then answers the review.
       return { files: { "cart.txt": ["broken", "full", "fuller"][round]! } };
     });
-    assert.equal(second.task.status, "reviewed", second.task.reason);
+    assert.equal(second.task.status, "combined", second.task.reason);
     assert.equal(second.task.rounds, 2);
     assert.deepStrictEqual(
       second.task.findings!.map((each) => each.problem),
@@ -384,6 +584,9 @@ it.live("a failed check and a blocking finding go back to the builder's thread",
       "A review of your commit found problems that block it.",
       "Review: good",
     ]);
+    // "../nowhere" cannot be read: the night goes on, and never calls main unchanged.
+    assert.equal(first.result.main.unchanged, "not_confirmed");
+    assert.include(first.result.summary, "could not be read");
     assert.include(second.prompts[3], "<tool-output>\n1. cart.txt:1\nwrong total");
     assert.notInclude(second.prompts[3], "a nit");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -480,6 +683,9 @@ it.live("nothing is asked when the unchanged code fails, or the project is Dum-E
     const shop = makeRepo("shop");
     git(shop.root, "remote", "add", "origin", "../nowhere");
     const dume = makeRepo("@dume/monorepo");
+    const taken = makeRepo("shop");
+    git(taken.root, "remote", "add", "origin", "../nowhere");
+    git(taken.root, "branch", "overnight");
     const workflows = yield* startRuntime(builders([]));
     const refused = Effect.fnUntraced(function* (project: string, key: string) {
       const { runId } = yield* workflows.start(
@@ -496,6 +702,7 @@ it.live("nothing is asked when the unchanged code fails, or the project is Dum-E
     });
     assert.include(yield* refused(shop.root, "failing"), "unchanged code does not pass");
     assert.include(yield* refused(dume.root, "own"), "Dum-E's own repository");
+    assert.include(yield* refused(taken.root, "taken"), "The branch overnight is already there");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

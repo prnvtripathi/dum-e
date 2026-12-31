@@ -1,6 +1,6 @@
 # Overnight tasks
 
-The `overnight` workflow builds up to five small tasks while you are away, one at a time, and leaves each one that passes its checks and a review by a second model on a branch of its own. It merges nothing and pushes nothing: you read the branches in the morning and merge them yourself.
+The `overnight` workflow builds up to five small tasks while you are away, one at a time, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It pushes nothing and leaves your other branches alone: you read that branch in the morning and merge it yourself.
 
 ## This is not a sandbox
 
@@ -47,17 +47,18 @@ Add the repository to Dum-E as a project first. It needs a remote (the secret sc
 dume workflow start overnight --key "$(date +%F)" --input "$(cat tonight.json)"
 ```
 
-| Field       | Meaning                                                                                                                                                                 |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builder`   | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
-| `reviewer`  | The instance and model that reads each change. Another model than the builder's                                                                                         |
-| `setup`     | Commands run before the checks, on a fresh checkout each time                                                                                                           |
-| `checks`    | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
-| `needs`     | The number of one earlier task. This task starts from its branch                                                                                                        |
-| `mayChange` | Protected files this task may change, as paths from the repository's root                                                                                               |
-| `base`      | What the tasks start from. The project folder's current commit by default                                                                                               |
-| `remote`    | The remote the secret scan compares against, `origin` by default                                                                                                        |
-| `limits`    | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
+| Field         | Meaning                                                                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `builder`     | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
+| `reviewer`    | The instance and model that reads each change. Another model than the builder's                                                                                         |
+| `setup`       | Commands run before the checks, on a fresh checkout each time                                                                                                           |
+| `checks`      | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
+| `needs`       | Numbers of earlier tasks. All must be combined first, and this task starts from the night's branch                                                                      |
+| `mayChange`   | Protected files this task may change, as paths from the repository's root                                                                                               |
+| `base`        | What the tasks start from. The project folder's current commit by default                                                                                               |
+| `remote`      | The remote the secret scan compares against, `origin` by default                                                                                                        |
+| `limits`      | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
+| `threadLinks` | `false` leaves the build thread's ID off the merge commits                                                                                                              |
 
 The `--key` names the run: starting again with the same key does not start a second one.
 
@@ -77,22 +78,56 @@ A key found by the secret scan, in a commit, in what a check printed or in a rev
 
 `taskMinutes` covers all of a task's rounds, not counting waits for quota.
 
+## The night's branch
+
+Each reviewed task is merged into `overnight/<date>` with a merge commit of its own. Setup, that task's checks and the checks of every task already on the branch run on the merged code first, and only then does the branch move. A conflict or a failed check parks the task and leaves the branch as it was. So does finding the branch checked out, or moved by anyone else.
+
+Each merge commit ends with `Dume-Thread: workflow:<id>`, which opens the build thread ([commit links](./source-control.md)). The ID says nothing about you, but it is public once you push.
+
+## If `main` moves
+
+The night notes where the default branch is, here and on the remote, and looks again after every agent turn. If either has moved, even by your own push, the night stops: it says from which commit to which, and combines nothing more. This notices a change and cannot prevent one. If the remote cannot be read, the night goes on, and the result says `main` is not confirmed unchanged.
+
 ## Protected files
 
 A task that changes one of these is parked unless `mayChange` names the file: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts` (also `jest` and `vitest`) parts of an existing `package.json`. Renames, deletes and mode changes count. New test files are welcome. Scripts that your commands call by path are not covered.
 
 ## The morning
 
-The run's result lists each task:
+The run's result starts with a summary, then the night's branch and its commit, whether `main` is confirmed unchanged, and each task:
 
-- **reviewed**: its branch, `overnight-task/<date>-<number>`, passed its checks and review. Read it, with any findings that did not block, and merge it.
-- **parked**: something was wrong or in doubt, with the reason. Its branch and thread are kept.
-- **skipped**: it needs a task that was parked.
-- **not_run**: the night ran out of hours or quota.
+- **combined**: on `overnight/<date>`. Its findings that did not block are listed.
+- **parked**: something was wrong or in doubt, with the reason. Its branch, `overnight-task/<date>-<number>`, and thread are kept.
+- **skipped**: it needs a task that was not combined.
+- **not_run**: the night ran out of hours or quota, or stopped because `main` moved.
 
 Each task that was built also says how many fix rounds it used.
 
-A 5-hour limit that resets before the night ends is waited out. Rename or delete the old `overnight-task/` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
+A 5-hour limit that resets before the night ends is waited out. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
+
+### Merge it
+
+Read what each task added, then merge:
+
+```sh
+git log --first-parent -p --diff-merges=first-parent main..overnight/<date>
+git switch main
+git merge --no-ff overnight/<date>
+```
+
+Or push the branch and open a pull request.
+
+### Drop one task
+
+Each task is one merge commit, so revert that commit on the night's branch before you merge it:
+
+```sh
+git switch overnight/<date>
+git log --first-parent --oneline main..
+git revert -m 1 <that task's merge commit>
+```
+
+Also drop the tasks that needed it, newest first. The night checked the branch with all its tasks, so run your checks again afterwards.
 
 ## Try it without cost
 
