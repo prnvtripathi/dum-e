@@ -39,7 +39,9 @@ export function DenyListCoverage({
     denyListEnvironment.status({ environmentId: environment.environmentId, input: {} }),
   );
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environment.environmentId));
-  const snapshot = AsyncResult.getOrElse(result, () => null);
+  // A stream that failed keeps its last value, which may no longer be true.
+  const failed = AsyncResult.isFailure(result);
+  const snapshot = failed ? null : AsyncResult.getOrElse(result, () => null);
   const serverConfig = environment.serverConfig;
   if (serverConfig === null) return null;
   const switches = serverConfig.settings.denyList;
@@ -67,14 +69,12 @@ export function DenyListCoverage({
       variant="plain"
       description={gt`What Dum-E can block for each agent on this machine. Off means the switch is off.`}
     >
-      {snapshot === null ? (
-        AsyncResult.isFailure(result) ? (
-          <p className="text-sm text-muted-foreground">
-            <T>Could not read what is enforced.</T>
-          </p>
-        ) : (
-          <SettingsLoadingNotice />
-        )
+      {failed ? (
+        <p className="text-sm text-muted-foreground">
+          <T>Could not read what is enforced.</T>
+        </p>
+      ) : snapshot === null ? (
+        <SettingsLoadingNotice />
       ) : (
         <div className="space-y-4">
           <Table>
@@ -91,9 +91,11 @@ export function DenyListCoverage({
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.instanceId}>
-                  <TableCell>
-                    <bdi>{row.name}</bdi>
-                  </TableCell>
+                  <TableHead scope="row">
+                    <span className="block max-w-40 whitespace-normal wrap-anywhere">
+                      <bdi>{row.name}</bdi>
+                    </span>
+                  </TableHead>
                   {DenyListGroup.literals.map((group) => {
                     const { state } = denyListCell(row.status, group, switches);
                     return (

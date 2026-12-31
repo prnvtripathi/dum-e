@@ -37,7 +37,7 @@ export function DenyListSettingsPanel() {
       <SettingsSection
         {...subsection("deny-list")}
         variant={known && !outdated ? "grouped" : "plain"}
-        description={gt`Agents are blocked from these actions in every permission mode while the switch is on. This prevents accidents. It does not stop every route, such as a script that runs the command, and not every agent can be covered.`}
+        description={gt`Agents are blocked from these actions in every permission mode while the switch is on. This prevents accidents. It does not stop every route, such as a script that runs the command, and not every agent can be covered. Tools from MCP servers are not checked.`}
       >
         {outdated ? (
           <SettingsScopeNotice inline target="environment" eligibleEnvironmentIds={eligibleIds}>

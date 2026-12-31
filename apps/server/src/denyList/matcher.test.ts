@@ -191,7 +191,7 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "jq . .env",
     "yq e '.a' .env",
     "jq --rawfile k .env -n '$k'",
-    "mv .env /tmp/x",
+    "mv .env renamed.txt",
     "sed -n p .env",
     "head -n 3 ./.env.production",
     "grep KEY .env",

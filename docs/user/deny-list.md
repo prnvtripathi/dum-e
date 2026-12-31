@@ -14,19 +14,28 @@ complete:
 - **Blocked**: every call Dum-E can see is checked.
 - **Partly**: some routes get through.
 - **Not enforced**: nothing is checked.
-- **Not checked yet**: the agent has not run since the server started. Start a turn with it to check.
+- **Not checked yet**: the agent has not run since the server started. Start a turn with it to check. Codex on Windows
+  is not enforced whether or not it has run.
 - **Off**: you turned the group off.
 
-Claude is checked on every tool call, though a recursive search can still reach a `.env` file. Codex is checked for
-commands and file changes, but not for text typed into a program that is already running, and its review guides can
-read `.env` files. Codex on Windows is not enforced. OpenCode matches the text of a command or file name, so variants get
-through. Antigravity and other ACP agents are not enforced. An older server shows no table.
+Tools from MCP servers are not checked for any agent.
+
+- **Claude**: its command and file tools are checked, though a recursive search can still reach a `.env` file. Claude in
+  bare mode (`--bare` or `CLAUDE_CODE_SIMPLE`) is not enforced, because bare mode turns the check off.
+- **Codex**: commands and file changes are checked, but not text typed into a program that is already running, and its
+  review guides can read `.env` files. Codex on Windows is not enforced.
+- **OpenCode**: only the wording of a command or file name is matched, so other ways of writing it get through, and only
+  `main` and `master` count as protected branches.
+- **Antigravity and other ACP agents**: not enforced.
+
+One unprotected session is enough for an agent to show as not enforced, until that session ends. An older server shows
+no table.
 
 ## Turn a group on or off
 
 Open **Settings → Deny list**, or search for a group's name in Settings or the command palette. All groups are on to
 start with. Turn one off when you want an agent to do that work, such as editing `AGENTS.md`. A change applies to
-running sessions at once.
+running Claude and Codex sessions at once, and to OpenCode from its next turn.
 
 The switches belong to the environment whose server runs the agent, not to one project. Changing them needs permission
 to change that environment's settings, and a [managed policy](./managed-policy.md) can lock them. Update an older
