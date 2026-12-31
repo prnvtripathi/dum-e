@@ -78,6 +78,7 @@ export const make = Effect.gen(function* () {
     threadId: ThreadId,
     sweepId: string,
     resumable: boolean,
+    atStartup: boolean,
   ) {
     const records = yield* threads.getThreadRecords(
       threadId,
@@ -100,7 +101,15 @@ export const make = Effect.gen(function* () {
         activeProviderThreadId: records.thread.activeProviderThreadId,
         runs: records.runs,
       }).length > 0;
-    if (!working && queued === 0 && !resumable) return undefined;
+    // Held messages alone, with no watch to end, mean an earlier sweep or recovery got here.
+    const toHold =
+      atStartup &&
+      !records.thread.pullRequests?.some(
+        (link) => link.watch !== undefined && link.watch.stoppedAt === undefined,
+      )
+        ? records.runs.filter((run) => run.status === "queued" && run.queueHeld !== true).length
+        : queued;
+    if (!working && toHold === 0 && !resumable) return undefined;
     yield* threads.dispatch({
       type: "thread.stop",
       commandId: CommandId.make(`run-stop:${sweepId}:${threadId}`),
@@ -162,7 +171,7 @@ export const make = Effect.gen(function* () {
     const stopped = yield* Effect.forEach(
       ids,
       (threadId) =>
-        stopThread(threadId, sweepId, resumable.has(threadId)).pipe(
+        stopThread(threadId, sweepId, resumable.has(threadId), !waitForInterrupts).pipe(
           Effect.timeout(THREAD_STOP_TIMEOUT),
           Effect.catchCause((cause) =>
             Effect.logWarning("Stop everything could not stop a thread", { threadId, cause }).pipe(

@@ -124,3 +124,29 @@ it.effect("reports a remote task whose stop is not confirmed", () =>
     );
   }).pipe(Effect.scoped),
 );
+
+it.effect("does not stop an already stopped thread again at startup", () =>
+  Effect.gen(function* () {
+    let stops = 0;
+    const { service } = yield* makeService(
+      {},
+      {
+        ids: [ThreadId.make("thread:held")],
+        service: {
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { deletedAt: null, activeProviderThreadId: null, pullRequests: [] },
+              runs: [{ status: "queued", queueHeld: true }],
+              providerThreads: [],
+              turnItems: [],
+              runtimeRequests: [],
+              subagents: [],
+            }),
+          dispatch: () => Effect.sync(() => stops++),
+        },
+      },
+    );
+    yield* service.finishStop;
+    assert.equal(stops, 0);
+  }).pipe(Effect.scoped),
+);

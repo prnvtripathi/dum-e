@@ -4528,9 +4528,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const run = (yield* orchestrator.getThreadProjection(unread)).runs[0]!;
       const messageId = MessageId.make("run-stop-unread-steer");
       const now = yield* DateTime.now;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
-        Effect.provide(IdAllocator.layer),
-      );
+      const idAllocator = yield* IdAllocator.IdAllocatorV2.pipe(Effect.provide(IdAllocator.layer));
       yield* (yield* EventSink.EventSinkV2).write({
         events: [
           {
