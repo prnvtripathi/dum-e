@@ -4487,8 +4487,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const send = yield* prepare(threadId);
       yield* Effect.addFinalizer(() => Effect.ignore(gate.release));
       const stopped = yield* runStops.stop("MacBook");
-      assert.deepEqual(stopped.report.stoppedThreadIds, [threadId]);
-      assert.equal(stopped.report.heldMessages, 1);
+      // Other tests share this database, so the sweep may stop their threads too.
+      assert.include(stopped.report.stoppedThreadIds, threadId);
+      assert.isAtLeast(stopped.report.heldMessages, 1);
       assert.isEmpty(stopped.report.failures);
       const held = yield* statuses(threadId);
       assert.deepEqual(held[1], ["queued", true]);

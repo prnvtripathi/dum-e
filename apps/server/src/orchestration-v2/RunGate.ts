@@ -19,7 +19,7 @@ export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunR
   }
 }
 
-export const isRunRefusedError = Schema.is(RunRefusedError);
+const isRunRefusedError = Schema.is(RunRefusedError);
 
 /** The refusal under a wrapping error, so a client is told why rather than only what failed. */
 export function findRunRefusal(cause: unknown): RunRefusedError | undefined {
@@ -34,7 +34,7 @@ export function findRunRefusal(cause: unknown): RunRefusedError | undefined {
 const RELEASE_HINT =
   "Nothing can start until a person releases the stop, in the Dum-E app or with `dume stop-all --release` in a terminal outside Dum-E.";
 
-export const stopRefusalDetail = (stop: RunStop): string =>
+const stopRefusalDetail = (stop: RunStop): string =>
   stop.unreadable === true
     ? `The saved stop could not be read, so everything is treated as stopped. ${RELEASE_HINT}`
     : `Everything was stopped at ${stop.stoppedAt.slice(0, 16).replace("T", " ")} UTC from ${stop.stoppedBy}. ${RELEASE_HINT}`;

@@ -50,7 +50,7 @@ export class RunStopService extends Context.Service<
   }
 >()("dume/orchestration-v2/RunStopService") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const runGate = yield* RunGate.RunGate;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
