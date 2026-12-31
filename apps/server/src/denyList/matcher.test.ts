@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import type { DenyListGroup, DenyListSettings } from "@dume/contracts/denyList";
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 
-import { checkDenyList, type DenyListAction, type DenyListFacts } from "./matcher.ts";
+import {
+  checkDenyList,
+  credentialReadRules,
+  type DenyListAction,
+  type DenyListFacts,
+} from "./matcher.ts";
 
 const ALL: DenyListSettings = {
   "force-push": true,
@@ -32,6 +37,7 @@ beforeAll(() => {
     NodePath.join(repo, ".claude/hooks"),
     NodePath.join(repo, ".git"),
     NodePath.join(root, "other/.git"),
+    NodePath.join(root, "wt"),
     NodePath.join(root, "other/apps/server"),
   ]) {
     NodeFS.mkdirSync(directory, { recursive: true });
@@ -144,6 +150,17 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "kubectl delete pod x --dry-run=none",
     "gh -R a/b repo delete",
     "terragrunt run-all destroy",
+    "terragrunt --working-dir infra run-all destroy",
+    "terragrunt --terragrunt-working-dir infra destroy",
+    "terragrunt stack run destroy",
+    "cdk -v destroy",
+    "npm run cdk destroy",
+    "npm run cdk -- destroy",
+    "pnpm run cdk destroy",
+    "pnpm --filter infra cdk destroy",
+    "gcloud logging logs delete my-log",
+    "gcloud beta deploy delivery-pipelines delete p",
+    "gcloud alpha storage rm gs://b/x",
     "pnpm exec cdk destroy",
     "kubectl delete pod web",
     "kubectl -n prod delete deployment web",
@@ -164,6 +181,12 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "cat .env",
     "cat .env.local",
     "cat .envrc",
+    "cat .env-prod",
+    "cat .env_local",
+    "cat .env-production",
+    "cat .env~",
+    "cp -t /tmp/out .env",
+    "cp --target-directory=/tmp/out .env",
     "cat .env*",
     "jq . .env",
     "yq e '.a' .env",
@@ -221,6 +244,7 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "git checkout AGENTS.md",
     "git checkout HEAD AGENTS.md",
     "rm -rf .claude/*",
+    "mv .claude/* /tmp/out",
     "git config --unset core.hooksPath",
     "git config core.hooksPath /tmp/hooks",
     "printf x > .git/hooks/pre-commit",
@@ -302,6 +326,20 @@ const ALLOWED: ReadonlyArray<string> = [
   "terraform workspace select destroy",
   "git branch -d feature/y",
   "git branch main-backup",
+  "cp dotfiles/* ~/",
+  "mv dotfiles/* ~/",
+  "cp -r dotfiles/* ~",
+  "cp ../other/.env .",
+  "cp .env ../wt/",
+  "yq -o json '.env' f.yml",
+  "yq -p yaml -o json .env f.yml",
+  "yq -I 2 '.env' f.yml",
+  "gcloud run jobs execute delete-temp-files",
+  "gcloud scheduler jobs run delete-old-rows",
+  "gcloud builds triggers run delete-user",
+  'git -C "$(git rev-parse --show-toplevel)" push',
+  "terraform destroy -help",
+  "cat .environment.ts",
 ];
 
 /** Run from `other`, which is on `main`. */
@@ -313,6 +351,7 @@ const FROM_MAIN: ReadonlyArray<string> = [
   "git push origin v$V",
   'git push origin "$BRANCH"',
   "git push origin refs/tags/v1",
+  "git switch --create=feat && git push -u origin HEAD",
 ];
 
 describe("checkDenyList commands", () => {
@@ -372,6 +411,19 @@ describe("checkDenyList commands", () => {
 
   it("allows what it cannot parse", async () => {
     expect(await command('echo "unterminated')).toBe("allowed");
+  });
+});
+
+describe("credentialReadRules", () => {
+  it("lists .env names and writes a Windows drive the way Claude does", () => {
+    const rules = credentialReadRules("C:\\Users\\x\\.dume\\userdata");
+    expect(rules).toContain("Read(//c/Users/x/.dume/userdata/secrets)");
+    expect(rules).toEqual(
+      expect.arrayContaining(
+        [".env.prod", ".env.dev", ".env.test"].map((name) => `Read(//**/${name})`),
+      ),
+    );
+    expect(rules).not.toContain("Read(//**/.env.example)");
   });
 });
 

@@ -117,21 +117,23 @@ const HOME_CREDENTIALS = [
  * Claude's own `Read` deny rules for runs without the hook. They have no exceptions, so `.env`
  * names are listed rather than matched by `.env.*`, which would take `.env.example` along.
  */
-export const credentialReadRules = (stateDir: string) =>
-  [
-    ...["", "rc", ".local", ".*.local", ".development", ".production", ".staging"].map(
-      (suffix) => `//**/.env${suffix}`,
-    ),
+export const credentialReadRules = (stateDir: string) => {
+  const names = ["", "rc", ".local", ".*.local", ".development", ".dev", ".test", ".staging"];
+  // Claude writes a Windows drive as `//c/Users`.
+  const state = slashed(stateDir).replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`);
+  return [
+    ...[...names, ".production", ".prod"].map((suffix) => `//**/.env${suffix}`),
     ...[".ssh", ...HOME_CREDENTIALS].map((entry) => `~/${entry}`),
-    `/${slashed(stateDir)}/secrets`,
+    `/${state}/secrets`,
   ].map((path) => `Read(${path})`);
-const ENV_READABLE = /\.(example|sample|template|dist|defaults)$|^\.env\.d\.ts$/;
+};
+const ENV_READABLE = /[._-](example|sample|template|dist|defaults)$|^\.env\.d\.ts$/;
 const SSH_READABLE = /^(config|known_hosts(\.old)?|authorized_keys|.*\.pub)$/;
 
 function isCredential(path: string, homes: string[], states: string[]): boolean {
   const base = path.slice(path.lastIndexOf("/") + 1);
-  // `.env`, `.env.<name>`, `.envrc` and globs such as `.env*`.
-  if (/^\.env(rc)?($|[.*?])/.test(base) && !ENV_READABLE.test(base)) return true;
+  // `.env`, `.envrc`, `.env-prod`, `.env~` and globs such as `.env*`, but not `.environment`.
+  if (/^\.env(rc)?($|[^a-z0-9])/.test(base) && !ENV_READABLE.test(base)) return true;
   if (base === ".credentials.json") return true;
   if (/\/(\.codex[^/]*|opencode)\/auth\.json$/.test(path)) return true;
   for (const home of homes) {
@@ -202,12 +204,10 @@ function checkRead(judge: Judge, path: string, cwd: string | undefined): DenyLis
 }
 
 function checkEdit(judge: Judge, path: string, cwd: string | undefined): DenyListVerdict {
-  // `rm -rf .claude/*` empties the folder.
-  const target = path.replace(/[/\\]\*+$/, "");
-  const all = forms(target, judge.facts, cwd).map(lower);
+  const all = forms(path, judge.facts, cwd).map(lower);
   if (
     judge.groups["agent-rules"] &&
-    (isRuleFile(target, judge.facts, cwd) ||
+    (isRuleFile(path, judge.facts, cwd) ||
       all.some((form) => AGENT_RULES.some((rule) => rule.test(form))))
   ) {
     return deny("agent-rules", `${path} holds agent rules or hooks.`);
@@ -256,6 +256,7 @@ const WRAPPERS: Record<string, ReadonlyArray<string>> = {
 const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 /** Tools a package manager runs by name alone, as in `pnpm cdk`. */
 const PACKAGE_TOOLS = new Set(["cdk", "cdktf", "aws-cdk"]);
+const PACKAGE_VALUED = ["--filter", "-F", "-C", "--dir", "--cwd", "--prefix", "--workspace"];
 
 /** Drops leading wrappers, so `sudo env X=1 git push` is judged as `git push`. */
 function unwrap(words: ReadonlyArray<string>): ReadonlyArray<string> {
@@ -264,8 +265,14 @@ function unwrap(words: ReadonlyArray<string>): ReadonlyArray<string> {
     const name = programName(rest[0] ?? "");
     let index = 1;
     if (PACKAGE_MANAGERS.has(name)) {
-      const next = rest[1] ?? "";
-      if (!["exec", "dlx", "x"].includes(next) && !PACKAGE_TOOLS.has(next)) return rest;
+      while (rest[index]?.startsWith("-")) {
+        index += PACKAGE_VALUED.includes(rest[index]!) ? 2 : 1;
+      }
+      if (rest[index] === "run") index += 1;
+      const next = rest[index] ?? "";
+      if (!["exec", "dlx", "x"].includes(next) && !PACKAGE_TOOLS.has(next.split("@")[0]!)) {
+        return rest;
+      }
     } else if (Object.hasOwn(WRAPPERS, name)) {
       const valued = WRAPPERS[name]!;
       while (index < rest.length) {
@@ -324,6 +331,14 @@ function repositoryOf(cwd: string): string {
     if (NodeFS.existsSync(NodePath.join(folder, ".git"))) return folder;
     if (NodePath.dirname(folder) === folder) return start;
   }
+}
+
+/** Where `cd` or `git -C` leads; undefined when only the shell could know. */
+function follow(judge: Judge, path: string, from: string | undefined): string | undefined {
+  // Its own repository, whichever folder of it the command stands in.
+  if (substitution(path) === "git rev-parse --show-toplevel") return from && repositoryOf(from);
+  const full = absolute(path, judge.facts, from);
+  return /[$`]/.test(full) || !NodePath.isAbsolute(full) ? undefined : full;
 }
 
 async function isProtected(judge: Judge, branch: string, cwd: string | undefined, remote: string) {
@@ -414,8 +429,7 @@ async function checkGit(
   let cwd = shell.cwd;
   let index = 0;
   const enter = (path: string) => {
-    const full = absolute(path, judge.facts, cwd);
-    cwd = /[$`]/.test(full) || !NodePath.isAbsolute(full) ? undefined : full;
+    cwd = follow(judge, path, cwd);
   };
   while (index < args.length && args[index]!.startsWith("-")) {
     const word = args[index]!;
@@ -431,12 +445,15 @@ async function checkGit(
   if (subcommand === "push") return checkPush(judge, rest, cwd, shell);
 
   const exists = (path: string) => NodeFS.existsSync(absolute(path, judge.facts, cwd));
-  const creating = rest.findIndex((word) => /^(-[a-zA-Z]*[bBcC]|--create|--orphan)$/.test(word));
+  const creating = rest.findIndex((word) =>
+    /^(-[a-zA-Z]*[bBcC]|--create|--orphan)(=|$)/.test(word),
+  );
 
   if ((subcommand === "switch" || subcommand === "checkout") && cwd !== undefined) {
     const repository = repositoryOf(cwd);
     const [first, ...more] = operands(rest);
-    if (creating !== -1) shell.branches.set(repository, rest[creating + 1] ?? null);
+    const created = rest[creating]?.split("=")[1] ?? rest[creating + 1] ?? null;
+    if (creating !== -1) shell.branches.set(repository, created);
     else if (first === "-") shell.branches.set(repository, null);
     else if (first !== undefined && more.length === 0 && !rest.includes("--")) {
       if (subcommand === "switch" || !exists(first)) shell.branches.set(repository, first);
@@ -510,27 +527,16 @@ const VALUED_BY_TOOL: Record<string, ReadonlyArray<string>> = {
     "--cli-binary-format",
   ],
   gcloud: ["--project", "--account", "--configuration", "--format", "--region", "--zone"],
+  cdk: ["-a", "--app", "-c", "--context", "-o", "--output", "-r", "--role-arn", "--profile"],
   gsutil: ["-o", "-h"],
   gh: ["-R", "--repo", "--hostname"],
 };
-/** gcloud and az verbs that take a resource name, which may itself start with `delete`. */
-const OTHER_VERBS = new Set(
-  (
-    "create describe list get show update deploy add set remove read write call logs start stop " +
-    "restart ssh export import invoke tail search patch submit enable disable publish"
-  ).split(" "),
-);
-const PREVIEWS = /^(--help|--dry-?run(=(client|server|true))?)$/;
-
-/** Whether the command's verb deletes: the first known verb after the service decides. */
-function deletes(words: ReadonlyArray<string>): boolean {
-  for (const [index, word] of words.entries()) {
-    if (/^(delete|purge)(-|$)/.test(word)) return true;
-    // `add-iam-policy-binding` is an `add`.
-    if (index > 0 && OTHER_VERBS.has(word.split("-")[0]!)) return false;
-  }
-  return false;
-}
+/**
+ * gcloud and az nest their verbs at any depth. A resource is rarely named exactly `delete`, so
+ * the whole word decides, and these hyphenated verbs.
+ */
+const DELETE_VERB = /^(delete|purge|delete-(access-config|instances|batch))$/;
+const PREVIEWS = /^(--?help|--dry-?run(=(client|server|true))?)$/;
 
 function destroys(program: string, args: ReadonlyArray<string>): boolean {
   if (args.some((word) => PREVIEWS.test(word))) return false;
@@ -541,7 +547,9 @@ function destroys(program: string, args: ReadonlyArray<string>): boolean {
     case "terraform":
     case "tofu":
     case "terragrunt": {
-      const verb = first === "run" || first === "run-all" ? second : first;
+      // Terragrunt puts `run-all`, `stack run` and its options' values before the verb.
+      const verb =
+        name === "terragrunt" ? words.find((word) => /^(destroy|apply)$/.test(word)) : first;
       return (
         verb === "destroy" ||
         (verb === "apply" && args.some((word) => /^--?destroy(=true)?$/.test(word)))
@@ -552,7 +560,7 @@ function destroys(program: string, args: ReadonlyArray<string>): boolean {
     case "cdk":
     case "cdktf":
     case "aws-cdk":
-      return first === "destroy";
+      return operands(args, VALUED_BY_TOOL.cdk)[0] === "destroy";
     case "kubectl":
     case "oc":
       return first === "delete";
@@ -562,11 +570,13 @@ function destroys(program: string, args: ReadonlyArray<string>): boolean {
       if (first === "s3") return second === "rm" || second === "rb";
       return /^(batch-)?(delete|terminate)(-|$)|^schedule-key-deletion$/.test(second);
     case "gcloud":
-      return (first === "storage" && second === "rm") || deletes(words);
+      return (
+        words.some((word) => DELETE_VERB.test(word)) || words[words.indexOf("storage") + 1] === "rm"
+      );
     case "gsutil":
       return first === "rm" || first === "rb";
     case "az":
-      return deletes(words);
+      return words.some((word) => DELETE_VERB.test(word));
     case "gh":
       return first === "repo" && second === "delete";
     default:
@@ -627,9 +637,12 @@ function filterFiles(name: string, args: ReadonlyArray<string>): string[] {
       index += 2;
     } else rest.push(word);
   }
-  const found = operands(rest, ["--indent", "-L", "-f", "--from-file"]);
+  const yqValued = ["-o", "--output-format", "-p", "--input-format", "-I", "--indent", "-f"];
+  const valued = name === "yq" ? yqValued : ["--indent", "-L", "-f"];
+  const found = operands(rest, [...valued, "--from-file"]);
   if (name === "yq" && /^(e|ea|eval|eval-all)$/.test(found[0] ?? "")) found.shift();
-  const filtered = rest.some((word) => word === "-f" || word === "--from-file");
+  // yq's `-f` is front matter, not a filter file.
+  const filtered = rest.some((word) => word === "--from-file" || (word === "-f" && name === "jq"));
   return [...loaded, ...(filtered ? found : found.slice(1))];
 }
 
@@ -657,12 +670,15 @@ function readOperands(name: string, args: ReadonlyArray<string>): string[] {
   }
   const found = operands(args, READER_VALUED[name]);
   const copies = name === "cp" || name === "mv" || name === "scp" || name === "rsync";
-  const targetFlag = args.includes("-t") || args.includes("--target-directory");
-  return copies && !targetFlag ? found.slice(0, -1) : found;
+  return copies && targetFlagIndex(args) === -1 ? found.slice(0, -1) : found;
 }
 
+const targetFlagIndex = (args: ReadonlyArray<string>) =>
+  args.findIndex((word) => word === "-t" || word === "--target-directory");
+
+/** The files a copy would write. */
 function copyTargets(judge: Judge, args: ReadonlyArray<string>, cwd: string | undefined): string[] {
-  const flag = args.findIndex((word) => word === "-t" || word === "--target-directory");
+  const flag = targetFlagIndex(args);
   const found = operands(args, ["-t", "--target-directory", "-m", "-o", "-g"]);
   const destination = flag === -1 ? found.at(-1) : args[flag + 1];
   const sources = flag === -1 ? found.slice(0, -1) : found;
@@ -677,6 +693,9 @@ function copyTargets(judge: Judge, args: ReadonlyArray<string>, cwd: string | un
     ? sources.map((source) => `${destination}/${NodePath.basename(source)}`)
     : [destination];
 }
+
+/** `rm -rf .claude/*` empties the folder. A copy into `~/*` only adds to one. */
+const emptied = (paths: string[]) => paths.map((path) => path.replace(/[/\\]\*+$/, ""));
 
 function writeOperands(
   judge: Judge,
@@ -694,7 +713,7 @@ function writeOperands(
     // The mode or owner is checked too: it is harmless as a path, and `-x` is not an operand.
     case "chmod":
     case "chown":
-      return operands(args);
+      return emptied(operands(args));
     case "truncate":
       return operands(args, ["-s", "-r"]);
     case "cp":
@@ -703,7 +722,7 @@ function writeOperands(
     case "rsync":
       return copyTargets(judge, args, cwd);
     case "mv":
-      return [...copyTargets(judge, args, cwd), ...operands(args).slice(0, -1)];
+      return [...copyTargets(judge, args, cwd), ...emptied(operands(args).slice(0, -1))];
     case "dd":
       return args.filter((word) => word.startsWith("of=")).map((word) => word.slice(3));
     case "sed":
@@ -749,8 +768,12 @@ async function checkWords(
   shell: Shell,
   depth: number,
 ): Promise<DenyListVerdict> {
-  const [program, ...args] = unwrap(words);
+  const [program, ...given] = unwrap(words);
   if (program === undefined) return ALLOWED;
+  // `--target-directory=out` is `-t out`.
+  const args = given.flatMap((word) =>
+    word.startsWith("--target-directory=") ? ["-t", word.slice(word.indexOf("=") + 1)] : [word],
+  );
   const name = programName(program);
   const nested = (script: string) => checkScript(judge, script, { ...shell }, depth + 1);
 
@@ -777,22 +800,21 @@ async function checkWords(
   }
   if (name === "cd" || name === "pushd") {
     const target = operands(args)[0] ?? "~";
-    if (substitution(target) === "git rev-parse --show-toplevel") {
-      if (shell.cwd !== undefined) shell.cwd = repositoryOf(shell.cwd);
-      return ALLOWED;
-    }
-    const full = absolute(target, judge.facts, shell.cwd);
-    shell.cwd =
-      target === "-" || /[$`]/.test(full) || !NodePath.isAbsolute(full) ? undefined : full;
+    shell.cwd = target === "-" ? undefined : follow(judge, target, shell.cwd);
     return ALLOWED;
   }
   if (name === "git") return checkGit(judge, args, shell);
   if (judge.groups["destroy-infrastructure"] && destroys(name, args)) {
     return deny("destroy-infrastructure", `This \`${name}\` command destroys infrastructure.`);
   }
-  // Copying a credential file onto another one, as in `cp .env .env.local`, shows nothing.
-  const destination = name === "cp" || name === "mv" ? operands(args).at(-1) : undefined;
-  const stays = destination !== undefined && !checkRead(judge, destination, shell.cwd).allowed;
+  // Copying a credential file onto another one, as in `cp .env ../worktree/`, shows nothing.
+  let stays = false;
+  if (name === "cp" || name === "mv") {
+    const flag = targetFlagIndex(args);
+    const targets = flag === -1 ? copyTargets(judge, args, shell.cwd) : [args[flag + 1] ?? ""];
+    stays =
+      targets.length > 0 && targets.every((target) => !checkRead(judge, target, shell.cwd).allowed);
+  }
   if (READERS.has(name) && !stays) {
     for (const path of readOperands(name, args)) {
       const verdict = checkRead(judge, path, shell.cwd);
