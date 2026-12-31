@@ -4,18 +4,20 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as RunGate from "./RunGate.ts";
 import * as RunLimits from "./RunLimits.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 /**
- * Counts working time on the shared five-second tick, and stops each thread that reached a limit
- * with the Stop a person would use, once.
+ * Counts working time on the shared five-second tick, stops each thread that reached a limit with
+ * the Stop a person would use, once, and starts what waited for a place among the running agents.
  */
 export const makeSweep = Effect.gen(function* () {
   const runLimits = yield* RunLimits.make;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const runGate = yield* RunGate.RunGate;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
 
   const stop = Effect.fn("RunLimitWorker.stop")(function* (pending: {
     readonly threadId: ThreadId;
@@ -36,8 +38,8 @@ export const makeSweep = Effect.gen(function* () {
 
   return Effect.fn("RunLimitWorker.sweep", { attributes: routineSpan })(function* () {
     yield* runLimits.countWorkingTime;
-    // Stop everything has already ended the work.
-    if ((yield* runGate.current) !== null) return;
+    // Stop everything has already ended the work, so nothing waits to start either.
+    if ((yield* runGate.current) !== null) return yield* runLimits.clearAllWaits;
     yield* Effect.forEach(
       yield* runLimits.pendingStops,
       (pending) =>
@@ -51,6 +53,7 @@ export const makeSweep = Effect.gen(function* () {
         ),
       { discard: true },
     );
+    yield* orchestrator.releaseAgentWaits;
   });
 });
 

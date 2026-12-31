@@ -16,7 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 /** Why nothing may start: everything is stopped, or a run limit was reached. */
 export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunRefusedError", {
-  reason: Schema.Literals(["stopped", "limit"]),
+  reason: Schema.Literals(["stopped", "limit", "agents"]),
   detail: Schema.String,
 }) {
   override get message(): string {

@@ -1,4 +1,4 @@
-import type { CommandId, ThreadId } from "@dume/contracts/baseSchemas";
+import type { CommandId, RunId, ThreadId } from "@dume/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
   OrchestrationV2ConversationMessage,
@@ -12,6 +12,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../serverSettings.ts";
 
 export type RunLimit = "time" | "turns" | "tokens" | "agents";
+
+/** The limits that stop a thread. At the agent limit work only waits or is refused. */
+type ThreadLimit = Exclude<RunLimit, "agents">;
 
 /** A tick longer than this is a server that slept or stalled, not an agent that worked. */
 const MAX_TICK_MS = 30_000;
@@ -35,21 +38,24 @@ export const isPersonMessage = (message: MessageOrigin): boolean =>
 
 /**
  * A wake nobody is waiting on, so a limit holds it in the queue rather than refusing it: there is
- * no caller to tell, and a refused one would be lost.
+ * no caller to tell, and a refused one would be lost. One held only for a place among the running
+ * agents starts by itself when one frees.
  */
 export const isAutomaticWake = (
   message: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
 ): boolean =>
-  message.restartContinuationOfRunId === undefined &&
-  (message.notification !== undefined ||
-    message.delegatedCompletion !== undefined ||
-    message.usageLimitContinuationOfRunId !== undefined ||
-    message.creationSource === "provider");
+  message.notification !== undefined ||
+  message.delegatedCompletion !== undefined ||
+  message.restartContinuationOfRunId !== undefined ||
+  message.usageLimitContinuationOfRunId !== undefined ||
+  message.creationSource === "provider";
 
 export interface RunLimitHit {
   readonly limit: RunLimit;
   readonly title: string;
   readonly detail: string;
+  /** The agent limit's detail for a message that waits, where `detail` answers a caller. */
+  readonly waitingDetail?: string;
 }
 
 const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"}`;
@@ -80,6 +86,7 @@ const describeRunLimit = (limit: RunLimit, settings: RunLimitsSettings): RunLimi
         limit,
         title: "Agent limit reached",
         detail: `${count(settings.agents, "agent")} already running on this server, which is the limit. Start this again when one finishes, or change the limit in Settings.`,
+        waitingDetail: `${count(settings.agents, "agent")} already running on this server, which is the limit. This thread goes on by itself when one finishes, or change the limit in Settings.`,
       };
   }
 };
@@ -176,6 +183,24 @@ export const make = Effect.gen(function* () {
   const places = yield* Semaphore.make(1);
   const held = new Map<CommandId, Set<ThreadId>>();
 
+  /** Threads with an agent running, plus the places taken by starts not yet committed. */
+  const runningThreads = Effect.gen(function* () {
+    const rows = yield* sql<{ readonly threadId: ThreadId }>`
+      SELECT DISTINCT r.thread_id AS "threadId"
+      FROM orchestration_v2_projection_runs r INDEXED BY orchestration_v2_projection_runs_live_idx
+      CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+      WHERE r.status IN ('preparing', 'starting', 'running')
+        AND t.deleted_at IS NULL
+        AND NOT (
+          COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') = 'subagent'
+          AND COALESCE(json_extract(t.payload_json, '$.creationSource'), '') = 'provider'
+        )
+    `.pipe(Effect.orDie);
+    const running = new Set(rows.map((row) => row.threadId));
+    for (const threadIds of held.values()) for (const id of threadIds) running.add(id);
+    return running;
+  });
+
   /**
    * Takes a place among the running agents for `threadId`, held under `commandId` until `release`.
    * Returns the limit when there is none. A thread already running keeps its own place.
@@ -185,19 +210,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const limits = yield* settings;
         if (limits.agents === 0) return undefined;
-        const rows = yield* sql<{ readonly threadId: ThreadId }>`
-          SELECT DISTINCT r.thread_id AS "threadId"
-          FROM orchestration_v2_projection_runs r INDEXED BY orchestration_v2_projection_runs_live_idx
-          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
-          WHERE r.status IN ('preparing', 'starting', 'running')
-            AND t.deleted_at IS NULL
-            AND NOT (
-              COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') = 'subagent'
-              AND COALESCE(json_extract(t.payload_json, '$.creationSource'), '') = 'provider'
-            )
-        `.pipe(Effect.orDie);
-        const running = new Set(rows.map((row) => row.threadId));
-        for (const threadIds of held.values()) for (const id of threadIds) running.add(id);
+        const running = yield* runningThreads;
         if (!running.has(threadId) && running.size >= limits.agents) {
           return describeRunLimit("agents", limits);
         }
@@ -206,22 +219,60 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  const hasPlace = Effect.gen(function* () {
+    const limits = yield* settings;
+    return limits.agents === 0 || (yield* runningThreads).size < limits.agents;
+  });
+
+  /** Records that a held message waits only for a place, so it starts by itself. */
+  const addWait = (threadId: ThreadId, runId: RunId, requestedAt: DateTime.Utc) =>
+    sql`
+      INSERT OR IGNORE INTO run_limit_waits (run_id, thread_id, requested_at)
+      VALUES (${runId}, ${threadId}, ${DateTime.formatIso(requestedAt)})
+    `.pipe(Effect.asVoid, Effect.orDie);
+
+  /** Every waiting message, oldest first. */
+  const waits = sql<{ readonly threadId: ThreadId; readonly runId: RunId }>`
+    SELECT thread_id AS "threadId", run_id AS "runId" FROM run_limit_waits
+    ORDER BY requested_at, run_id
+  `.pipe(Effect.orDie);
+
+  const removeWait = (runId: RunId) =>
+    sql`DELETE FROM run_limit_waits WHERE run_id = ${runId}`.pipe(Effect.asVoid, Effect.orDie);
+
+  /** Something else holds or releases the thread's queue now. */
+  const clearWaits = (threadId: ThreadId) =>
+    sql`DELETE FROM run_limit_waits WHERE thread_id = ${threadId}`.pipe(
+      Effect.asVoid,
+      Effect.orDie,
+    );
+
+  const clearAllWaits = sql`DELETE FROM run_limit_waits`.pipe(Effect.asVoid, Effect.orDie);
+
+  /** Whether to write the agent limit notice: once until a person writes to the thread again. */
+  const tellAgentWait = Effect.fn("RunLimits.tellAgentWait")(function* (threadId: ThreadId) {
+    const rows = yield* sql`
+      INSERT INTO run_limits (thread_id, since, told_agents) VALUES (${threadId}, ${yield* nowIso}, 1)
+      ON CONFLICT (thread_id) DO UPDATE SET told_agents = 1 WHERE told_agents = 0
+      RETURNING thread_id
+    `.pipe(Effect.orDie);
+    return rows.length > 0;
+  });
+
   const release = (commandId: CommandId) => Effect.sync(() => void held.delete(commandId));
 
-  /**
-   * Records that a limit was reached, and says whether that is news. A per-thread limit replaces the
-   * agent one, which stops nothing.
-   */
-  const markHit = Effect.fn("RunLimits.markHit")(function* (threadId: ThreadId, limit: RunLimit) {
+  /** Records that a per-thread limit was reached, so the thread gets its Stop. */
+  const markHit = Effect.fn("RunLimits.markHit")(function* (
+    threadId: ThreadId,
+    limit: ThreadLimit,
+  ) {
     const now = yield* nowIso;
-    const [row] = yield* sql<{ readonly hit: RunLimit }>`
+    yield* sql`
       INSERT INTO run_limits (thread_id, since, hit, hit_at)
       VALUES (${threadId}, ${now}, ${limit}, ${now})
       ON CONFLICT (thread_id) DO UPDATE SET hit = ${limit}, hit_at = ${now}, stopped = 0
-      WHERE hit IS NULL OR (hit = 'agents' AND ${limit} != 'agents')
-      RETURNING hit
+      WHERE hit IS NULL
     `.pipe(Effect.orDie);
-    return row !== undefined;
   });
 
   /** Threads whose limit was reached and still need their Stop. */
@@ -233,7 +284,7 @@ export const make = Effect.gen(function* () {
     }>`
       SELECT l.thread_id AS "threadId", l.hit_at AS "hitAt", l.hit FROM run_limits l
       CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = l.thread_id
-      WHERE l.hit IS NOT NULL AND l.stopped = 0 AND l.hit != 'agents' AND t.deleted_at IS NULL
+      WHERE l.hit IS NOT NULL AND l.stopped = 0 AND t.deleted_at IS NULL
     `.pipe(Effect.orDie);
     const limits = yield* settings;
     return rows.map((row) => ({ ...row, ...describeRunLimit(row.hit, limits) }));
@@ -328,6 +379,13 @@ export const make = Effect.gen(function* () {
     reached,
     admit,
     release,
+    hasPlace,
+    addWait,
+    waits,
+    removeWait,
+    clearWaits,
+    clearAllWaits,
+    tellAgentWait,
     markHit,
     pendingStops,
     markStopped,

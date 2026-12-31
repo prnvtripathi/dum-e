@@ -676,6 +676,7 @@ const fakeAgents = () => {
   const unreadable = new Set<string>();
   const unanswered = new Set<string>();
   const unstartable = new Set<string>();
+  const full = new Map<string, number>();
   const turn = (key: string) => {
     const known = turns.get(key);
     if (known !== undefined) return known;
@@ -696,6 +697,11 @@ const fakeAgents = () => {
           }
           if (input.project === "nowhere" || unstartable.delete(input.key)) {
             return yield* new WorkflowAgentError({ reason: "No project is registered there." });
+          }
+          const taken = full.get(input.key) ?? 0;
+          if (taken > 0) {
+            full.set(input.key, taken - 1);
+            return yield* new WorkflowAgentError({ reason: "4 agents are running.", full: true });
           }
           starts.push(input);
           yield* Deferred.succeed(turn(input.key).started, input);
@@ -753,6 +759,10 @@ const fakeAgents = () => {
     /** The turn of `runId` with this key cannot be started. */
     unstartable: (runId: string, key: string) => {
       unstartable.add(`${runId}/${key}`);
+    },
+    /** Refuses the next `count` starts of this turn for want of a place. */
+    full: (runId: string, key: string, count: number) => {
+      full.set(`${runId}/${key}`, count);
     },
     /** Turns down the next `count` stops. */
     refuseStops: (count: number) => {
@@ -4681,6 +4691,31 @@ it.effect("a usage limit is waited out across a restart, then its thread continu
       }),
     );
     assert.equal(agents.starts.length, 2);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an agent step waits for a free place, which is not its agent's time", () =>
+  Effect.gen(function* () {
+    const { boot, agents, clock } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* clock.close;
+        const { runId } = yield* workflows.start(
+          "limited",
+          { how: "agent" },
+          { idempotencyKey: "full" },
+        );
+        agents.full(runId, "work/0", 2);
+        yield* workflows.waitFor(runId, (run) => run.detail?.includes("free place") === true);
+        yield* clock.open;
+        yield* TestClock.adjust("1 minute");
+        yield* agents.started(runId, "work/0");
+        yield* agents.end(runId, "work/0", { reply: "finished" });
+        const run = yield* workflows.waitFor(runId, status("completed", "paused"));
+        assert.deepStrictEqual([run.status, run.result], ["completed", "finished"]);
+      }),
+    );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

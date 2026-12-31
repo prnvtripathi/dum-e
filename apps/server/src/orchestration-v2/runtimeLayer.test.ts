@@ -6937,6 +6937,10 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         DateTime.toEpochMillis(yield* DateTime.now),
       );
       assert.isNotNull(resume);
+      // Dum-E resuming by itself must not start the run limit counts again.
+      if (resume!.type === "message.dispatch") {
+        assert.isFalse(RunLimits.isPersonMessage(resume!));
+      }
       if (scenario === "archive") {
         yield* orchestrator.dispatch({
           type: "thread.archive",
@@ -7606,6 +7610,166 @@ it.layer(Layer.merge(layerTest, SqlitePersistence.layerMemory))(
         yield* first.update("work", { status: "completed" });
         yield* second.send("work");
       }).pipe(Effect.scoped),
+    );
+
+    const freshServer = Effect.gen(function* () {
+      const runStops = yield* RunStopService.RunStopService;
+      yield* runStops.stop("test");
+      yield* runStops.release;
+      // The sweep drops what waited under Stop everything, and a new one stands for a restart.
+      return yield* RunLimitWorker.makeSweep;
+    });
+    const held = (run: OrchestrationV2Run) => [run.status, run.queueHeld === true];
+
+    it.effect("what the agent limit holds starts by itself, oldest first, after a restart", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ agents: 1 });
+        yield* freshServer;
+        const busy = yield* makeThread(ThreadId.make("wait-busy"));
+        const older = yield* makeThread(ThreadId.make("wait-older"));
+        const newer = yield* makeThread(ThreadId.make("wait-newer"));
+        const stopped = yield* makeThread(ThreadId.make("wait-stopped"));
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        for (const thread of [older, newer, stopped]) {
+          yield* thread.send("seed");
+          yield* thread.update("seed", { status: "completed" });
+        }
+        yield* busy.send("work");
+        yield* older.send("wake", "wake");
+        yield* TestClock.adjust("1 second");
+        yield* stopped.send("wake", "wake");
+        yield* TestClock.adjust("1 second");
+        yield* newer.send("wake", "wake");
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("wait-stopped-stop"),
+          threadId: ThreadId.make("wait-stopped"),
+        });
+        const sweep = yield* RunLimitWorker.makeSweep;
+        yield* sweep();
+        assert.deepEqual(held(yield* older.runFor("wake")), ["queued", true]);
+        assert.deepEqual(yield* older.notices, ["Agent limit reached"]);
+
+        yield* busy.update("work", { status: "completed" });
+        yield* sweep();
+        assert.notEqual((yield* older.runFor("wake")).status, "queued");
+        assert.deepEqual(held(yield* newer.runFor("wake")), ["queued", true]);
+
+        yield* older.update("wake", { status: "completed" });
+        yield* sweep();
+        assert.notEqual((yield* newer.runFor("wake")).status, "queued");
+        yield* newer.update("wake", { status: "completed" });
+        yield* sweep();
+        assert.deepEqual(held(yield* stopped.runFor("wake")), ["queued", true]);
+
+        // A second wait says nothing more.
+        yield* busy.send("more");
+        yield* older.send("wake-again", "wake");
+        assert.deepEqual(held(yield* older.runFor("wake-again")), ["queued", true]);
+        assert.deepEqual(yield* older.notices, ["Agent limit reached"]);
+
+        // Stop everything ends the wait too.
+        const runStops = yield* RunStopService.RunStopService;
+        yield* runStops.stop("test");
+        yield* sweep();
+        yield* runStops.release;
+        yield* sweep();
+        assert.deepEqual(held(yield* older.runFor("wake-again")), ["queued", true]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("a person's queued message waits for a place and then starts", () =>
+      Effect.gen(function* () {
+        yield* setLimits({ agents: 2 });
+        const sweep = yield* freshServer;
+        const busy = yield* makeThread(ThreadId.make("queued-busy"));
+        const mine = yield* makeThread(ThreadId.make("queued-mine"));
+        yield* mine.send("first");
+        yield* busy.send("work");
+        yield* mine.send("next");
+        yield* setLimits({ agents: 1 });
+        yield* mine.update("first", { status: "completed" });
+        yield* (yield* Orchestrator.OrchestratorV2).resumeQueuedRuns;
+        assert.deepEqual(held(yield* mine.runFor("next")), ["queued", true]);
+        yield* sweep();
+        assert.deepEqual(held(yield* mine.runFor("next")), ["queued", true]);
+
+        yield* busy.update("work", { status: "completed" });
+        yield* sweep();
+        assert.notEqual((yield* mine.runFor("next")).status, "queued");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["agents", "turns"] as const)(
+      "a restart continuation the %s limit holds is kept, not dropped",
+      (limit) =>
+        Effect.gen(function* () {
+          yield* setLimits({});
+          const sweep = yield* freshServer;
+          const threadId = ThreadId.make(`restart-limit-${limit}`);
+          const thread = yield* makeThread(threadId);
+          const busy = yield* makeThread(ThreadId.make(`restart-limit-${limit}-busy`));
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          yield* thread.send("first");
+          if (limit === "turns") {
+            yield* thread.update("first", { status: "completed" });
+            yield* thread.send("counted", "agent");
+          }
+          const key = limit === "turns" ? "counted" : "first";
+          const source = yield* thread.runFor(key);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}-cut`),
+                type: "run.updated",
+                threadId,
+                runId: source.id,
+                occurredAt: now,
+                payload: { ...source, status: "completed", completedAt: now },
+              },
+              {
+                id: EventId.make(`${threadId}-cut-work`),
+                type: "run.background-work-cancelled",
+                threadId,
+                runId: source.id,
+                occurredAt: now,
+                payload: {
+                  runId: source.id,
+                  restartCancelledBackgroundWork: [
+                    { kind: "monitor", label: "sleep 25", awaited: true as const },
+                  ],
+                },
+              },
+            ],
+          });
+          yield* setLimits(limit === "agents" ? { agents: 1 } : { turns: 1 });
+          if (limit === "agents") yield* busy.send("work");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make(`${threadId}-resume`),
+            threadId,
+            messageId: MessageId.make(`${threadId}-resume`),
+            text: "Note: the Dum-E server restarted.",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+            restartContinuationOfRunId: source.id,
+          });
+          assert.deepEqual(held(yield* thread.runFor("resume")), ["queued", true]);
+          yield* sweep();
+          if (limit === "turns") {
+            assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
+            assert.deepEqual(held(yield* thread.runFor("resume")), ["queued", true]);
+            return;
+          }
+          yield* busy.update("work", { status: "completed" });
+          yield* sweep();
+          assert.notEqual((yield* thread.runFor("resume")).status, "queued");
+        }).pipe(Effect.scoped),
     );
 
     it.effect("tokens a provider did not report neither count as zero nor as over", () =>

@@ -62,7 +62,7 @@ export function RunLimitsSettingsSection() {
           <RunLimitRow
             limit="agents"
             searchId="run-limit-agents"
-            description={gt`Agents running at once on this server, delegated ones included. A new start over the limit is refused.`}
+            description={gt`Agents running at once on this server, delegated ones included. Over the limit, new starts are refused and background follow-ups wait.`}
           />
         </>
       )}
