@@ -331,7 +331,11 @@ function TaskRow(props: {
   const size = task.size;
   const extra = [
     props.note,
-    size ? gt`${size.files} files, +${size.added} -${size.removed}` : null,
+    size
+      ? size.files === 1
+        ? gt`1 file, +${size.added} -${size.removed}`
+        : gt`${size.files} files, +${size.added} -${size.removed}`
+      : null,
     props.reviewFirst && (findings > 0 || rounds > 0) ? gt`review first` : null,
     findings > 0 ? gt`open findings: ${findings}` : null,
     rounds > 0 ? gt`fix rounds: ${rounds}` : null,
