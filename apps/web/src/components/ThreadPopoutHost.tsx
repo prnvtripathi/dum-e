@@ -76,6 +76,7 @@ const MAIN_WINDOW_COMMANDS = [
   "chat.newLocal",
   "chat.newWithoutProject",
   "usage.open",
+  "overview.open",
   "theme.select",
   "themeEditor.toggle",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;

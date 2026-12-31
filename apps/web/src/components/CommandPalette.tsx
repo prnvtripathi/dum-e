@@ -65,6 +65,7 @@ import {
   ArrowLeftIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
+  LayoutListIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -1998,6 +1999,18 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:overview",
+    searchTerms: ["overview", "needs you", "working", "done", "status", "attention"],
+    title: gt`Open overview`,
+    icon: <LayoutListIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "overview.open",
+    run: async () => {
+      await navigate({ to: "/overview" });
+    },
+  });
 
   actionItems.push({
     kind: "action",
