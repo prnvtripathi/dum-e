@@ -77,10 +77,10 @@ const partly = (reason: string) => ({ state: "partly", reason }) as const;
 const TEXT_RULES: DenyListStatus = {
   ...uniform(partly(TEXT_MISSES)),
   "protected-branches": partly(
-    `A plain \`git push\` while on a protected branch is not caught. ${TEXT_MISSES}`,
+    `A plain git push while on a protected branch is not caught. ${TEXT_MISSES}`,
   ),
   "credential-files": partly(
-    `${TEXT_MISSES} OpenCode also leaves \`.aws/credentials\`, \`.netrc\` and other credential files readable to a session or project in your home folder.`,
+    `${TEXT_MISSES} OpenCode also leaves .aws/credentials, .netrc and other credential files readable to a session or project in your home folder.`,
   ),
 };
 

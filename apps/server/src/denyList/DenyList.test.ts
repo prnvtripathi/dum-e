@@ -199,7 +199,7 @@ describe("DenyList", () => {
       const status = (yield* denyList.status(instance, ProviderDriverKind.make("opencode")))!;
       expect(status["force-push"].state).toBe("partly");
       expect(status["protected-branches"]).toMatchObject({
-        reason: expect.stringContaining("plain `git push` while on a protected branch"),
+        reason: expect.stringContaining("plain git push while on a protected branch"),
       });
 
       expect(status["credential-files"]).toMatchObject({
