@@ -9,7 +9,8 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@dume/contracts/auth";
 import type { ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
-import type { GitStackedAction, VcsStatusResult } from "@dume/contracts/git";
+import type { GitPushSecretScan, GitStackedAction, VcsStatusResult } from "@dume/contracts/git";
+import { actionAfterStoppedPush, pushSecretScanOf } from "@dume/client-runtime/state/vcs";
 import {
   SourceControlProviderKind,
   type SourceControlCloneProtocol,
@@ -202,6 +203,14 @@ interface RunGitActionWithToastInput {
   featureBranch?: boolean;
   filePaths?: string[];
   onFailed?: (createdBranch: string | undefined) => void;
+  approvedSecrets?: string;
+}
+
+/** A push the secret scan stopped, and what "Push anyway" would run. */
+interface StoppedPush {
+  readonly scan: GitPushSecretScan;
+  readonly action: "push" | "create_pr";
+  readonly expectedBranch: string | null;
 }
 
 interface InlineGitActionSuccess {
@@ -897,7 +906,9 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                 <p className="font-medium">
                   <T>Publish failed</T>
                 </p>
-                <p className="mt-0.5 text-destructive/90">{publishError}</p>
+                <p className="mt-0.5 wrap-break-word whitespace-pre-line text-destructive/90">
+                  {publishError}
+                </p>
               </div>
             ) : null}
           </div>
@@ -1067,6 +1078,7 @@ function CheckoutGitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const [stoppedPush, setStoppedPush] = useState<StoppedPush | null>(null);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
@@ -1265,6 +1277,7 @@ function CheckoutGitActionsControl({
     featureBranch = false,
     filePaths,
     onFailed,
+    approvedSecrets,
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
@@ -1320,6 +1333,7 @@ function CheckoutGitActionsControl({
       ...(featureBranch ? { featureBranch } : {}),
       ...(expectedBranch !== undefined ? { expectedBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
+      ...(approvedSecrets ? { approvedSecrets } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
       onProgress: (event) => {
@@ -1359,11 +1373,20 @@ function CheckoutGitActionsControl({
       }
 
       const error = squashAtomCommandFailure(result);
+      const scan = pushSecretScanOf(error);
+      if (scan) {
+        setStoppedPush({
+          scan,
+          action: actionAfterStoppedPush(action),
+          expectedBranch: createdBranch ?? actionBranch,
+        });
+      }
       const errorToastTiming = resolveGitActionResultToastTiming("error");
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Action failed`,
+          // Kept beside the dialog: the dialog goes with this row, the toast stays.
+          title: scan ? gt`Push stopped: possible secret` : gt`Action failed`,
           description: toBranchActionErrorMessage(error, messages),
           timeout: errorToastTiming.timeout,
           ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
@@ -1396,6 +1419,18 @@ function CheckoutGitActionsControl({
     });
     return true;
   }
+
+  const pushAnyway = () => {
+    if (!stoppedPush?.scan.approval) return;
+    const { scan, action, expectedBranch } = stoppedPush;
+    setStoppedPush(null);
+    void runGitActionWithToast({
+      action,
+      approvedSecrets: scan.approval!,
+      skipDefaultBranchPrompt: true,
+      ...(expectedBranch !== null ? { expectedBranch } : {}),
+    });
+  };
 
   const continuePendingDefaultBranchAction = (featureBranch: boolean) => {
     if (!pendingDefaultBranchAction || !canWriteSourceControl) return;
@@ -2178,6 +2213,75 @@ function CheckoutGitActionsControl({
           offeredProviders={offeredSourceControlProviders}
         />
       ) : null}
+
+      <Dialog
+        open={stoppedPush !== null}
+        onOpenChange={(open) => {
+          if (!open) setStoppedPush(null);
+        }}
+      >
+        <DialogPopup className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              <T>Push stopped: possible secret</T>
+            </DialogTitle>
+            <DialogDescription>
+              <T>
+                Nothing was pushed. Remove it from the commit, not just the latest version. If it is
+                real, replace the key.
+              </T>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <ul className="space-y-2 text-xs">
+              {stoppedPush?.scan.matches.map((match) => (
+                <li
+                  key={JSON.stringify([match.commit, match.path, match.line, match.kind])}
+                  className="space-y-0.5"
+                >
+                  <p className="font-medium text-foreground">{match.kind}</p>
+                  <p className="break-all font-mono text-muted-foreground">
+                    {match.path === null ? (
+                      <T>
+                        Commit <Var>{match.commit}</Var> message, line <Var>{match.line}</Var>
+                      </T>
+                    ) : (
+                      <>
+                        <bdi dir="ltr">
+                          {match.path}:{match.line}
+                        </bdi>{" "}
+                        <T>
+                          in commit <Var>{match.commit}</Var>
+                        </T>
+                      </>
+                    )}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            {stoppedPush?.scan.truncated ? (
+              <p className="text-xs text-muted-foreground">
+                <T>There are more matches than are listed, so they cannot be allowed here.</T>
+              </p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setStoppedPush(null)}>
+              <T>Cancel</T>
+            </Button>
+            {stoppedPush?.scan.approval ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={pushAnyway}
+                disabled={!canWriteSourceControl}
+              >
+                <T>Push anyway</T>
+              </Button>
+            ) : null}
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
 
       <Dialog
         open={pendingDefaultBranchAction !== null}

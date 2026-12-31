@@ -182,6 +182,9 @@ export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequ
 }
 
 const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
+const isGitCommandError = Schema.is(GitCommandError);
+const isPushStoppedByScan = (error: GitCommandError) =>
+  error.reason === "push_secrets_found" || error.reason === "push_scan_failed";
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
@@ -1090,8 +1093,12 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null,
     expectedBranch?: string,
+    approvedSecrets?: string,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
+    const result = yield* gitCore.pushCurrentBranch(cwd, branch, {
+      expectedBranch,
+      approvedSecrets,
+    });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -3581,8 +3588,12 @@ export const make = Effect.gen(function* () {
               cause,
             ),
         ),
+        // A push stopped before Git started leaves the branch pushing where it did.
         Effect.tapError((error) =>
-          error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
+          error._tag === "GitPushHooksUnapprovedError" ||
+          (isGitCommandError(error.cause) && isPushStoppedByScan(error.cause))
+            ? restorePushRemote
+            : Effect.void,
         ),
         Effect.tapError(() => invalidateStatus(cwd)),
       );
@@ -5240,6 +5251,7 @@ export const make = Effect.gen(function* () {
                     currentBranch,
                     // The request is opened for the pushed branch, so push it by name.
                     stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
+                    input.approvedSecrets,
                   ),
                 ),
               )

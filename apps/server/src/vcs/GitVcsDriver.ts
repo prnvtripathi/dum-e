@@ -101,6 +101,8 @@ export interface ExecuteGitInput {
   readonly writesSharedConfig?: boolean;
   /** A push: the one command `RepositoryHooks` "approved-push" lets run the repository's hooks. */
   readonly pushes?: boolean;
+  /** With `pushes`: the secret scan's approval a person gave for matches it stopped on. */
+  readonly approvedSecrets?: string | undefined;
   /** Background work the server could skip: on Linux the OOM killer takes it before agents. */
   readonly raisesOomScore?: boolean;
 }
@@ -527,6 +529,8 @@ export class GitVcsDriver extends Context.Service<
         readonly remoteName?: string | null;
         /** Fails, pushing nothing, when the checkout is on another branch. */
         readonly expectedBranch?: string | undefined;
+        /** A person's approval of what an earlier push's secret scan stopped on. */
+        readonly approvedSecrets?: string | undefined;
       },
     ) => Effect.Effect<GitPushResult, GitCommandError>;
     /** The hooks a push from `cwd` would run now; null when it would run none. */

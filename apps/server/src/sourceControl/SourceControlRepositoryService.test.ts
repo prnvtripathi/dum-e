@@ -662,6 +662,41 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
   );
 });
 
+it.effect("says what stopped a publish whose push the secret scan refused", () =>
+  Effect.gen(function* () {
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    const error = yield* service
+      .publishRepository({
+        cwd: "/workspace",
+        provider: SourceControlProviderKind.make("github"),
+        repository: "octocat/dume",
+        visibility: "private",
+      })
+      .pipe(Effect.flip);
+    assert.include(error.message, 'added it as remote "origin"');
+    assert.include(error.message, "Push stopped: possible secret.");
+    assert.include(error.message, "push from the Git menu");
+  }).pipe(
+    Effect.provide(
+      layer({
+        git: {
+          execute: () => Effect.succeed(processOutput()),
+          pushCurrentBranch: (cwd) =>
+            Effect.fail(
+              new GitCommandError({
+                operation: "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
+                command: "git",
+                cwd,
+                reason: "push_secrets_found",
+                detail: "Push stopped: possible secret.",
+              }),
+            ),
+        },
+      }),
+    ),
+  ),
+);
+
 it.effect("publish succeeds with status remote_added when the local repo has no commits", () => {
   let pushCalls = 0;
   return Effect.gen(function* () {

@@ -13295,3 +13295,218 @@ it.effect("PR discovery follows HEAD and remote defaults without scanning the in
     }),
   ).pipe(Effect.provide(layerTest)),
 );
+
+// Built at run time: a key written out here would stop this repository's own push.
+const madeUpToken = (seed = "aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zA") =>
+  `ghp_${seed.repeat(3).slice(0, 36)}`;
+const madeUpKeyHeader = () => `-----BEGIN PRIVATE KEY-----`;
+
+describe("secret scan before a push", () => {
+  /** A repository on a new branch `topic`, with `main` already on the remote `origin`. */
+  const scanRepo = Effect.fn("scanRepo")(function* () {
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const cwd = yield* makeTmpDir();
+    const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+    yield* initRepoWithCommit(cwd);
+    yield* git(cwd, ["branch", "-M", "main"]);
+    yield* git(remote, ["init", "--bare", "--initial-branch=main"]);
+    yield* git(cwd, ["remote", "add", "origin", remote]);
+    yield* git(cwd, ["push", "origin", "main"]);
+    yield* git(cwd, ["checkout", "-b", "topic"]);
+    const commit = (file: string, contents: string, message = `change ${file}`) =>
+      Effect.gen(function* () {
+        yield* writeTextFile(cwd, file, contents);
+        yield* git(cwd, ["add", "--all"]);
+        yield* git(cwd, ["commit", "-m", message]);
+        return (yield* git(cwd, ["rev-parse", "HEAD"])).slice(0, 7);
+      });
+    const push = (approvedSecrets?: string) =>
+      driver.pushCurrentBranch(cwd, null, approvedSecrets ? { approvedSecrets } : {});
+    const stopped = (approvedSecrets?: string) =>
+      Effect.gen(function* () {
+        const error = yield* push(approvedSecrets).pipe(Effect.flip);
+        assert.equal(error.reason, "push_secrets_found");
+        assert.isDefined(error.secretScan);
+        return { error, scan: error.secretScan! };
+      });
+    const found = Effect.fn("found")(function* (approvedSecrets?: string) {
+      const { scan } = yield* stopped(approvedSecrets);
+      return scan.matches
+        .map((match) => `${match.kind}|${match.path}|${match.line}|${match.commit}`)
+        .toSorted();
+    });
+    const onRemote = (branch: string) =>
+      git(cwd, ["ls-remote", remote, `refs/heads/${branch}`]).pipe(
+        Effect.map((line) => line.split("\t")[0]),
+      );
+    return { driver, cwd, remote, commit, push, stopped, found, onRemote };
+  });
+
+  it.effect("stops a push whose history holds a key, and never repeats the key", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const file = 'src dir/ünï "quoted".ts';
+      const added = yield* repo.commit(file, `one\ntwo\nconst token = "${madeUpToken()}";\n`);
+      // Deleting it later does not take it out of the history that would be pushed.
+      yield* repo.commit(file, "one\ntwo\n");
+
+      const { error, scan } = yield* repo.stopped();
+      assert.deepEqual(scan.matches, [
+        { kind: "GitHub token", path: file, line: 3, commit: added },
+      ]);
+      assert.include(error.detail, `${file}:3  commit ${added}`);
+      assert.notInclude(
+        `${error.message}\n${error.detail}\n${String(error)}\n${globalThis.JSON.stringify(error)}`,
+        madeUpToken(),
+      );
+      assert.equal(yield* repo.onRemote("topic"), "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("pushes the approved matches once, and stops again on a new one", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      yield* repo.commit("a.ts", `${madeUpToken()}\n`);
+      const approval = (yield* repo.stopped()).scan.approval!;
+
+      yield* repo.commit("b.ts", `${madeUpToken("Zz9YyXx8WwVv7UuTt6SsRr5Qq")}\n`);
+      const second = (yield* repo.stopped(approval)).scan;
+      assert.lengthOf(second.matches, 2);
+      assert.equal(yield* repo.onRemote("topic"), "");
+
+      yield* repo.push(second.approval!);
+      assert.equal(yield* repo.onRemote("topic"), yield* git(repo.cwd, ["rev-parse", "HEAD"]));
+
+      // What is on the remote is not read again, and the old approval covers nothing new.
+      yield* repo.commit("c.ts", "clean\n");
+      yield* repo.push();
+      yield* repo.commit("d.ts", `${madeUpToken()}\n`);
+      yield* repo.stopped(second.approval!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reads commit messages, private keys and very long lines, and skips binaries", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const message = yield* repo.commit("a.txt", "a\n", `subject\n\nuses ${madeUpToken()}`);
+      const key = yield* repo.commit("key.pem", `${madeUpKeyHeader()}\nAAAA\n`);
+      // Across the point where a long line is split, and far into it.
+      const long = yield* repo.commit(
+        "min.js",
+        `${"x ".repeat(32 * 1024 - 10)}${madeUpToken()} ${"y".repeat(300_000)}\nplain\n`,
+      );
+      yield* repo.commit("image.bin", `\0${madeUpToken()}\n`);
+      yield* repo.commit("code.ts", `const header = "${madeUpKeyHeader()}";\n`);
+
+      assert.deepEqual(
+        yield* repo.found(),
+        [
+          `GitHub token|null|3|${message}`,
+          `GitHub token|min.js|1|${long}`,
+          `Private key|key.pem|1|${key}`,
+        ].toSorted(),
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reads what a merge adds itself, not what it brings from the remote", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      // Already on the remote, key and all.
+      yield* git(repo.cwd, ["checkout", "main"]);
+      yield* repo.commit("old.ts", `${madeUpToken("Old1Key2Qw3Er4Ty5Ui6Op7As8")}\n`);
+      yield* git(repo.cwd, ["push", "origin", "main"]);
+      yield* git(repo.cwd, ["checkout", "topic"]);
+      yield* repo.commit("shared.ts", "topic\n");
+      yield* git(repo.cwd, ["merge", "--no-ff", "--no-commit", "main"]);
+      const merge = yield* repo.commit("resolved.ts", `ok\n${madeUpToken()}\n`, "merge main");
+
+      assert.deepEqual(yield* repo.found(), [`GitHub token|resolved.ts|2|${merge}`]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("is not fooled by settings that reshape or hide what Git prints", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const added = yield* repo.commit("outside/a.ts", `${madeUpToken()}\n`);
+      yield* repo.commit("sub/keep", "x\n");
+      for (const [key, value] of [
+        ["diff.noprefix", "true"],
+        ["diff.relative", "true"],
+        ["diff.external", "true"],
+        ["log.showRoot", "false"],
+        ["log.decorate", "full"],
+        ["color.ui", "always"],
+      ] as const) {
+        yield* git(repo.cwd, ["config", key, value]);
+      }
+      const path = yield* Path.Path;
+      const error = yield* repo.driver
+        .pushCurrentBranch(path.join(repo.cwd, "sub"), null)
+        .pipe(Effect.flip);
+      assert.deepEqual(error.secretScan?.matches, [
+        { kind: "GitHub token", path: "outside/a.ts", line: 1, commit: added },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("scans a new repository in full, and on a new remote only what no remote has", () =>
+    Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const cwd = yield* makeTmpDir();
+      const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+      yield* git(cwd, ["init", "--initial-branch=main"]);
+      yield* git(cwd, ["config", "user.email", "test@test.com"]);
+      yield* git(cwd, ["config", "user.name", "Test"]);
+      yield* writeTextFile(cwd, "root.ts", `${madeUpToken()}\n`);
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-m", "root"]);
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+
+      // Publishing a new repository pushes straight through the driver.
+      const error = yield* driver
+        .pushCurrentBranch(cwd, null, { remoteName: "origin" })
+        .pipe(Effect.flip);
+      assert.equal(error.secretScan?.matches[0]?.path, "root.ts");
+      yield* driver.pushCurrentBranch(cwd, null, {
+        remoteName: "origin",
+        approvedSecrets: error.secretScan!.approval!,
+      });
+
+      const fork = yield* makeTmpDir("git-vcs-driver-fork-");
+      yield* git(fork, ["init", "--bare"]);
+      yield* git(cwd, ["remote", "add", "fork", fork]);
+      assert.deepInclude(yield* driver.pushCurrentBranch(cwd, null, { remoteName: "fork" }), {
+        status: "pushed",
+      });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("pushes the commit it scanned, and fails when it cannot scan", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const repo = yield* scanRepo();
+      yield* repo.commit("a.ts", "a\n");
+      const head = yield* git(repo.cwd, ["rev-parse", "HEAD"]);
+      const seen = NodePath.join(repo.cwd, ".git", "pushed");
+      NodeFS.mkdirSync(NodePath.join(repo.cwd, ".git", "hooks"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(repo.cwd, ".git", "hooks", "pre-push"),
+        `#!/bin/sh\ncat > '${seen}'\n`,
+        { mode: 0o755 },
+      );
+      yield* repo.push();
+      assert.isTrue(NodeFS.readFileSync(seen, "utf8").startsWith(`${head} ${head} `));
+
+      // A commit whose file is gone from the object store: Git cannot show what it adds.
+      yield* repo.commit("b.ts", "never readable\n");
+      const blob = yield* git(repo.cwd, ["rev-parse", "HEAD:b.ts"]);
+      NodeFS.rmSync(NodePath.join(repo.cwd, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+      const error = yield* repo.push().pipe(Effect.flip);
+      assert.equal(error.reason, "push_scan_failed");
+      assert.include(error.detail, "Nothing was pushed.");
+      assert.equal(yield* repo.onRemote("topic"), head);
+    }).pipe(Effect.provide(layerTest)),
+  );
+});
