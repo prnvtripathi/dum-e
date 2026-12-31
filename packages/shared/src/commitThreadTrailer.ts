@@ -1,33 +1,29 @@
 export const COMMIT_THREAD_TRAILER_KEY = "Dume-Thread";
 
-const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const MCP_COMMAND_ID_PATTERN = `mcp:(?:${UUID_PATTERN}|launch:[0-9a-f]{64})`;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SAFE_MODEL_LABEL_PATTERN = /^[A-Za-z0-9._:/@-]{1,128}$/;
 const SAFE_AGENT_LABEL_PATTERN = /^[a-z0-9-]{1,32}$/;
 const TRAILER_VALUE_PATTERN = /^([^\s()]+)(?: \([^()\r\n]{1,200}\))?$/;
-const TRAILER_LINE_PATTERN = /^([A-Za-z0-9-]+):/;
-const MAX_TRAILER_FIELD_LENGTH = 512;
+const TRAILER_LINE_PATTERN = /^([A-Za-z0-9-]+)[ \t]*:/;
 
 /**
- * Only allow thread IDs generated randomly or by a cryptographic hash. Imported provider
- * sessions and legacy derived IDs can embed a user-chosen account or instance name.
+ * The thread id shapes that hold only random or hashed parts, and so may be published. Every
+ * other id can carry a name somebody chose: imported provider sessions (account), ACP sessions,
+ * and agent-made threads (a request key).
  */
 const SAFE_COMMIT_TRAILER_THREAD_ID_PATTERNS: ReadonlyArray<RegExp> = [
-  // Web / CLI / draft random UUID
-  new RegExp(`^${UUID_PATTERN}$`, "i"),
-  // IdAllocatorV2.allocate.thread (UUID project ID only; omits fixture/custom names)
-  new RegExp(`^thread:(?:project:${UUID_PATTERN}:)?${UUID_PATTERN}$`, "i"),
-  // IdAllocatorV2.derive.subagentThread (SHA-256 hex digest)
-  /^thread:subagent:[0-9a-f]{16}$/i,
-  // ThreadImportService.importedThreadId (SHA-256 hex digest)
-  /^thread:import:[0-9a-f]{32}$/i,
-  // MCP project launch / thread fork (random UUID or SHA-256 launch hash)
-  new RegExp(`^${MCP_COMMAND_ID_PATTERN}(?::fork)?$`, "i"),
-  // IdAllocatorV2.derive.delegatedTaskThread (URI-encoded MCP command ID)
-  new RegExp(
-    `^thread:delegated-task:mcp%3A(?:${UUID_PATTERN}|launch%3A[0-9a-f]{64})$`,
-    "i",
-  ),
+  // Threads started in the app.
+  new RegExp(`^${UUID}$`, "i"),
+  // IdAllocatorV2.allocate.thread. A project made through MCP has an `mcp:<uuid>` id.
+  new RegExp(`^thread:(?:project:(?:mcp%3A)?${UUID}:)?${UUID}$`, "i"),
+  // Provider subagents.
+  /^thread:subagent:[0-9a-f]{16}$/,
+  // Imported and handed-off threads.
+  /^thread:import:[0-9a-f]{32}$/,
+  // Threads an agent launched or forked through MCP.
+  new RegExp(`^mcp:(?:${UUID}|launch:[0-9a-f]{64})(?::fork)?$`, "i"),
+  // Workflow agent steps.
+  /^workflow:[0-9a-f]{64}$/,
 ];
 
 export const AGENT_TRAILER_LABELS: Readonly<Record<string, string>> = {
@@ -61,63 +57,32 @@ export function formatCommitThreadTrailerValue(input: {
 }
 
 /**
- * Parses the untrusted output of `%(trailers:key=Dume-Thread,valueonly,separator=%x1f)`.
- * Uses the last non-empty entry to match Git's trailer precedence; rejects if malformed.
+ * The thread id in `%(trailers:key=Dume-Thread,valueonly,unfold,separator=%x1f)`. Anyone can
+ * write a commit, so only a well-formed value is read, and only the last one.
  */
-export function parseCommitThreadTrailerField(rawField: string): string | null {
-  if (rawField.length === 0) return null;
-  const entries = rawField.split("\x1f").filter((entry) => entry.trim().length > 0);
-  const last = entries.at(-1)?.trim();
-  if (!last || last.length > MAX_TRAILER_FIELD_LENGTH) return null;
-  const match = TRAILER_VALUE_PATTERN.exec(last);
-  const threadId = match?.[1];
-  if (!threadId || !isSafeCommitTrailerThreadId(threadId)) return null;
-  return threadId;
+export function parseCommitThreadTrailerField(field: string): string | null {
+  const last = field
+    .split("\x1f")
+    .findLast((entry) => entry.trim().length > 0)
+    ?.trim();
+  const threadId = last === undefined ? undefined : TRAILER_VALUE_PATTERN.exec(last)?.[1];
+  return threadId !== undefined && isSafeCommitTrailerThreadId(threadId) ? threadId : null;
 }
 
 /**
- * Strips all occurrences (including RFC-822 folded continuations) of `key` from the final
- * paragraph only when that paragraph is a Git trailer block, leaving prose untouched.
+ * Removes every `key` line, with its folded continuations, from the last paragraph. Git's
+ * `--if-exists replace` replaces only one, so an edited or reused message could keep a second.
  */
 export function stripTrailingTrailerKey(body: string, key: string): string {
-  const normalized = body.replace(/\r\n/g, "\n").trimEnd();
-  if (normalized.length === 0) return "";
+  const lines = body.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  const start = lines.findLastIndex((line) => line.trim().length === 0) + 1;
   const lowerKey = key.toLowerCase();
-  const lines = normalized.split("\n");
-  let paragraphStart = lines.length;
-  while (paragraphStart > 0 && lines[paragraphStart - 1]!.trim().length > 0) {
-    paragraphStart -= 1;
-  }
-  const paragraph = lines.slice(paragraphStart);
-  let isTrailerBlock = true;
-  let hasStartedTrailer = false;
-  for (const line of paragraph) {
-    if (/^[ \t]/.test(line)) {
-      if (!hasStartedTrailer) {
-        isTrailerBlock = false;
-        break;
-      }
-      continue;
-    }
-    if (!TRAILER_LINE_PATTERN.test(line)) {
-      isTrailerBlock = false;
-      break;
-    }
-    hasStartedTrailer = true;
-  }
-  if (!isTrailerBlock || !hasStartedTrailer) return normalized;
-
-  const kept: Array<string> = [];
   let skipping = false;
-  for (const line of paragraph) {
-    if (/^[ \t]/.test(line)) {
-      if (!skipping) kept.push(line);
-      continue;
+  const kept = lines.slice(start).filter((line) => {
+    if (!/^[ \t]/.test(line)) {
+      skipping = TRAILER_LINE_PATTERN.exec(line)?.[1]?.toLowerCase() === lowerKey;
     }
-    const match = TRAILER_LINE_PATTERN.exec(line);
-    skipping = match?.[1]?.toLowerCase() === lowerKey;
-    if (!skipping) kept.push(line);
-  }
-  if (kept.length === paragraph.length) return normalized;
-  return [...lines.slice(0, paragraphStart), ...kept].join("\n").trimEnd();
+    return !skipping;
+  });
+  return [...lines.slice(0, start), ...kept].join("\n").trimEnd();
 }

@@ -1069,6 +1069,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /** Which of these threads exist here, and whether each was deleted. Missing ids are absent. */
+  readonly findThreadDeletions: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, boolean>, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -15361,6 +15365,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const findThreadDeletions: ProjectionStoreV2Shape["findThreadDeletions"] = (threadIds) =>
+      sql<{ readonly thread_id: string; readonly deleted: number }>`
+        SELECT thread_id, deleted_at IS NOT NULL AS deleted
+        FROM orchestration_v2_projection_threads
+        WHERE ${sql.in("thread_id", threadIds)}
+      `.pipe(
+        Effect.map(
+          (rows) => new Map(rows.map((row) => [ThreadId.make(row.thread_id), row.deleted === 1])),
+        ),
+        Effect.mapError(shellSnapshotReadError),
+      );
+
     const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -15444,6 +15460,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      findThreadDeletions: readOnReader(findThreadDeletions),
       hasProviderThread: readOnReader(hasProviderThread),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),

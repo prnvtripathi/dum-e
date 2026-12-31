@@ -17,6 +17,7 @@ import type {
 import { VcsRepositoryDetectionError, VcsUnsupportedOperationError } from "@dume/contracts/vcs";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
@@ -50,6 +51,7 @@ export const make = Effect.gen(function* () {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
+  const threads = yield* ProjectionStore.ProjectionStoreV2;
 
   const canonicalizePath = (value: string) => {
     const resolvedPath = path.resolve(value);
@@ -106,7 +108,32 @@ export const make = Effect.gen(function* () {
         detail: "Review commit lists require a Git repository.",
       });
     }
-    return yield* git.getReviewBranchCommits(input);
+    const { commits, truncated } = yield* git.getReviewBranchCommits(input);
+    const threadIds = [...new Set(commits.flatMap((commit) => commit.threadId ?? []))];
+    // The commit list stands without its thread links.
+    const deletions =
+      threadIds.length === 0
+        ? undefined
+        : yield* threads.findThreadDeletions(threadIds).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("ReviewService.getBranchCommits could not read threads", { cause }),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+    return {
+      commits: commits.map(({ threadId, ...commit }) => {
+        if (threadId === undefined || deletions === undefined) return commit;
+        const deleted = deletions.get(threadId);
+        const status =
+          deleted === undefined
+            ? ("unavailable" as const)
+            : deleted
+              ? ("deleted" as const)
+              : ("available" as const);
+        return { ...commit, thread: { id: threadId, status } };
+      }),
+      truncated,
+    };
   });
 
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
