@@ -75,6 +75,7 @@ import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
+import { ranThread } from "../cli/agentShell.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -6286,6 +6287,54 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
           (SELECT COUNT(*) FROM orchestration_v2_command_receipts) AS count
       `;
       assert.equal(retiredWrites[0]?.count, 0);
+    }),
+  );
+
+  it.effect("records a new and a delegated thread as this server's own, for agent shells", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-agent-shell-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("runtime-agent-shell-create"),
+        threadId,
+        projectId: ProjectId.make("runtime-agent-shell-project"),
+        title: "New thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+        initialMessage: {
+          messageId: MessageId.make("runtime-agent-shell-message"),
+          text: "Start the work.",
+          attachments: [],
+          workspaceStrategy: { type: "root" },
+        },
+      });
+      assert.isTrue(yield* ranThread(threadId), "a new thread's first turn");
+
+      const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("runtime-agent-shell-delegate"),
+        parentThreadId: threadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Research the sources.",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "settled_only",
+      });
+      const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
+        .childThreadId!;
+      assert.isTrue(yield* ranThread(childThreadId), "a delegated child");
+      assert.isFalse(yield* ranThread("runtime-agent-shell-elsewhere"));
     }),
   );
 });
