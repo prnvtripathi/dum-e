@@ -20,7 +20,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { CheckpointRef } from "@dume/contracts/baseSchemas";
+import { CheckpointRef, type ThreadId } from "@dume/contracts/baseSchemas";
 import type { WorktreeSubmodules } from "@dume/contracts/environment";
 import {
   GitCommandError,
@@ -40,7 +40,6 @@ import {
 } from "@dume/contracts/git";
 import type {
   ReviewBranchCommitsInput,
-  ReviewBranchCommitsResult,
   ReviewDiffPreviewInput,
   ReviewDiffPreviewResult,
   ReviewDiffFileContentsInput,
@@ -240,11 +239,25 @@ export interface GitCommitProgress {
   }) => Effect.Effect<void, never>;
 }
 
+export interface GitReviewBranchCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly committedAt: string;
+  /** Named by the commit's trailer, not yet checked against this environment's threads. */
+  readonly threadId?: ThreadId;
+}
+
+export interface GitCommitTrailer {
+  readonly key: string;
+  readonly value: string;
+}
+
 export interface GitCommitOptions {
   readonly timeoutMs?: number;
   readonly progress?: GitCommitProgress;
   /** Fails, committing and staging nothing, when the checkout is on another branch. */
   readonly expectedBranch?: string;
+  readonly trailers?: ReadonlyArray<GitCommitTrailer>;
   readonly stage?: {
     readonly filePaths?: readonly string[];
     /** The caller has not run `prepareCommitContext`, so an empty result must keep the index. */
@@ -552,7 +565,10 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<GitRangeContext, GitCommandError>;
     readonly getReviewBranchCommits: (
       input: ReviewBranchCommitsInput,
-    ) => Effect.Effect<ReviewBranchCommitsResult, GitCommandError>;
+    ) => Effect.Effect<
+      { readonly commits: ReadonlyArray<GitReviewBranchCommit>; readonly truncated: boolean },
+      GitCommandError
+    >;
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;

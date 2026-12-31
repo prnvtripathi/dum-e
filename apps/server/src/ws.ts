@@ -15,6 +15,7 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -2165,6 +2166,7 @@ export const runGitStackedActionStream = (
     readonly refreshStatus: (cwd: string) => Effect.Effect<void>;
     readonly beforeCheckout: Effect.Effect<void, GitManagerServiceError>;
     readonly onSuccess: (result: GitRunStackedActionResult) => Effect.Effect<void>;
+    readonly omitCommitThread?: boolean;
   },
 ) =>
   Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
@@ -2176,6 +2178,7 @@ export const runGitStackedActionStream = (
         },
         // Checked once the branch name is ready: preparing it can take a while.
         beforeCheckout: deps.beforeCheckout,
+        ...(deps.omitCommitThread ? { omitCommitThread: true } : {}),
       })
       .pipe(
         Effect.tap(deps.onSuccess),
@@ -4693,6 +4696,7 @@ const layerWsRpc = (
                 Effect.map((services) =>
                   runGitStackedActionStream(input, {
                     gitWorkflow,
+                    omitCommitThread: !currentSession.scopes.includes(AuthOrchestrationReadScope),
                     refreshStatus: refreshStatusForCwd,
                     beforeCheckout: assertCheckoutIdle(
                       "GitWorkflowService.runStackedAction",
@@ -4817,7 +4821,10 @@ const layerWsRpc = (
             vcsProvisioning
               .initRepository(input)
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
-          [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
+          [WS_METHODS.reviewGetBranchCommits]: (input) =>
+            review.getBranchCommits(input, {
+              canReadThreads: currentSession.scopes.includes(AuthOrchestrationReadScope),
+            }),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
           [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
           [WS_METHODS.previewResize]: (input) => previewManager.resize(input),

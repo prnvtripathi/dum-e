@@ -34,7 +34,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { trimAsciiWhitespace } from "@dume/contracts/baseSchemas";
+import { ThreadId, trimAsciiWhitespace } from "@dume/contracts/baseSchemas";
 import {
   GitCommandError,
   type GitCommandFailureReason,
@@ -53,6 +53,11 @@ import type {
 import { DUME_PROJECT_FILE_NAME } from "@dume/contracts/dumeProjectFile";
 import { createLegacyTextEncodingDetector } from "@dume/shared/filePreview";
 import { isOriginRefShadowedByLocal, refSearchMatcher } from "@dume/shared/git";
+import {
+  COMMIT_THREAD_TRAILER_KEY,
+  parseCommitThreadTrailerField,
+  appendCommitTrailer,
+} from "@dume/shared/commitThreadTrailer";
 import { unquoteGitPatchPath } from "@dume/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@dume/shared/AgentScope";
 import * as HostProcess from "@dume/shared/HostProcess";
@@ -206,7 +211,7 @@ const REVIEW_BRANCH_COMMIT_LIMIT = 100;
 const REVIEW_BRANCH_SUBJECT_LIMIT = 300;
 const truncateReviewSubject = (subject: string) =>
   graphemePrefix(subject, REVIEW_BRANCH_SUBJECT_LIMIT);
-const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
+const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 160 * 1024;
 // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
 export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
@@ -7022,6 +7027,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           }
           // Staging can take a while, and another client may switch the checkout meanwhile.
           yield* requireExpectedBranch();
+          const finalBody = (options?.trailers ?? []).reduce(
+            (message, trailer) => appendCommitTrailer(message, trailer.key, trailer.value),
+            body,
+          );
           // Git labels the UTF-8 bytes passed to -m with i18n.commitEncoding without converting them.
           const args = [
             ...(selection ? ["-c", "core.abbrev=no"] : []),
@@ -7032,7 +7041,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             "-m",
             subject,
           ];
-          const trimmedBody = body.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+          const trimmedBody = finalBody.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
           if (trimmedBody.length > 0) {
             args.push("-m", trimmedBody);
           }
@@ -8757,7 +8766,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--no-notes",
         "--no-show-signature",
         "--encoding=UTF-8",
-        "--format=%H%x00%s%x00%cI",
+        `--format=%H%x00%s%x00%cI%x00%<(300,ltrunc)%(trailers:key=${COMMIT_THREAD_TRAILER_KEY},valueonly,unfold,separator=%x1f)`,
         `--max-count=${REVIEW_BRANCH_COMMIT_LIMIT + 1}`,
         `${mergeBase}..HEAD`,
       ],
@@ -8771,15 +8780,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     const fields = result.stdout.split("\0");
     const completeFieldCount = fields.length - 1;
-    const commits: Array<{ sha: string; subject: string; committedAt: string }> = [];
+    const commits: Array<GitVcsDriver.GitReviewBranchCommit> = [];
     for (
       let index = 0;
-      index + 2 < completeFieldCount && commits.length <= REVIEW_BRANCH_COMMIT_LIMIT;
-      index += 3
+      index + 3 < completeFieldCount && commits.length <= REVIEW_BRANCH_COMMIT_LIMIT;
+      index += 4
     ) {
       const sha = fields[index];
       const subject = fields[index + 1];
       const committedAt = fields[index + 2];
+      const threadId = parseCommitThreadTrailerField(fields[index + 3] ?? "");
       if (
         !sha ||
         subject === undefined ||
@@ -8788,7 +8798,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ) {
         return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
       }
-      commits.push({ sha, subject: truncateReviewSubject(subject), committedAt });
+      commits.push({
+        sha,
+        subject: truncateReviewSubject(subject),
+        committedAt,
+        ...(threadId === null ? {} : { threadId: ThreadId.make(threadId) }),
+      });
     }
     if (result.stdoutTruncated && commits.length === 0) {
       return yield* reviewCommitError(cwd, "Branch commit metadata exceeds the response limit.");

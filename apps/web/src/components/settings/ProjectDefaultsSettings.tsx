@@ -113,6 +113,15 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const PermissionIcon = runtimeModeConfig[settings.defaultRuntimeMode].icon;
   const mixedWorkspace = useScopedSettingsMixed(["defaultThreadEnvMode"]);
   const mixedAutoPull = useScopedSettingsMixed(["defaultAutoPull"]);
+  const mixedCommitThread = useScopedSettingsMixed(["addThreadToCommits"]);
+  // An older server would drop the setting, so it gets no switch.
+  const commitThreadLinksSupported =
+    targets.length > 0 &&
+    targets.every(
+      (candidate) =>
+        environments.find((environment) => environment.environmentId === candidate.environmentId)
+          ?.serverConfig?.environment.capabilities.commitThreadLinks === true,
+    );
   const mixedAgentCredits = useScopedSettingsMixed(["removeAgentCreditsOnMerge"]);
   const mixedMergeMethod = useScopedSettingsMixed(["pullRequestMergeMethod"]);
   const modelSource = useScopedSettingSource(["defaultModelSelection"]);
@@ -496,6 +505,32 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               />
             }
           />
+          {commitThreadLinksSupported ? (
+            <SettingsRow
+              serverScoped
+              settingKeys={["addThreadToCommits"]}
+              mixed={mixedCommitThread}
+              {...searchableSetting("add-thread-to-commits")}
+              description={gt`Commits made with the commit button end with a Dume-Thread line: the thread ID, agent and model. Anyone who can read the repository can read it.`}
+              resetAction={
+                settings.addThreadToCommits ? (
+                  <SettingResetButton
+                    ariaLabel={gt`Reset adding the thread to commits to default`}
+                    tooltip={gt`Reset to off`}
+                    onClick={() => updateSettings({ addThreadToCommits: false })}
+                  />
+                ) : null
+              }
+              control={
+                <Switch
+                  aria-label={gt`Add the thread to commits`}
+                  mixed={mixedCommitThread}
+                  checked={mixedCommitThread ? false : settings.addThreadToCommits}
+                  onCheckedChange={(enabled) => updateSettings({ addThreadToCommits: enabled })}
+                />
+              }
+            />
+          ) : null}
           <SettingsRow
             serverScoped
             settingKeys={["removeAgentCreditsOnMerge"]}

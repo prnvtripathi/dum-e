@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- builds a throwaway repository.
+import * as NodeChildProcess from "node:child_process";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -5,10 +8,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { EventId, ProjectId } from "@dume/contracts/baseSchemas";
+import { EventId, ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import * as HostProcess from "@dume/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -27,7 +31,11 @@ function layer(input: {
   readonly projectRoots?: ReadonlyArray<string> | "unavailable";
   /** Tracked by the first project. */
   readonly trackedFolders?: ReadonlyArray<string>;
-  readonly threadWorktrees?: ReadonlyArray<{ worktreePath: string; deleted?: boolean }>;
+  readonly threadWorktrees?: ReadonlyArray<{
+    id?: string;
+    worktreePath: string;
+    deleted?: boolean;
+  }>;
 }) {
   const projectRoots = input.projectRoots ?? [];
   const sqlite = SqlitePersistence.layerMemory;
@@ -88,6 +96,7 @@ function layer(input: {
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return ReviewService.layer.pipe(
+    Layer.provide(ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer))),
     Layer.provide(KnownWorkspaces.layer),
     Layer.provide(
       Layer.effectDiscard(
@@ -99,7 +108,7 @@ function layer(input: {
                 thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
                 created_at, updated_at, deleted_at, payload_json
               ) VALUES (
-                ${`thread-${index}`}, 'project-0', 'Thread', 'codex', 'full-access', 'default',
+                ${thread.id ?? `thread-${index}`}, 'project-0', 'Thread', 'codex', 'full-access', 'default',
                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
                 ${thread.deleted ? "2026-01-02T00:00:00.000Z" : null},
                 ${JSON.stringify({ worktreePath: thread.worktreePath })}
@@ -143,6 +152,75 @@ function layer(input: {
 }
 
 describe("ReviewService", () => {
+  it.effect("says whether the thread a commit names is known here", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "dume-review-commits-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "dume-review-base-" });
+      const git = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+          cwd: workspaceRoot,
+        });
+      const commit = (subject: string, trailer?: string) =>
+        git(
+          "commit",
+          "--allow-empty",
+          "-m",
+          subject,
+          ...(trailer === undefined ? [] : ["-m", `Dume-Thread: ${trailer}`]),
+        );
+      git("init", "--initial-branch=main");
+      git("config", "user.name", "Test");
+      git("config", "user.email", "test@example.com");
+      commit("base");
+      git("switch", "--quiet", "-c", "feature");
+      const known = "11111111-1111-4111-8111-111111111111";
+      const gone = "22222222-2222-4222-8222-222222222222";
+      const elsewhere = "33333333-3333-4333-8333-333333333333";
+      commit("none");
+      commit("known", `${known} (claude, claude-opus-5-6)`);
+      commit("gone", gone);
+      commit("elsewhere", `${elsewhere} (codex, custom)`);
+      commit("forged", "import:someone:session (claude, opus)");
+      // By stdin, because Linux refuses one argument this long.
+      NodeChildProcess.execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-F", "-"],
+        { cwd: workspaceRoot, input: `huge\n\nDume-Thread: ${"x".repeat(200_000)}` },
+      );
+
+      const [{ commits }, hidden] = yield* Effect.gen(function* () {
+        const review = yield* ReviewService.ReviewService;
+        const input = { cwd: workspaceRoot, baseRef: "main" };
+        return [
+          yield* review.getBranchCommits(input, { canReadThreads: true }),
+          yield* review.getBranchCommits(input, { canReadThreads: false }),
+        ] as const;
+      }).pipe(
+        Effect.provide(
+          layer({
+            workspaceRoot,
+            baseDir,
+            threadWorktrees: [
+              { id: known, worktreePath: workspaceRoot },
+              { id: gone, worktreePath: workspaceRoot, deleted: true },
+            ],
+          }),
+        ),
+      );
+
+      assert.deepStrictEqual(Object.fromEntries(commits.map((c) => [c.subject, c.thread])), {
+        huge: undefined,
+        forged: undefined,
+        elsewhere: { id: ThreadId.make(elsewhere), status: "unavailable" },
+        gone: { id: ThreadId.make(gone), status: "deleted" },
+        known: { id: ThreadId.make(known), status: "available" },
+        none: undefined,
+      });
+      assert.isTrue(hidden.commits.every((c) => c.thread === undefined));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("rejects diff preview cwd outside the configured workspace roots", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

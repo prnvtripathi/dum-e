@@ -6,6 +6,7 @@
     "./directoryEntries": "./src/directoryEntries.ts",
     "./png": "./src/png.ts",
     "./secretPatterns": "./src/secretPatterns.ts",
+    "./commitThreadTrailer": "./src/commitThreadTrailer.ts",
     "./pullRequestAnchor": "./src/pullRequestAnchor.ts",
     "./pullRequestArtifact": "./src/pullRequestArtifact.ts",
     "./changedFileKind": "./src/changedFileKind.ts",

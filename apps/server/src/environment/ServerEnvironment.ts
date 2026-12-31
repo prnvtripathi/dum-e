@@ -235,6 +235,7 @@ export const make = Effect.gen(function* () {
       issueLinkedThreads: true,
       gitHubIssueSummaries: true,
       reviewFileGroups: true,
+      commitThreadLinks: true,
       sideChats: true,
       threadPreviews: true,
       vcsBranchStatus: true,
