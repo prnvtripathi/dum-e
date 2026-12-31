@@ -88,6 +88,10 @@ dume workflow store set <key> '<json>'
 - **Webhooks**: Run `dume workflow hooks` to get each hook's secret path (prepend your server URL). Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
 - **Issues & PRs**: Triggers automatically on new issues or PRs via **Settings → Source control & issues** (polled ~every minute; only items opened after the workflow first loads).
 
+## Keep a run within your limits
+
+A step can call `quota.check` before an agent turn, with a cap for the 5-hour limit and one for weekly and monthly limits. It answers no, with a reason, when a cap is reached, when Dum-E cannot read the limits, or when the account would be billed: an API key, extra usage, or credits. Turn those off at the provider to run overnight on your plan alone. Only Claude and Codex instances can pass.
+
 ## Follow runs, agent threads, and failures
 
 Open **Open workflows** from the command palette. **Needs you** lists the questions waiting on you and moves to the next one once you answer; **All runs** lists recent runs, along with any older ones that still need you. Either way, pick a run to answer its question right there (press a number, then Enter), open its linked issue or pull request with L, read its steps and agent threads, or resume or cancel it. J and K move through the list.

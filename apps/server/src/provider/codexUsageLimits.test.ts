@@ -13,6 +13,15 @@ import {
 const checkedAt = "2026-07-18T10:00:00.000Z";
 
 describe("codexRateLimitsToLimits", () => {
+  it("says when the account has credits to spend past its plan", () => {
+    const paid = (credits: { hasCredits: boolean; unlimited: boolean }) =>
+      codexRateLimitsToLimits({ checkedAt, snapshot: { limitId: "codex", credits } }).paidUsage;
+
+    expect(paid({ hasCredits: true, unlimited: false })).toBe(true);
+    expect(paid({ hasCredits: false, unlimited: true })).toBe(true);
+    expect(paid({ hasCredits: false, unlimited: false })).toBeUndefined();
+  });
+
   it("keeps a seat-based workspace with a zero credit cap usable while its plan windows have room", () => {
     const usageLimits = codexRateLimitsToLimits({
       checkedAt,
