@@ -336,6 +336,24 @@ it.effect("dume_mcp_server_update sets how a command server starts, in its own s
   }).pipe(Effect.provide(layerEnvironment())),
 );
 
+it.effect("dume_environment_preferences_update cannot change the deny list", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    yield* toolkit
+      .handle("dume_environment_preferences_update", {
+        environmentName: "renamed",
+        // The tool has no such field; an agent could still send it.
+        denyList: { "force-push": false },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    const saved = yield* settings.getSettings;
+    expect(saved.environmentName).toBe("renamed");
+    expect(saved.denyList["force-push"]).toBe(true);
+  }).pipe(Effect.provide(layerEnvironment())),
+);
+
 it("preferences cuts writing-style instructions at a whole grapheme", () => {
   const view = (customInstructions: string) =>
     EnvironmentHandlers.preferences({

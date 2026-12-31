@@ -2244,6 +2244,66 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("blocks deny-listed tool calls in every mode, for subagents and after a switch", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const h = yield* makeClaudeHarness();
+      const call = (tool_name: string, tool_input: unknown, agent_id?: string) => {
+        const hooks = (h.claude.latestOptions()?.hooks?.PreToolUse ?? []).flatMap(
+          (matcher) => matcher.hooks,
+        );
+        assert.lengthOf(hooks, 1);
+        return Effect.promise(async (signal) => {
+          const output = await hooks[0]!(
+            {
+              hook_event_name: "PreToolUse",
+              session_id: NATIVE_SESSION,
+              transcript_path: "/tmp/transcript.jsonl",
+              cwd: "/workspace",
+              tool_name,
+              tool_input,
+              tool_use_id: "tool-1",
+              ...(agent_id === undefined ? {} : { agent_id }),
+            },
+            "tool-1",
+            { signal },
+          );
+          return "hookSpecificOutput" in output &&
+            output.hookSpecificOutput?.hookEventName === "PreToolUse"
+            ? output.hookSpecificOutput
+            : output;
+        });
+      };
+      const forcePush = { command: "git push --force origin feature/x" };
+      const denied = { permissionDecision: "deny" as const };
+
+      for (const runtimeMode of ["full-access", "auto", "approval-required"] as const) {
+        yield* h.startTurn("Push.", { runtimePolicy: { runtimeMode } });
+        assert.include(yield* call("Bash", forcePush), denied, runtimeMode);
+        yield* h.finishTurn();
+      }
+      yield* h.startTurn("Plan a push.", { runtimePolicy: { interactionMode: "plan" } });
+      assert.include(yield* call("Bash", forcePush), denied, "plan");
+      assert.include(yield* call("Bash", forcePush, "subagent-1"), denied);
+      for (const [tool, input] of [
+        ["Read", { file_path: "/workspace/.env" }],
+        ["Grep", { pattern: "KEY", glob: ".env*" }],
+        ["Write", { file_path: "/workspace/AGENTS.md" }],
+        ["Edit", { file_path: "/workspace/CLAUDE.md" }],
+        ["NotebookEdit", { notebook_path: "/workspace/.claude/hooks/a.ipynb" }],
+      ] as const) {
+        assert.include(yield* call(tool, input), denied, tool);
+      }
+      // Silent, never "allow": the mode keeps asking as before.
+      assert.deepEqual(yield* call("Bash", { command: "git status" }), {});
+      assert.deepEqual(yield* call("Read", { file_path: "/workspace/.env.example" }), {});
+
+      yield* settings.updateSettings({ denyList: { "force-push": false } });
+      assert.deepEqual(yield* call("Bash", forcePush), {});
+      assert.include(yield* call("Read", { file_path: "/workspace/.env" }), denied);
+    }).pipe(Effect.provide(Layer.merge(layerAdapterTest, ServerSettings.layerTest()))),
+  );
+
   it.effect("asks before restricted Full access tools and follows policy across turns", () =>
     Effect.gen(function* () {
       const resolveCalls: Array<Parameters<typeof ClaudeSdk.resolveSettings>[0]> = [];
