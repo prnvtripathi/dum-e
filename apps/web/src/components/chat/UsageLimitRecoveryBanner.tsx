@@ -37,6 +37,7 @@ type RecoveryProps = {
   timestampFormat: TimestampFormat;
   resetPassed?: boolean;
   displayPassed?: boolean;
+  workflowDone?: boolean;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
 };
 
@@ -44,6 +45,13 @@ function parseEpochMs(isoDate: string | null): number | null {
   if (isoDate === null) return null;
   const parsed = Date.parse(isoDate);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** When the workflow waiting out this run's limit continues the thread. */
+function workflowResumeAt(props: RecoveryProps | null): string | null {
+  return props?.recovery?.runId === props?.runId
+    ? (props?.recovery?.workflowResumeAt ?? null)
+    : null;
 }
 
 function limitRecoveryScheduleState(
@@ -81,9 +89,13 @@ export function useUsageLimitRecoveryBannerItem(
   const resolve = providedResolve ?? currentMessages;
   const displayAt = props === null ? null : limitRecoveryScheduleState(props).displayAt;
   const resetPassed = useDeadlinePassed(props === null ? null : parseEpochMs(props.resetAt));
+  const workflowDone = useDeadlinePassed(parseEpochMs(workflowResumeAt(props)));
   const displayPassed = useDeadlinePassed(parseEpochMs(displayAt));
   if (props === null) return null;
-  return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed }, resolve);
+  return usageLimitRecoveryBannerItem(
+    { ...props, resetPassed, displayPassed, workflowDone },
+    resolve,
+  );
 }
 
 function usageLimitRecoveryBannerItem(
@@ -98,7 +110,13 @@ function usageLimitRecoveryBannerItem(
   const displayPassed = props.displayPassed ?? (displayAtMs !== null && displayAtMs <= Date.now());
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
-  const recoveryActions = canSchedule ? (
+  const heldUntil = workflowResumeAt(props);
+  // While its workflow waits, the thread is not the person's to resume.
+  const held =
+    heldUntil !== null && !(props.workflowDone ?? Date.parse(heldUntil) <= Date.now())
+      ? heldUntil
+      : null;
+  const recoveryActions = canSchedule && held === null ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
   const resumesUpcoming = resumes && !displayPassed;
@@ -107,7 +125,11 @@ function usageLimitRecoveryBannerItem(
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
   const resetDescription =
-    props.isRetry && displayPassed
+    held !== null
+      ? resolve(
+          msg`Its workflow continues it at ${{ time: formatUpcomingTimestamp(held, timestampFormat, undefined, undefined, resolve) }}`,
+        )
+      : props.isRetry && displayPassed
       ? resolve(msg("Waiting to retry"))
       : formattedTime !== null
         ? resumesUpcoming

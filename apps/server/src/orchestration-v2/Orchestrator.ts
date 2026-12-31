@@ -6357,6 +6357,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The thread is settled. Un-settle it to resume at the reset.",
         });
       }
+      const held = thread.limitRecovery;
+      if (
+        command.limitRecovery.workflowResumeAt === undefined &&
+        held?.runId === command.limitRecovery.runId &&
+        held.workflowResumeAt !== undefined &&
+        Date.parse(held.workflowResumeAt) > DateTime.toEpochMillis(now)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Its workflow continues this thread at ${held.workflowResumeAt}.`,
+        });
+      }
       if (
         !Number.isFinite(resetMs) ||
         thread.archivedAt !== null ||
@@ -6642,7 +6655,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : command.limitRecovery === null
                 ? null
                 : {
-                    ...command.limitRecovery,
+                    runId: command.limitRecovery.runId,
+                    resetAt: command.limitRecovery.resetAt,
+                    // Kept when a workflow lets go, so nothing sends on its own afterwards.
+                    ...(command.limitRecovery.workflowResumeAt === undefined
+                      ? {}
+                      : {
+                          workflowResumeAt:
+                            command.limitRecovery.workflowResumeAt ??
+                            DateTime.formatIso(now),
+                        }),
                     autoResume:
                       command.limitRecovery.autoResume ?? previousRecovery?.autoResume ?? false,
                     snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,

@@ -533,6 +533,8 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   resetAt: IsoDateTime,
   autoResume: Schema.Boolean,
   snooze: Schema.optional(Schema.Boolean),
+  /** A workflow step is waiting out this limit and continues the thread then; nothing else may. */
+  workflowResumeAt: Schema.optional(IsoDateTime),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
@@ -541,6 +543,8 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
   resetAt: IsoDateTime,
   autoResume: Schema.optional(Schema.Boolean),
   snooze: Schema.optional(Schema.Boolean),
+  /** Set by the server for a workflow's wait; null when its run stops waiting. */
+  workflowResumeAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 }).check(
   Schema.makeFilter(
     (update) =>

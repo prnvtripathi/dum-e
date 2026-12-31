@@ -66,6 +66,8 @@ export const AgentResult = Schema.Struct({
   output: Schema.optional(Schema.Json),
   /** The turn failed on a provider usage limit, which a try at once only meets again. */
   usageLimited: Schema.optional(Schema.Boolean),
+  /** When that limit resets, when the provider said and it was after the turn ended. */
+  resetAt: Schema.optional(Schema.String),
   /** The model refused the prompt, which the same prompt again only repeats. */
   refused: Schema.optional(Schema.Boolean),
 });
@@ -122,6 +124,11 @@ export class WorkflowAgents extends Context.Service<
       turn: AgentTurn,
       options?: { readonly quiet?: Duration.Duration | undefined },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
+    /**
+     * Mark the turn's thread as waiting until `continuesAt`, so nothing else continues it and it
+     * says so. Best effort, and only here: a linked environment is not told.
+     */
+    readonly holdForLimit: (turn: AgentTurn, continuesAt: string) => Effect.Effect<void>;
     /**
      * Stop whatever the thread is doing, for `reason`, which its thread shows, or because its run
      * was cancelled. `ended` when there was nothing to stop: the turn had already ended.

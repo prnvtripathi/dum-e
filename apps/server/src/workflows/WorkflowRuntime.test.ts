@@ -63,6 +63,7 @@ const makeInMemoryAgents = () => {
           ...(input.environment === undefined ? {} : { environment: input.environment }),
         };
       }),
+    holdForLimit: () => Effect.void,
     result: (started) => Deferred.await(turn(started.turnId)),
     interrupt: (thread) =>
       Effect.suspend(() => {
