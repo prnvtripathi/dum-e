@@ -232,7 +232,7 @@ it.effect("reports what a running server stopped, and fails when something did n
       Effect.flip,
     );
     const output = yield* printed;
-    assert.include(output, "2 threads stopped, 1 message held");
+    assert.include(output, "2 threads stopped, 1 message held, 0 workflows paused");
     assert.include(output, "thread three: did not answer");
     assert.include(error.message, "not everything stopped");
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

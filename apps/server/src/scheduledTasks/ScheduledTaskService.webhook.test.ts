@@ -20,6 +20,7 @@ import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
@@ -85,6 +86,7 @@ const withService = <A, E>(
     readonly launches: Queue.Queue<LaunchInput>;
     readonly sql: SqlClient.SqlClient;
     readonly secretsByRef: Map<string, string>;
+    readonly runGate: RunGate.RunGate["Service"];
   }) => Effect.Effect<A, E, never>,
   options: {
     readonly failLaunches?: { remaining: number };
@@ -148,7 +150,8 @@ const withService = <A, E>(
     return yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
-      return yield* body({ service, launches, sql, secretsByRef });
+      const runGate = yield* RunGate.RunGate;
+      return yield* body({ service, launches, sql, secretsByRef, runGate });
     }).pipe(Effect.provide(Layer.fresh(serviceLayer)));
   });
 
@@ -801,6 +804,42 @@ it.effect("checks filters after the signature and max age, and runs only matchin
         [true, "Filter 1 (headers.x-github-event) did not match."],
         [true, "Filter 2 (body.action) did not match."],
       ]);
+    }),
+  ),
+);
+
+it.effect("refuses deliveries while everything is stopped and drops the ones it held", () =>
+  withService(({ service, launches, runGate }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          schedule: {
+            type: "webhook",
+            dedupe: { coalesceKey: "{{headers.content-type}}", coalesceWindowSeconds: 10 },
+          },
+        }),
+      );
+      assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "accepted");
+
+      yield* runGate.stop("test");
+      assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "stopped");
+      // Released before the held delivery was due: it still does not run.
+      yield* runGate.release;
+      yield* TestClock.adjust("1 minute");
+
+      assert.equal(yield* Queue.size(launches), 0);
+      const { deliveries } = yield* service.listWebhookDeliveries({
+        id: task.id,
+        acceptAnyOutcome: true,
+      });
+      assert.deepEqual(
+        deliveries.map((delivery) => delivery.outcome),
+        ["dispatch_failed", "dispatch_failed"],
+      );
+
+      assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "accepted");
+      yield* TestClock.adjust("1 minute");
+      yield* Queue.take(launches);
     }),
   ),
 );

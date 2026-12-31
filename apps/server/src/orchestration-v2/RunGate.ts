@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
@@ -176,14 +177,14 @@ export const make = Effect.gen(function* () {
           // In force even when it cannot be saved: a failing disk must not keep agents running.
           stopCount += 1;
           yield* SubscriptionRef.set(state, stop);
-          yield* save(stop).pipe(
-            Effect.ensuring(runHooks),
-            Effect.catchCause(
-              failed(
-                "Everything is stopped, but the stop could not be saved, so a restart would release it.",
-              ),
-            ),
-          );
+          const saved = yield* Effect.exit(save(stop));
+          // Run even when the save failed: the stop is in force either way.
+          yield* runHooks;
+          if (Exit.isFailure(saved)) {
+            return yield* failed(
+              "Everything is stopped, but the stop could not be saved, so a restart would release it.",
+            )(saved.cause);
+          }
           return stop;
         }),
       );

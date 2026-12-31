@@ -1121,6 +1121,23 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
 });
 
 /**
+ * Schedule triggers that came due while everything was stopped are missed, not caught up. A
+ * forgotten one starts no run and takes its next slot from now.
+ */
+export const skipMissedSchedules = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    DELETE FROM workflow_triggers
+    WHERE (trigger_id LIKE '%/every:%' OR trigger_id LIKE '%/daily:%')
+      AND next_at <= ${DateTime.formatIso(yield* DateTime.now)}
+  `;
+}).pipe(
+  Effect.catch((cause) =>
+    Effect.logError("Could not skip the workflow runs missed while stopped", { cause }),
+  ),
+);
+
+/**
  * The workflow service for this server, and its definition files: those in the `workflows`
  * folder of the Dum-E home, or wherever `DUME_WORKFLOWS` points instead. A file that does not
  * load is reported and never stops the server. Nothing runs until `workflowsEnabled` is on.
@@ -1165,17 +1182,7 @@ export const layer = Layer.effectContext(
       if ((yield* runGate.current) !== null) stopSeen = true;
       else if (stopSeen) {
         stopSeen = false;
-        // Schedule triggers that came due while stopped are missed, not caught up. A forgotten
-        // one starts no run and takes its next slot from now.
-        yield* sql`
-          DELETE FROM workflow_triggers
-          WHERE (trigger_id LIKE '%/every:%' OR trigger_id LIKE '%/daily:%')
-            AND next_at <= ${DateTime.formatIso(yield* DateTime.now)}
-        `.pipe(
-          Effect.catch((cause) =>
-            Effect.logError("Could not skip the workflow runs missed while stopped", { cause }),
-          ),
-        );
+        yield* skipMissedSchedules.pipe(Effect.provideService(SqlClient.SqlClient, sql));
       }
       yield* gated.turn(yield* enabled);
     });

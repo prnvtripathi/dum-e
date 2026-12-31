@@ -22,6 +22,7 @@ import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -455,5 +456,71 @@ it.effect("a gate that fails after the clock steps back does not reopen its slot
         DateTime.formatIso(DateTime.toUtc(DateTime.add(slot, { days: 1 }))),
       );
     }).pipe(Effect.provide(gatedLayer));
+  }),
+);
+
+it.effect("misses what came due while everything is stopped, and goes on from the next slot", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    let gateRuns = 0;
+    let hangs = false;
+    const gateStarted = yield* Deferred.make<void>();
+    const launches = yield* Queue.unbounded<string>();
+    const layer = makeScheduledTaskServiceLayer({
+      decorateLaunch: (real) => ({
+        ...real,
+        isNonGitProject: () => Effect.succeed(false),
+        launch: (launch) =>
+          Queue.offer(launches, launch.title).pipe(
+            Effect.as(makeStubLaunchResult(ThreadId.make("thread-stopped"), launch)),
+          ),
+      }),
+      processRunner: {
+        run: () =>
+          Effect.suspend(() => {
+            gateRuns += 1;
+            return hangs
+              ? Deferred.succeed(gateStarted, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed(processRunOutput(0));
+          }),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const runGate = yield* RunGate.RunGate;
+      yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          gateScript: "test -f ready",
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo" },
+          schedule: { type: "interval", everyMs: 60_000 },
+        }),
+      );
+      const task = Effect.map(service.list(), (listed) => listed.tasks[0]!);
+
+      yield* runGate.stop("test");
+      yield* TestClock.adjust("2 minutes");
+      expect(gateRuns).toBe(0);
+      expect(yield* Queue.size(launches)).toBe(0);
+      expect((yield* task).lastRunError).toContain("everything was stopped");
+
+      yield* runGate.release;
+      expect(yield* Queue.size(launches)).toBe(0);
+      yield* TestClock.adjust("66 seconds");
+      yield* Queue.take(launches);
+      expect(gateRuns).toBe(1);
+
+      // A gate script running at the stop is ended, and its slot is missed too.
+      hangs = true;
+      yield* TestClock.adjust("66 seconds");
+      yield* Deferred.await(gateStarted);
+      yield* runGate.stop("test");
+      yield* runGate.release;
+      yield* service.subscribeList().pipe(
+        Stream.filter(({ tasks }) => tasks[0]?.lastRunError?.includes("stopped") === true),
+        Stream.runHead,
+      );
+      expect(yield* Queue.size(launches)).toBe(0);
+    }).pipe(Effect.provide(layer));
   }),
 );
