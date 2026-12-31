@@ -25,7 +25,7 @@ export class AgentShellReleaseError extends Schema.TaggedError<AgentShellRelease
   {},
 ) {
   override get message(): string {
-    return "The stop was not released: this shell belongs to a Dum-E thread on this server, and agents may not release it. Release it from the Dum-E app, or run this command in a terminal outside Dum-E.";
+    return "The stop was not released: this shell belongs to a Dum-E thread on this server, and agents may not release it. A person can run this command in a terminal outside Dum-E.";
   }
 
   override get [CliError.userMessage]() {

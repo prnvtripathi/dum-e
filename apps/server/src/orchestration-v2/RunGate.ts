@@ -34,7 +34,7 @@ export function findRunRefusal(cause: unknown): RunRefusedError | undefined {
 }
 
 const RELEASE_HINT =
-  "Nothing can start until a person releases the stop, in the Dum-E app or with `dume stop-all --release` in a terminal outside Dum-E.";
+  "Nothing can start until a person releases the stop with `dume stop-all --release` in a terminal outside Dum-E.";
 
 const stopRefusalDetail = (stop: RunStop): string =>
   stop.unreadable === true
