@@ -1018,6 +1018,16 @@ interface FailedCommit {
 // Outlives the control, which unmounts when you open a thread in another folder.
 const failedCommits = new Map<string, FailedCommit>();
 
+// The "push stopped" toast of each checkout, so there is one at most and a later push ends it.
+const stoppedPushToasts = new Map<string, ReturnType<typeof toastManager.add>>();
+
+function closeStoppedPushToast(checkout: string) {
+  const toastId = stoppedPushToasts.get(checkout);
+  if (toastId === undefined) return;
+  stoppedPushToasts.delete(checkout);
+  toastManager.close(toastId);
+}
+
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
   const checkoutKey = JSON.stringify([
@@ -1267,6 +1277,8 @@ function CheckoutGitActionsControl({
     ),
   );
 
+  const checkoutKey = `${activeEnvironmentId}:${gitCwd}`;
+
   async function runGitActionWithToast({
     action,
     commitMessage,
@@ -1382,7 +1394,8 @@ function CheckoutGitActionsControl({
         });
       }
       const errorToastTiming = resolveGitActionResultToastTiming("error");
-      toastManager.add(
+      if (scan) closeStoppedPushToast(checkoutKey);
+      const toastId = toastManager.add(
         stackedThreadToast({
           type: "error",
           // Kept beside the dialog: the dialog goes with this row, the toast stays.
@@ -1395,10 +1408,12 @@ function CheckoutGitActionsControl({
           ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
         }),
       );
+      if (scan) stoppedPushToasts.set(checkoutKey, toastId);
       return false;
     }
 
     const actionResult = result.value;
+    if (actionResult.push.status !== "skipped_not_requested") closeStoppedPushToast(checkoutKey);
     if (actionResult.commit.status === "created") {
       failedCommits.delete(failedCommitKey);
       setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
@@ -1427,6 +1442,7 @@ function CheckoutGitActionsControl({
     if (!stoppedPush?.scan.approval) return;
     const { scan, action, expectedBranch } = stoppedPush;
     setStoppedPush(null);
+    closeStoppedPushToast(checkoutKey);
     void runGitActionWithToast({
       action,
       approvedSecrets: scan.approval!,

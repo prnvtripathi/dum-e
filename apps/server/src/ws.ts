@@ -162,6 +162,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
+import * as DenyList from "./denyList/DenyList.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -3318,6 +3319,7 @@ const layerWsRpc = (
         const usage = yield* UsageService.UsageService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+        const denyList = yield* DenyList.DenyList;
         const repositoryIdentityResolver =
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
@@ -4434,6 +4436,21 @@ const layerWsRpc = (
           [WS_METHODS.projectCloneRetry]: (input) =>
             projectCloneTracker.retry(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
           [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
+          [WS_METHODS.subscribeDenyListStatus]: () =>
+            denyList.statusStream(
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const changes = yield* providerInstances.subscribeChanges;
+                  return Stream.concat(
+                    Stream.make(undefined),
+                    Stream.fromSubscription(changes),
+                  ).pipe(
+                    Stream.mapEffect(() => providerInstances.listInstances),
+                    Stream.map((instances) => instances.filter((instance) => instance.enabled)),
+                  );
+                }),
+              ),
+            ),
           [WS_METHODS.sourceControlPublishRepository]: (input) =>
             sourceControlRepositories.publishRepository(input).pipe(
               // A failed push still leaves the new remote added.

@@ -75,7 +75,12 @@ import { indexRefreshCopyPath, removeIndexRefreshCopy } from "./gitIndexRefreshC
 import { EXCLUDE_NUL_FILES, isNulFile, isNulFileFailure } from "./gitNulFiles.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { PushScanFailed, pushSecretsMessage, scanPush } from "./pushSecretScan.ts";
+import {
+  fullScanConfigKey,
+  PushScanFailed,
+  pushSecretsMessage,
+  scanPush,
+} from "./pushSecretScan.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { decodeUtf16, utf16ReviewDiff } from "./utf16ReviewDiff.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
@@ -2057,7 +2062,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
       Effect.catchDefect(() => Effect.fail(failed("The scan stopped unexpectedly."))),
     );
-    if (scanned._tag === "push") return scanned.args;
+    if (scanned._tag === "push") return scanned;
     return yield* new GitCommandError({
       ...gitCommandContext(input),
       reason: "push_secrets_found",
@@ -2108,12 +2113,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const serverEnv = { ...baseEnv, ...serverGitConfigEnv(baseEnv, hostPlatform) };
         // Before the hooks are read again, which stays the last step. The scan is not traced, or
         // the push's hook progress would see its sessions.
-        const gitArgs = input.pushes
+        const scanned = input.pushes
           ? yield* scanBeforePush(commandInput, {
               ...untracedEnv,
               ...serverGitConfigEnv(untracedEnv, hostPlatform),
             })
-          : commandInput.args;
+          : null;
+        const gitArgs = scanned?.args ?? commandInput.args;
         if (input.pushes) yield* input.progress?.onSecretsChecked?.() ?? Effect.void;
         const limits = yield* hookLimits(input);
         // Git reads these from the environment since 2.31, well before it had configured hooks.
@@ -2255,6 +2261,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             stdoutLength: stdout.text.length,
             stderrLength: stderr.text.length,
           });
+        }
+
+        if (exitCode === 0 && scanned?.fullScanKey) {
+          // The push has happened: a mark left behind only means the next one is read in full too.
+          yield* executeGitWithStableDiagnostics(
+            "GitVcsDriver.clearFullScanMark",
+            commandInput.cwd,
+            ["config", "--local", "--unset-all", scanned.fullScanKey],
+            { writesSharedConfig: true },
+          ).pipe(retryWhileConfigLocked, Effect.ignore);
         }
 
         return {
@@ -4199,6 +4215,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const ensureRemote: GitVcsDriver.GitVcsDriver["Service"]["ensureRemote"] = Effect.fn(
     "ensureRemote",
   )(function* (input) {
+    const remoteName = yield* findOrAddRemote(input);
+    // The publish that asked for this must not push if the mark cannot be kept.
+    if (input.newRepository) {
+      yield* writeConfigValue({
+        cwd: input.cwd,
+        key: fullScanConfigKey(remoteName),
+        value: "true",
+      });
+    }
+    return remoteName;
+  });
+
+  const findOrAddRemote = Effect.fn("findOrAddRemote")(function* (input: {
+    readonly cwd: string;
+    readonly preferredName: string;
+    readonly url: string;
+  }) {
     const preferredName = sanitizeRemoteName(input.preferredName);
     const normalizedTargetUrl = sourceControlDefinitions.repositoryKeyFromRemote(input.url);
     const listRemoteFetchUrls = runGitStdout(
@@ -7569,13 +7602,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     const plain = yield* readPlainPushDestination(cwd, branch);
     if (!plain) {
+      const nothing = (yield* readConfigValue(cwd, "push.default")) === "nothing";
       return yield* new GitCommandError({
         ...gitCommandContext({
           operation: "GitVcsDriver.pushCurrentBranch",
           cwd,
           args: ["push"],
         }),
-        detail: `Could not tell where Git would push ${branch}. Set its upstream, then push again. Nothing was pushed.`,
+        detail: nothing
+          ? `Git is set to push no branch by default (push.default=nothing). Change that setting, then push ${branch} again. Nothing was pushed.`
+          : `Could not tell where Git would push ${branch}. Set its upstream, then push again. Nothing was pushed.`,
       });
     }
     yield* executeGitWithStableDiagnostics(

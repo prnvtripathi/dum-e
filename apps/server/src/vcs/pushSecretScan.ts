@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 /** More than this and nothing can be approved, since not every match can be shown. */
 const MAX_MATCHES = 100;
@@ -20,6 +21,7 @@ const MAX_FILE_CANDIDATES = 10_000;
 const LINE_PIECE = 64 * 1024;
 const LINE_OVERLAP = 1024;
 const MATCHES_IN_MESSAGE = 20;
+const BINARY_CHECKS_AT_ONCE = 8;
 
 export class PushScanFailed extends Schema.TaggedError<PushScanFailed>()("PushScanFailed", {
   why: Schema.String,
@@ -123,7 +125,7 @@ function makeLogReader(matches: ReturnType<typeof makeMatches>) {
   let path = "";
   // The commit's files by new blob, and the blobs of the file whose header is being read.
   let paths = new Map<string, Array<string>>();
-  let blobs: { readonly parents: ReadonlyArray<string>; readonly blob: string } | undefined;
+  let blobs: Omit<HiddenFile, "commit"> | undefined;
   // Columns of +/- before a hunk line's content: one per parent. 0 outside a hunk.
   let parents = 0;
   let nextLine = 0;
@@ -146,18 +148,22 @@ function makeLogReader(matches: ReturnType<typeof makeMatches>) {
       // `:old-mode new-mode old new status<TAB>path`, with a colon, mode and blob per parent.
       const [meta = "", ...names] = text.split("\t");
       const columns = meta.lastIndexOf(":") + 1;
-      const blob = meta.split(" ")[2 * columns + 1];
-      if (blob === undefined) return;
+      const fields = meta.split(" ");
+      const blob = fields[2 * columns + 1];
+      // A rename or mode change alone has no `index` line to take its name.
+      if (blob === undefined || (columns === 1 && fields[2] === blob)) return;
       const list = paths.get(blob) ?? [];
       list.push(unquotePath(names.at(-1) ?? ""));
       paths.set(blob, list);
     } else if (text.startsWith("index ")) {
       const ids = /^index ([0-9a-f,]+)\.\.([0-9a-f]+)/.exec(text);
-      if (ids) blobs = { parents: ids[1]!.split(","), blob: ids[2]! };
-    } else if (text.startsWith("Binary files ") && blobs && !isNoBlob(blobs.blob)) {
-      const list = paths.get(blobs.blob) ?? [];
+      if (!ids) return;
+      // Files with one blob are listed and printed in the same order.
+      const list = paths.get(ids[2]!) ?? [];
       const name = list.length > 1 ? list.shift()! : (list[0] ?? "");
-      hidden.push({ commit, path: name, ...blobs });
+      blobs = { parents: ids[1]!.split(","), blob: ids[2]!, path: name };
+    } else if (text.startsWith("Binary files ") && blobs && !isNoBlob(blobs.blob)) {
+      hidden.push({ commit, ...blobs });
     } else if (text.startsWith("+++ ") && text !== "+++ /dev/null") {
       // A path with a space in it is followed by a tab.
       path = unquotePath(text.slice(4).replace(/\t$/, "")).slice(2);
@@ -358,20 +364,26 @@ const scanHiddenFiles = Effect.fn("pushSecretScan.scanHiddenFiles")(function* (
     }
     lines.end();
   });
-  for (const file of hidden) {
+  for (const [position, file] of hidden.entries()) {
     if (matches.truncated()) return;
-    let binary = binaryBlobs.get(file.blob);
-    if (binary === undefined) {
-      binary = yield* isBinaryBlob(spawn, file.blob);
-      binaryBlobs.set(file.blob, binary);
+    // Most hidden files are binary, so they are told apart a few at a time, ahead of their turn.
+    if (position % BINARY_CHECKS_AT_ONCE === 0) {
+      const next = hidden.slice(position, position + BINARY_CHECKS_AT_ONCE);
+      yield* Effect.forEach(
+        new Set(next.map((each) => each.blob).filter((blob) => !binaryBlobs.has(blob))),
+        (blob) =>
+          isBinaryBlob(spawn, blob).pipe(Effect.map((binary) => binaryBlobs.set(blob, binary))),
+        { concurrency: "unbounded", discard: true },
+      );
     }
-    if (binary) continue;
+    if (binaryBlobs.get(file.blob)) continue;
     // Added against --text, which overrides every attribute and size limit.
     const diffAgainst = (parent: string) => [
       "--no-replace-objects",
       "diff",
       "--text",
       "--unified=0",
+      "--inter-hunk-context=0",
       "--no-color",
       "--no-ext-diff",
       "--no-textconv",
@@ -425,6 +437,9 @@ function submoduleRecursion(config: string) {
   }
   return mode;
 }
+
+/** Set on a remote that was published to and has yet to take a push. It goes with the remote. */
+export const fullScanConfigKey = (remote: string) => `remote.${remote}.dume-scan-all`;
 
 /**
  * Scans what `args`, a `git push`, would add to its remote. The push to run names the scanned
@@ -483,6 +498,30 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
   }
   const flags = recursion === "on-demand" ? ["--recurse-submodules=check"] : [];
 
+  // A push URL can differ from the fetch URL, change under the same name, and hold a token.
+  const urls = yield* readGit(spawn, ["remote", "get-url", "--push", "--all", remote]);
+  const addresses = (urls.exitCode === 0 ? urls.value : remote).split("\n").map(withoutCredentials);
+
+  // A new repository holds nothing: everything sent there is read until a push to it succeeds.
+  const fullScanKey = fullScanConfigKey(remote);
+  const marked = yield* readGit(spawn, ["config", "--local", "--get", fullScanKey]);
+  if (marked.exitCode !== 0 && marked.exitCode !== 1) {
+    return yield* fail("The repository's settings could not be read.");
+  }
+  const fullScan = marked.exitCode === 0;
+
+  // What this remote was seen to have says nothing about another repository it pushes to.
+  const fetchUrl = yield* readGit(spawn, ["remote", "get-url", remote]);
+  const fetchKey =
+    fetchUrl.exitCode === 0
+      ? sourceControlDefinitions.repositoryKeyFromRemote(fetchUrl.value)
+      : null;
+  const pushesElsewhere =
+    fetchKey !== null &&
+    addresses.some(
+      (address) => sourceControlDefinitions.repositoryKeyFromRemote(address) !== fetchKey,
+    );
+
   // With no branch of this remote known, such as a new fork, what any remote has is skipped.
   const known = yield* readGit(spawn, [
     "for-each-ref",
@@ -491,6 +530,10 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
     `refs/remotes/${remote}/`,
   ]);
   if (known.exitCode !== 0) return yield* fail("The remote's branches could not be read.");
+  const skipped =
+    fullScan || (pushesElsewhere && known.value !== "")
+      ? []
+      : ["--not", known.value === "" ? "--remotes" : `--remotes=${remote}`];
 
   const matches = makeMatches();
   const reader = makeLogReader(matches);
@@ -526,8 +569,7 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       "--encoding=UTF-8",
       "--format=%x00%H%x00%B%x00",
       sha,
-      "--not",
-      known.value === "" ? "--remotes" : `--remotes=${remote}`,
+      ...skipped,
       "--",
     ],
     lines.write,
@@ -544,11 +586,8 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       : destination;
   if (full === "") return yield* fail("The branch to push to could not be read.");
   const args = ["push", ...flags, "--", remote, `${sha}:${full}`];
-  // A push URL can change under the same remote name, and may hold a token.
-  const urls = yield* readGit(spawn, ["remote", "get-url", "--push", "--all", remote]);
-  const addresses = (urls.exitCode === 0 ? urls.value : remote).split("\n").map(withoutCredentials);
-
-  if (matches.found.size === 0) return { _tag: "push" as const, args };
+  const push = { _tag: "push" as const, args, fullScanKey: fullScan ? fullScanKey : null };
+  if (matches.found.size === 0) return push;
   const found = [...matches.found.values()];
   const truncated = matches.truncated();
   const approval = truncated
@@ -564,7 +603,7 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
             .toSorted(),
         ].join("\0\0"),
       );
-  if (approval !== null && approval === input.approved) return { _tag: "push" as const, args };
+  if (approval !== null && approval === input.approved) return push;
   return {
     _tag: "stop" as const,
     scan: {
