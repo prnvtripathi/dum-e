@@ -27,6 +27,7 @@
     "./desktopAppActivation": "./src/desktopAppActivation.ts",
     "./desktopBootstrap": "./src/desktopBootstrap.ts",
     "./desktopBrowser": "./src/desktopBrowser.ts",
+    "./denyList": "./src/denyList.ts",
     "./editor": "./src/editor.ts",
     "./environment": "./src/environment.ts",
     "./environmentHttp": "./src/environmentHttp.ts",
