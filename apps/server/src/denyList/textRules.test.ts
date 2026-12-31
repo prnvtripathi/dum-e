@@ -7,7 +7,13 @@ import { denyTextRules } from "./textRules.ts";
 const folders = { homeDir: "/home/me", stateDir: "/home/me/.dume/userdata" };
 
 /** OpenCode 2.0.28's own matching: `*` and `?`, a trailing ` *` optional, last match wins. */
-function decide(groups: DenyListSettings, action: string, resource: string, where = folders) {
+function decide(
+  groups: DenyListSettings,
+  action: string,
+  resource: string,
+  where = folders,
+  version: "1.x" | "2.x" = "1.x",
+) {
   const match = (pattern: string) => {
     let source = pattern
       .replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -16,7 +22,7 @@ function decide(groups: DenyListSettings, action: string, resource: string, wher
     if (source.endsWith(" .*")) source = `${source.slice(0, -3)}( .*)?`;
     return new RegExp(`^${source}$`, "s").test(resource);
   };
-  const last = denyTextRules(groups, where).findLast(
+  const last = denyTextRules(groups, where, version).findLast(
     (rule) => rule.action === action && match(rule.pattern),
   );
   return last?.effect === "deny" ? "deny" : "allow";
@@ -41,7 +47,6 @@ describe("denyTextRules", () => {
     ["read", ".env.example", "allow"],
     ["read", "/home/me/.ssh/id_ed25519", "deny"],
     ["read", "/home/me/.ssh/id_ed25519.pub", "allow"],
-    ["read", "/home/me/.aws/credentials", "deny"],
     ["read", "/home/me/.dume/userdata/secrets/key.bin", "deny"],
     ["read", "/home/me/.dume/userdata/secrets/files/card", "allow"],
     ["read", "AGENTS.md", "allow"],
@@ -57,6 +62,21 @@ describe("denyTextRules", () => {
     ["shell", "terraform apply -auto-approve -destroy", "deny"],
     ["shell", "sudo terraform destroy", "deny"],
     ["shell", "terraform apply", "allow"],
+    ["shell", "terraform apply -destroy", "deny"],
+    ["shell", "terraform -chdir=infra apply -destroy", "deny"],
+    ["shell", "tofu -chdir=infra apply -auto-approve -destroy", "deny"],
+    ["shell", "terraform apply -target=module.pre-destroy-hook", "allow"],
+    ["shell", "git --no-pager stash push -m main", "allow"],
+    ["shell", "git -c user.name=x stash push -f", "allow"],
+    ["shell", "sudo git -C sub stash push -f", "allow"],
+    ["shell", "sudo git -C sub push -f", "deny"],
+  ])("%s %s", (action, resource, expected) => {
+    for (const version of ["1.x", "2.x"] as const) {
+      expect(decide(ALL, action, resource, folders, version), version).toBe(expected);
+    }
+  });
+
+  it.each([
     // OpenCode 1.x gives paths relative to the Git project: here one in ~/proj.
     ["edit", "../.dume/userdata/settings.json", "deny"],
     ["edit", "../../.dume/userdata/deny-list.json", "deny"],
@@ -79,8 +99,36 @@ describe("denyTextRules", () => {
     ["read", ".npmrc", "allow"],
     ["read", "packages/a/.npmrc", "allow"],
     ["edit", "src/userdata/settings.json", "allow"],
-  ])("%s %s", (action, resource, expected) => {
-    expect(decide(ALL, action, resource)).toBe(expected);
+  ])("in OpenCode 1.x, %s %s", (action, resource, expected) => {
+    expect(decide(ALL, action, resource, folders, "1.x")).toBe(expected);
+  });
+
+  // 2.x names files in the project relative to the session folder, so `../` stays inside it.
+  it.each([
+    ["read", "../../.npmrc", "allow"],
+    ["read", "../.docker/config.json", "allow"],
+    ["edit", "../../userdata/settings.json", "allow"],
+    ["read", "/home/me/.npmrc", "deny"],
+    ["read", "/home/me/.aws/credentials", "deny"],
+    ["read", "/home/me/.aws/sso/cache/a.json", "deny"],
+    ["read", "/home/me/.config/gcloud/legacy_credentials/a/adc.json", "deny"],
+    // A project that is the home folder, and a session in a folder of it.
+    ["edit", ".dume/userdata/settings.json", "deny"],
+    ["edit", "../.dume/userdata/deny-list.json", "deny"],
+    ["read", "../.dume/userdata/secrets/x", "deny"],
+    ["read", "../.dume/userdata/secrets/files/card", "allow"],
+  ])("in OpenCode 2.x, %s %s", (action, resource, expected) => {
+    expect(decide(ALL, action, resource, folders, "2.x")).toBe(expected);
+  });
+
+  it.each([
+    ["root/.npmrc", "deny"],
+    ["../root/.npmrc", "deny"],
+    ["../../.npmrc", "deny"],
+    [".npmrc", "allow"],
+  ])("in OpenCode 1.x with home /root, reads %s: %s", (resource, expected) => {
+    const where = { homeDir: "/root", stateDir: "/root/.dume/userdata" };
+    expect(decide(ALL, "read", resource, where)).toBe(expected);
   });
 
   it.each(["/srv/dume/state", "../../srv/dume/state", "../state", "srv/dume/state"])(

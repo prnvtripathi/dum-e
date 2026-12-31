@@ -104,6 +104,24 @@ describe("DenyList", () => {
     }).pipe(Effect.provide(layer)),
   );
 
+  it.live("does not keep a session that started without the hook as turned off", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const command = denyList.codexHookCommand!;
+      expect(
+        yield* denyList.confirmCodex({
+          instanceId: instance,
+          cwd: "/once",
+          hooks: listing(undefined),
+          withoutHook: true,
+        }),
+      ).toContain("started without it");
+      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
+      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.live("does not take a hook that cannot start for a denial", () =>
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
@@ -135,18 +153,22 @@ describe("DenyList", () => {
     Effect.gen(function* () {
       const denyList = yield* DenyList.DenyList;
       const settings = yield* ServerSettings.ServerSettingsService;
-      expect((yield* denyList.textRules(instance)).length).toBeGreaterThan(0);
+      expect((yield* denyList.textRules(instance, "2.x")).length).toBeGreaterThan(0);
       const status = yield* denyList.status(instance);
       expect(status["force-push"].state).toBe("partly");
       expect(status["protected-branches"]).toMatchObject({
         reason: expect.stringContaining("plain `git push` while on a protected branch"),
       });
 
+      expect(status["credential-files"]).toMatchObject({
+        reason: expect.stringContaining("a session or project in your home folder"),
+      });
+
       const off = Object.fromEntries(
         Object.keys(DEFAULT_SERVER_SETTINGS.denyList).map((group) => [group, false]),
       );
       yield* settings.updateSettings({ denyList: off });
-      expect(yield* denyList.textRules(instance)).toEqual([]);
+      expect(yield* denyList.textRules(instance, "2.x")).toEqual([]);
       expect(
         yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
       ).toBeUndefined();

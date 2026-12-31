@@ -2515,6 +2515,8 @@ export const openCodexAppServerClient: (
   const client = {
     ...(yield* Effect.service(CodexClient.CodexAppServerClient).pipe(Effect.provide(context))),
     watchProgram: watchCodexProgram(handle.pid, fileSystem, spawner),
+    // The launch arguments come back unchanged when the hook could not be added.
+    startedWithoutDenyListHook: input.denyListHookCommand !== undefined && args === launchArgs,
   };
   const jobPids = agentScope.windowsJobPids;
   if (unit === undefined || jobPids === undefined) return client;
@@ -2658,14 +2660,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       denyList.codexHookCommand === undefined
         ? DenyList.CODEX_ON_WINDOWS
         : "Not checked yet. Dum-E checks when a Codex turn starts.";
-    const unchecked = { state: "not-enforced", reason } as const;
-    yield* denyList.report(adapterOptions.instanceId, {
-      "force-push": unchecked,
-      "protected-branches": unchecked,
-      "destroy-infrastructure": unchecked,
-      "credential-files": unchecked,
-      "agent-rules": unchecked,
-    });
+    yield* denyList.report(adapterOptions.instanceId, DenyList.notEnforced(reason));
   }
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
@@ -3638,6 +3633,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             .confirmCodex({
               instanceId: adapterOptions.instanceId,
               cwd,
+              withoutHook: client.startedWithoutDenyListHook === true,
               hooks: client
                 .request("hooks/list", { cwds: [cwd] })
                 .pipe(Effect.timeout("10 seconds")),

@@ -1,7 +1,7 @@
 // The deny list for agents that only match text (OpenCode). The patterns miss variants the matcher
 // catches: a push naming no branch, combined flags, and most shell commands that read or write files.
 import type { DenyListSettings } from "@dume/contracts/denyList";
-import type { DenyTextRule } from "@dume/provider-core/server/ProviderHost";
+import type { DenyTextRule, OpenCodeLine } from "@dume/provider-core/server/ProviderHost";
 
 import { HOME_CREDENTIALS } from "./matcher.ts";
 
@@ -25,8 +25,11 @@ const SHELL: Record<"force-push" | "protected-branches" | "destroy-infrastructur
       `${tool} destroy *`,
       `${tool} -* destroy *`,
     ]),
-    "terraform apply *-destroy*",
-    "tofu apply *-destroy*",
+    // The space keeps a `-target` with "-destroy" in its name from counting.
+    ...["terraform", "tofu"].flatMap((tool) => [
+      `${tool} apply* -destroy*`,
+      `${tool} -* apply* -destroy*`,
+    ]),
     "pulumi down *",
     "kubectl delete *",
     "kubectl -* delete *",
@@ -44,13 +47,16 @@ const SHELL: Record<"force-push" | "protected-branches" | "destroy-infrastructur
   ],
 };
 
-/** `git push …` also matches a stash made from another folder, which pushes nothing. */
-const NOT_A_PUSH = ["git -C * stash push *"];
+/** `git push …` also matches a stash made behind a global option, which pushes nothing. */
+const NOT_A_PUSH = ["-C *", "-c *", "--no-pager"].map((option) => `git ${option} stash push *`);
+
+/** The same command run with `sudo`. */
+const withSudo = (patterns: ReadonlyArray<string>) =>
+  patterns.flatMap((pattern) => [pattern, `sudo ${pattern}`]);
 
 /**
- * OpenCode 2.x names a file outside the session folder by its absolute path. 1.x names it relative
- * to the Git project (`../../…`), or outside one without the leading slash. These are all the 1.x
- * names of `parent/inside`.
+ * OpenCode 1.x names a file relative to the Git project (`../../…`), or outside one without the
+ * leading slash. These are all its names for `parent/inside`.
  */
 function relativeNames(parent: string, inside: string) {
   const folders = parent.split("/").filter(Boolean);
@@ -61,6 +67,13 @@ function relativeNames(parent: string, inside: string) {
     ),
   ];
 }
+
+/** The entries of HOME_CREDENTIALS that are folders, so the files in them are named too. */
+const CREDENTIAL_FOLDERS = [".aws/sso", ".aws/cli/cache", ".config/gcloud/legacy_credentials"];
+const HOME_CREDENTIAL_NAMES = [
+  ...HOME_CREDENTIALS,
+  ...CREDENTIAL_FOLDERS.map((folder) => `${folder}/*`),
+];
 
 /** A name at the top of the session folder or anywhere below it. */
 const anywhere = (name: string) => [name, `*/${name}`];
@@ -102,6 +115,7 @@ const SSH_READABLE = ["*.pub", "config", "known_hosts", "authorized_keys"].map(
 export function denyTextRules(
   groups: DenyListSettings,
   folders: { readonly homeDir: string; readonly stateDir: string },
+  opencode: OpenCodeLine,
 ): ReadonlyArray<DenyTextRule> {
   const home = folders.homeDir.replaceAll("\\", "/");
   const state = folders.stateDir.replaceAll("\\", "/");
@@ -114,25 +128,28 @@ export function denyTextRules(
   const credentials = groups["credential-files"];
   const parent = state.slice(0, state.lastIndexOf("/"));
   const folder = state.slice(parent.length + 1);
+  /**
+   * 2.x names a file in the session's project relative to the session folder, so `../` stays inside
+   * the project, and any other file by its absolute path.
+   */
+  const credential = (name: string) =>
+    opencode === "1.x" ? relativeNames(home, name) : [`${home}/${name}`];
   /** A file of Dum-E's, however OpenCode may name it. */
-  const own = (file: string) => [
-    `${state}/${file}`,
-    ...relativeNames(parent, `${folder}/${file}`),
+  const own = (file: string) => {
     // From a project that is the home folder. A state folder elsewhere has no such name.
-    ...(state.startsWith(`${home}/`) ? [`${state.slice(home.length + 1)}/${file}`] : []),
-  ];
+    const inHome = state.startsWith(`${home}/`) ? `${state.slice(home.length + 1)}/${file}` : null;
+    return [
+      `${state}/${file}`,
+      ...(opencode === "1.x" ? relativeNames(parent, `${folder}/${file}`) : []),
+      ...(inHome === null ? [] : [inHome, ...(opencode === "2.x" ? [`*../${inHome}`] : [])]),
+    ];
+  };
   return [
     ...(["force-push", "protected-branches", "destroy-infrastructure"] as const).flatMap((group) =>
-      groups[group]
-        ? rules(
-            "shell",
-            "deny",
-            SHELL[group].flatMap((pattern) => [pattern, `sudo ${pattern}`]),
-          )
-        : [],
+      groups[group] ? rules("shell", "deny", withSudo(SHELL[group])) : [],
     ),
     ...(groups["force-push"] || groups["protected-branches"]
-      ? rules("shell", "except", NOT_A_PUSH)
+      ? rules("shell", "except", withSudo(NOT_A_PUSH))
       : []),
     ...(credentials
       ? rules("read", "deny", [
@@ -141,10 +158,7 @@ export function denyTextRules(
           "*.credentials.json",
           "*.codex*/auth.json",
           "*opencode/auth.json",
-          ...HOME_CREDENTIALS.flatMap((entry) => [entry, `${entry}/*`]).flatMap((entry) => [
-            `${home}/${entry}`,
-            ...relativeNames(home, entry),
-          ]),
+          ...HOME_CREDENTIAL_NAMES.flatMap(credential),
           ...own("secrets/*"),
         ])
       : []),

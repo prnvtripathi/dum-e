@@ -33,6 +33,9 @@ export interface ProviderCredentials {
  * A deny list rule for agents that only match text, in `*` and `?` wildcards. The last matching rule
  * wins, so each `except` follows every `deny`; it gives back whatever the mode allowed.
  */
+/** The two OpenCode lines name files differently in permission rules. */
+export type OpenCodeLine = "1.x" | "2.x";
+
 export interface DenyTextRule {
   readonly action: "shell" | "read" | "edit";
   readonly pattern: string;
@@ -79,6 +82,7 @@ export class ProviderHost extends Context.Service<
       /** The rules for the groups now on. Asking marks the instance as partly covered. */
       readonly textRules: (
         instanceId: ProviderInstanceId,
+        opencode: OpenCodeLine,
       ) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
     };
     /** A driver declares its minimum version in the policy and asks here, not in a constant. */

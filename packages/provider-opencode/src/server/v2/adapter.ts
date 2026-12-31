@@ -5467,7 +5467,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             .filter((name) => !mcpServers.includes(name)),
           disabledSkills: tools?.disabledSkills ?? [],
         },
-        host.denyList === undefined ? [] : yield* host.denyList.textRules(instanceId),
+        host.denyList === undefined ? [] : yield* host.denyList.textRules(instanceId, "2.x"),
       );
     });
 

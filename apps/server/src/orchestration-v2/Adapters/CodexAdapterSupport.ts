@@ -150,6 +150,8 @@ export interface CodexAppServerClientFactoryShape {
       readonly windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>;
       /** Remembers the running program's file. The inner effect tells whether it is gone since. */
       readonly watchProgram?: Effect.Effect<Effect.Effect<boolean>>;
+      /** Dum-E's deny list hook was asked for and this app-server runs without it. */
+      readonly startedWithoutDenyListHook?: boolean;
     },
     ProviderAdapter.ProviderAdapterOpenSessionError,
     Scope.Scope

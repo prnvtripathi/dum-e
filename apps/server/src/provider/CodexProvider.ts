@@ -800,8 +800,8 @@ const stopCodexAfterStartupWork = (pid: number, processScope: Scope.Closeable) =
 
 /**
  * The launch arguments that add Dum-E's deny list hook and trust it. A hook can only be trusted by
- * its hash at launch, so a short-lived app-server is asked for it first. Without an answer the hook
- * stays untrusted, and the check after launch says so.
+ * its hash at launch, so a short-lived app-server is asked for it first. Without an answer this
+ * returns `args` themselves, with no hook.
  */
 export const codexDenyListLaunchArgs = Effect.fn("codexDenyListLaunchArgs")(function* (input: {
   readonly command: string;
@@ -842,7 +842,7 @@ export const codexDenyListLaunchArgs = Effect.fn("codexDenyListLaunchArgs")(func
         )
   ).pipe(Effect.forkIn(sessionScope));
   // Before the user's launch arguments, so theirs win and ours never replaces their hooks.
-  // Without the hash the hook would not run anyway; the check after launch reports it missing.
+  // Without the hash the hook would not run anyway.
   if (listed === undefined) return input.args;
   return [subcommand, ...hook, ...codexHookTrustArgs(listed.key, listed.currentHash), ...rest];
 });

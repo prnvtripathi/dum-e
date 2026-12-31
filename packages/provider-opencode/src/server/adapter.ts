@@ -596,6 +596,8 @@ interface OpenCodeThreadState {
   permission: PermissionRuleset;
   /** Parent rules last written into this child's `permission`; empty for root sessions. */
   inheritedPermission: PermissionRuleset;
+  /** Every rule the session holds: OpenCode 1.x appends on update, and a child copies the denies. */
+  sentPermission: PermissionRuleset;
   readonly deliveredAppNotes: DeliveredAppNotes;
 }
 
@@ -1292,7 +1294,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const messageIdClock = yield* Ref.make({ epochMillis: -1, counter: 0 });
-  const denyTextRules = host.denyList?.textRules(options.instanceId) ?? Effect.succeed([]);
+  const denyTextRules = host.denyList?.textRules(options.instanceId, "1.x") ?? Effect.succeed([]);
 
   // The user's skill switches ride along, or a turn would drop them. Subagents
   // get their root thread's.
@@ -2066,8 +2068,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const childPermission = openCodeChildPermissionRules(
               parentRules,
               nativeChildSession.permission ?? [],
-              resumedChild?.inheritedPermission ??
-                (resumingUnknownChild ? OPENCODE_POLICY_DENIES : []),
+              // A new child starts with the parent's denies, including ones since withdrawn.
+              resumedChild?.inheritedPermission ?? [
+                ...(resumingUnknownChild ? OPENCODE_POLICY_DENIES : []),
+                ...state.sentPermission,
+              ],
             );
             yield* sdkCall(
               "session.update",
@@ -2101,6 +2106,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               lifecyclePermit: Semaphore.makeUnsafe(1),
               permission: childPermission,
               inheritedPermission: parentRules,
+              sentPermission: [...(nativeChildSession.permission ?? []), ...childPermission],
               deliveredAppNotes: new Map(),
             });
             yield* emitProviderEvent({
@@ -3933,8 +3939,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           if (existing !== undefined) {
             existing.providerThread = providerThread;
             if (appThread !== null) existing.appThread = appThread;
-            if (nativeSession.permission !== undefined)
+            if (nativeSession.permission !== undefined) {
               existing.permission = nativeSession.permission;
+              existing.sentPermission = nativeSession.permission;
+            }
             return existing;
           }
           const parentSubagent = subagentsByChildSessionId.get(nativeSession.id) ?? null;
@@ -3953,6 +3961,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             wake: null,
             lifecyclePermit: Semaphore.makeUnsafe(1),
             permission: nativeSession.permission ?? [],
+            sentPermission: nativeSession.permission ?? [],
             inheritedPermission: parentSubagent?.parentState.permission ?? [],
             deliveredAppNotes: new Map(),
           };
@@ -3982,6 +3991,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 client.session.update({ sessionID, permission }),
               );
               target.permission = permission;
+              target.sentPermission = [...target.sentPermission, ...permission];
             }
             if (target.parentSubagent !== null) target.inheritedPermission = parentRules;
             for (const child of threads.values()) {
@@ -5657,7 +5667,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   ...rollbackInput.providerThread,
                   nativeThreadRef: providerRef(fork.id),
                 };
-                registerThread(fork, retainedThread, state?.appThread ?? null);
+                const forked = registerThread(fork, retainedThread, state?.appThread ?? null);
+                forked.sentPermission = [...forked.sentPermission, ...permission];
               }
               const snapshot = yield* readSnapshot(retainedThread);
               return {

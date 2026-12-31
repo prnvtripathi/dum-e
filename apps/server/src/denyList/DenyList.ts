@@ -13,7 +13,7 @@ import {
 } from "@dume/contracts/denyList";
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
 import type { ProviderInstanceId } from "@dume/contracts/providerInstance";
-import type { DenyTextRule } from "@dume/provider-core/server/ProviderHost";
+import type { DenyTextRule, OpenCodeLine } from "@dume/provider-core/server/ProviderHost";
 import { writeFileStringAtomically } from "@dume/shared/atomicWrite";
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -42,7 +42,8 @@ const uniform = (status: DenyListGroupStatus): DenyListStatus => ({
   "agent-rules": status,
 });
 
-const notEnforced = (reason: string) => uniform({ state: "not-enforced", reason });
+/** No group is checked, for this reason. */
+export const notEnforced = (reason: string) => uniform({ state: "not-enforced", reason });
 
 /** Every group blocked, except that credential reads slip past in the way `reads` says. */
 export const blockedExceptReads = (reads: string): DenyListStatus => ({
@@ -70,7 +71,7 @@ const TEXT_RULES: DenyListStatus = {
     `A plain \`git push\` while on a protected branch is not caught. ${TEXT_MISSES}`,
   ),
   "credential-files": partly(
-    `${TEXT_MISSES} OpenCode 1.x can read a \`.npmrc\` and other credential files in a project that is your home folder.`,
+    `${TEXT_MISSES} OpenCode also leaves \`.aws/credentials\`, \`.netrc\` and other credential files readable to a session or project in your home folder.`,
   ),
 };
 
@@ -109,9 +110,12 @@ export class DenyList extends Context.Service<
       readonly instanceId: ProviderInstanceId;
       readonly cwd: string;
       readonly hooks: Effect.Effect<CodexSchema.V2HooksListResponse, E, R>;
+      /** The session was started with no hook, because Codex did not give its hash. */
+      readonly withoutHook?: boolean;
     }) => Effect.Effect<string | undefined, never, R>;
     readonly textRules: (
       instanceId: ProviderInstanceId,
+      opencode: OpenCodeLine,
     ) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
     readonly report: (
       instanceId: ProviderInstanceId,
@@ -199,6 +203,11 @@ const make = Effect.gen(function* () {
         report(input.instanceId, notEnforced(`${reason} (${input.cwd})`)).pipe(
           Effect.andThen(warning(reason)),
         );
+      if (input.withoutHook === true) {
+        return yield* unanswered(
+          "Codex did not give the hash of Dum-E's hook, so this session started without it.",
+        );
+      }
       const listed = yield* input.hooks.pipe(Effect.option);
       if (listed._tag === "None") return yield* unanswered("Codex did not list its hooks.");
       const hook = findCodexDenyListHook(listed.value, hookCommand!);
@@ -222,9 +231,9 @@ const make = Effect.gen(function* () {
       yield* report(input.instanceId, first === undefined ? CODEX : notEnforced(first));
       return reason === undefined ? undefined : yield* warning(reason);
     }),
-    textRules: Effect.fn("DenyList.textRules")(function* (instanceId) {
+    textRules: Effect.fn("DenyList.textRules")(function* (instanceId, opencode) {
       yield* report(instanceId, TEXT_RULES);
-      return denyTextRules(yield* groups, { homeDir, stateDir });
+      return denyTextRules(yield* groups, { homeDir, stateDir }, opencode);
     }),
     report,
     status: Effect.fn("DenyList.status")(function* (instanceId) {
