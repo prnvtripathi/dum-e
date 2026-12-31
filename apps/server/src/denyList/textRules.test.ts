@@ -7,7 +7,7 @@ import { denyTextRules } from "./textRules.ts";
 const folders = { homeDir: "/home/me", stateDir: "/home/me/.dume/userdata" };
 
 /** OpenCode 2.0.28's own matching: `*` and `?`, a trailing ` *` optional, last match wins. */
-function decide(groups: DenyListSettings, action: string, resource: string) {
+function decide(groups: DenyListSettings, action: string, resource: string, where = folders) {
   const match = (pattern: string) => {
     let source = pattern
       .replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -16,7 +16,7 @@ function decide(groups: DenyListSettings, action: string, resource: string) {
     if (source.endsWith(" .*")) source = `${source.slice(0, -3)}( .*)?`;
     return new RegExp(`^${source}$`, "s").test(resource);
   };
-  const last = denyTextRules(groups, folders).findLast(
+  const last = denyTextRules(groups, where).findLast(
     (rule) => rule.action === action && match(rule.pattern),
   );
   return last?.effect === "deny" ? "deny" : "allow";
@@ -50,9 +50,48 @@ describe("denyTextRules", () => {
     ["edit", "/home/me/.dume/userdata/deny-list.json", "deny"],
     ["edit", "docs/claude.md", "allow"],
     ["edit", ".env", "allow"],
+    ["read", ".env.local.example", "allow"],
+    ["read", "apps/web/.env.test.sample", "allow"],
+    ["shell", "git -C sub stash push -m wip -- a main", "allow"],
+    ["shell", "git -C stash push -f", "deny"],
+    ["shell", "terraform apply -auto-approve -destroy", "deny"],
+    ["shell", "sudo terraform destroy", "deny"],
+    ["shell", "terraform apply", "allow"],
+    // OpenCode 1.x gives paths relative to the Git project: here one in ~/proj.
+    ["edit", "../.dume/userdata/settings.json", "deny"],
+    ["edit", "../../.dume/userdata/deny-list.json", "deny"],
+    ["read", "../../.aws/credentials", "deny"],
+    ["read", "../../.aws/sso/cache/a.json", "deny"],
+    ["read", "../../.npmrc", "deny"],
+    ["read", "../.dume/userdata/secrets/x", "deny"],
+    ["read", "../.dume/userdata/secrets/files/card", "allow"],
+    ["edit", "../.dume/userdata/secrets/files/card", "allow"],
+    // A Dum-E worktree, under ~/.dume/worktrees.
+    ["edit", "../../../userdata/settings.json", "deny"],
+    ["read", "../../../userdata/secrets/x", "deny"],
+    ["read", "../../../userdata/secrets/files/card", "allow"],
+    ["read", "../../../../.npmrc", "deny"],
+    // Outside a Git project 1.x drops only the leading slash.
+    ["read", "home/me/.aws/credentials", "deny"],
+    ["edit", "home/me/.dume/userdata/settings.json", "deny"],
+    // A project that is the home folder itself.
+    ["edit", ".dume/userdata/settings.json", "deny"],
+    ["read", ".npmrc", "allow"],
+    ["read", "packages/a/.npmrc", "allow"],
+    ["edit", "src/userdata/settings.json", "allow"],
   ])("%s %s", (action, resource, expected) => {
     expect(decide(ALL, action, resource)).toBe(expected);
   });
+
+  it.each(["/srv/dume/state", "../../srv/dume/state", "../state", "srv/dume/state"])(
+    "protects a state folder outside home named as %s",
+    (state) => {
+      const where = { homeDir: "/home/me", stateDir: "/srv/dume/state" };
+      expect(decide(ALL, "edit", `${state}/settings.json`, where)).toBe("deny");
+      expect(decide(ALL, "read", `${state}/secrets/x`, where)).toBe("deny");
+      expect(decide(ALL, "read", `${state}/secrets/files/card`, where)).toBe("allow");
+    },
+  );
 
   it("drops a switched-off group and keeps Dum-E's files while any group is on", () => {
     const groups = { ...ALL, "force-push": false, "agent-rules": false };
