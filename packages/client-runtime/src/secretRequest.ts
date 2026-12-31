@@ -11,6 +11,7 @@ import {
   markdownLinkExclusionRanges,
   toComposerContextId,
 } from "@dume/shared/composerContextReferences";
+import { KEY_SHAPES } from "@dume/shared/secretPatterns";
 import { textDirection, type TextDirection } from "@dume/shared/textDirection";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -472,69 +473,13 @@ export function secretRequestFailureMessage(failure: unknown, resolve: M = mSour
   return resolve(msg("Could not answer the request. Try again."));
 }
 
-interface PastedKeyShape {
-  readonly name: string;
-  /** Group 1 is the documented prefix; group 2, if any, is the random part. */
-  readonly pattern: RegExp;
-  /** The random part's alphabet, checked so camelCase names and readable slugs don't match. */
-  readonly body: "alnum" | "letters" | null;
-}
-
 // Whole-token matches on documented prefixes and lengths only: a false positive interrupts an
 // ordinary paste, so an unlisted key shape is left alone.
-const PASTED_KEY_SHAPES: ReadonlyArray<PastedKeyShape> = [
-  { name: "OPENROUTER_API_KEY", pattern: /^(sk-or-v1-)[0-9a-f]{64}$/, body: null },
-  {
-    name: "ANTHROPIC_API_KEY",
-    pattern: /^(sk-ant-(?:api03|admin01)-)([A-Za-z0-9_-]{93})AA$/,
-    body: "alnum",
-  },
-  {
-    name: "CLAUDE_CODE_OAUTH_TOKEN",
-    pattern: /^(sk-ant-oat01-)[A-Za-z0-9_-]{80,120}$/,
-    body: "alnum",
-  },
-  {
-    name: "OPENAI_API_KEY",
-    pattern:
-      /^(sk-(?:proj|svcacct|admin)-)(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})DumeBlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})$/,
-    body: "alnum",
-  },
-  {
-    name: "OPENAI_API_KEY",
-    pattern: /^(sk-)[A-Za-z0-9]{20}DumeBlbkFJ[A-Za-z0-9]{20}$/,
-    body: "alnum",
-  },
-  { name: "GITHUB_TOKEN", pattern: /^(gh[pousr]_)[A-Za-z0-9]{36}$/, body: "alnum" },
-  {
-    name: "GITHUB_TOKEN",
-    pattern: /^(github_pat_)[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
-    body: "alnum",
-  },
-  { name: "GOOGLE_API_KEY", pattern: /^(AIza)[0-9A-Za-z_-]{35}$/, body: "alnum" },
-  { name: "GROQ_API_KEY", pattern: /^(gsk_)[A-Za-z0-9]{52}$/, body: "alnum" },
-  { name: "XAI_API_KEY", pattern: /^(xai-)[A-Za-z0-9]{80}$/, body: "alnum" },
-  { name: "HF_TOKEN", pattern: /^(hf_)[A-Za-z]{34}$/, body: "letters" },
-  { name: "PERPLEXITY_API_KEY", pattern: /^(pplx-)[A-Za-z0-9]{48}$/, body: "alnum" },
-  { name: "REPLICATE_API_TOKEN", pattern: /^(r8_)[A-Za-z0-9]{37}$/, body: "alnum" },
-  {
-    name: "STRIPE_SECRET_KEY",
-    pattern: /^((?:sk|rk)_(?:live|test)_)[A-Za-z0-9]{24,247}$/,
-    body: "alnum",
-  },
-  { name: "NPM_TOKEN", pattern: /^(npm_)[A-Za-z0-9]{36}$/, body: "alnum" },
-  { name: "LINEAR_API_KEY", pattern: /^(lin_api_)[A-Za-z0-9]{40}$/, body: "alnum" },
-  {
-    name: "SENDGRID_API_KEY",
-    pattern: /^(SG\.)[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/,
-    body: "alnum",
-  },
-  {
-    name: "SLACK_TOKEN",
-    pattern: /^(xox[bp]-)\d{6,}-\d{6,}(?:-\d{6,})?-[A-Za-z0-9]{24,64}$/,
-    body: null,
-  },
-];
+const PASTED_KEY_SHAPES = KEY_SHAPES.flatMap((shape) =>
+  shape.envName === null
+    ? []
+    : [{ name: shape.envName, body: shape.body, pattern: new RegExp(`^${shape.source}$`) }],
+);
 
 // Build tools ship variables with these prefixes to the browser, so a NAME=value line using one
 // holds a value its owner already publishes.
