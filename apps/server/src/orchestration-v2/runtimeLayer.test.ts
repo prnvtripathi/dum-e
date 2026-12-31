@@ -109,6 +109,9 @@ import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as RunGate from "./RunGate.ts";
+import * as RunStopService from "./RunStopService.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
@@ -4432,6 +4435,92 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect("Stop everything stops and holds work, refuses more, and Release starts none", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const runStops = yield* RunStopService.RunStopService;
+      const gate = yield* RunGate.RunGate;
+      const prepare = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make("run-stop-project"),
+            title: "Stop everything",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          const send = (key: string, dispatchMode: "defer_start" | "queue_after_active") =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${threadId}-${key}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}-${key}`),
+              text: "Work.",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: dispatchMode },
+            });
+          yield* send("first", "defer_start");
+          yield* send("queued", "queue_after_active");
+          return send;
+        });
+      const statuses = (threadId: ThreadId) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map((projection) =>
+              projection.runs.map((run) => [run.status, run.queueHeld === true]),
+            ),
+          );
+
+      const threadId = ThreadId.make("run-stop-thread");
+      const send = yield* prepare(threadId);
+      yield* Effect.addFinalizer(() => Effect.ignore(gate.release));
+      const stopped = yield* runStops.stop("MacBook");
+      assert.deepEqual(stopped.report.stoppedThreadIds, [threadId]);
+      assert.equal(stopped.report.heldMessages, 1);
+      assert.isEmpty(stopped.report.failures);
+      const held = yield* statuses(threadId);
+      assert.deepEqual(held[1], ["queued", true]);
+      assert.notEqual(held[0]?.[0], "preparing");
+
+      // Refused with the reason, and without a receipt that would block sending it again.
+      const refusal = yield* send("later", "defer_start").pipe(Effect.flip);
+      assert.instanceOf(refusal, RunGate.RunRefusedError);
+      assert.include(userFacingDispatchErrorMessage(refusal), "MacBook");
+      const resume = yield* orchestrator
+        .dispatch({ type: "queue.resume", commandId: CommandId.make("run-stop-resume"), threadId })
+        .pipe(Effect.flip);
+      assert.instanceOf(resume, RunGate.RunRefusedError);
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+
+      // Repeating either is safe.
+      yield* runStops.stop("the command line");
+      yield* runStops.release;
+      yield* runStops.release;
+      assert.deepEqual(yield* statuses(threadId), held);
+      // The refused command is accepted now.
+      yield* send("later", "defer_start");
+
+      // A crash after the save, before any thread was stopped.
+      const crashed = ThreadId.make("run-stop-crashed-thread");
+      yield* prepare(crashed);
+      yield* gate.stop("MacBook");
+      yield* runStops.finishStop;
+      assert.deepEqual((yield* statuses(crashed))[1], ["queued", true]);
+      assert.notEqual((yield* statuses(crashed))[0]?.[0], "preparing");
+    }),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
