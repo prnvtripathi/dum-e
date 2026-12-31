@@ -8,27 +8,24 @@ const CODEX_DENY_LIST_HOOK_COMMAND = "__deny-list-hook";
 
 const quotePosix = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+// Reads well after the hook's own reason, and alone when the hook was killed.
+const STOPPED = "Dum-E stopped this call. With no reason above, its deny list could not check it.";
+
 /**
- * Codex runs this through `$SHELL -lc`, or `cmd.exe /C` on Windows. `|| exit 2` turns a program
- * that cannot start or crashes into a block; Codex would run the tool after any other exit code.
+ * Codex runs this with the session's shell, on macOS and Linux normally the detected one with `-c`.
+ * It runs the tool unless the hook exits 2 with something on stderr, so every failure of the
+ * program, including one that cannot start or is killed, has to end that way. There is no Windows
+ * form: Codex uses PowerShell there.
  */
-export function codexHookCommand(
-  invocation: SelfInvocation,
-  switchesFile: string,
-  platform: NodeJS.Platform,
-): string {
-  const windows = platform === "win32";
+export function codexHookCommand(invocation: SelfInvocation, switchesFile: string): string {
   const words = [
     invocation.command,
     ...(invocation.entrypoint === undefined ? [] : [invocation.entrypoint]),
     CODEX_DENY_LIST_HOOK_COMMAND,
     switchesFile,
-  ].map(windows ? (word) => `"${word}"` : quotePosix);
+  ].map(quotePosix);
   // The desktop app's runtime is Electron, which runs as Node only when asked.
-  const run = windows
-    ? `set "ELECTRON_RUN_AS_NODE=1" && ${words.join(" ")}`
-    : `ELECTRON_RUN_AS_NODE=1 ${words.join(" ")}`;
-  return `${run} || exit 2`;
+  return `ELECTRON_RUN_AS_NODE=1 ${words.join(" ")} || { echo ${quotePosix(STOPPED)} >&2; exit 2; }`;
 }
 
 /** A TOML basic string is written like a JSON one. */

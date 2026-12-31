@@ -49,9 +49,7 @@ export function codexToolActions(input: unknown): DenyListAction[] {
     if (paths.length === 0) throw new Error("The patch names no file.");
     return paths.map((path) => ({ kind: "edit", path, cwd }));
   }
-  // oxlint-disable-next-line dume/no-global-process-runtime -- a hook process with no Effect runtime.
-  const shell = process.platform === "win32" ? { shell: "powershell" as const } : {};
-  return [{ kind: "command", command, cwd, ...shell }];
+  return [{ kind: "command", command, cwd }];
 }
 
 /** Why the call is denied, or undefined to stay silent. */

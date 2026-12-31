@@ -2654,7 +2654,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const { denyList } = adapterOptions;
   if (denyList !== undefined) {
-    const reason = "Not checked yet. Dum-E checks when a Codex turn starts.";
+    const reason =
+      denyList.codexHookCommand === undefined
+        ? DenyList.CODEX_ON_WINDOWS
+        : "Not checked yet. Dum-E checks when a Codex turn starts.";
     const unchecked = { state: "not-enforced", reason } as const;
     yield* denyList.report(adapterOptions.instanceId, {
       "force-push": unchecked,
@@ -2729,7 +2732,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
         if (denyList !== undefined) yield* denyList.writeSwitches;
         const client = yield* clientFactory.open({
-          ...(denyList === undefined ? {} : { denyListHookCommand: denyList.codexHookCommand }),
+          ...(denyList?.codexHookCommand === undefined
+            ? {}
+            : { denyListHookCommand: denyList.codexHookCommand }),
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,

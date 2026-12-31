@@ -842,12 +842,9 @@ export const codexDenyListLaunchArgs = Effect.fn("codexDenyListLaunchArgs")(func
         )
   ).pipe(Effect.forkIn(sessionScope));
   // Before the user's launch arguments, so theirs win and ours never replaces their hooks.
-  return [
-    subcommand,
-    ...hook,
-    ...(listed === undefined ? [] : codexHookTrustArgs(listed.key, listed.currentHash)),
-    ...rest,
-  ];
+  // Without the hash the hook would not run anyway; the check after launch reports it missing.
+  if (listed === undefined) return input.args;
+  return [subcommand, ...hook, ...codexHookTrustArgs(listed.key, listed.currentHash), ...rest];
 });
 
 // Usage is an enrichment: a failure or a slow answer degrades to "no usage this

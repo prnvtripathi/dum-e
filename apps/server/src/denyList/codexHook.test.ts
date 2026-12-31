@@ -20,12 +20,9 @@ beforeAll(() => {
 });
 afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
-// oxlint-disable-next-line dume/no-global-process-runtime -- runs on the machine under test.
-const platform = process.platform;
-
 /** Runs the exact command string through a shell, as Codex does. Nothing it names ever runs. */
 function answer(input: unknown, file = switches) {
-  const command = codexHookCommand({ command: process.execPath, entrypoint }, file, platform);
+  const command = codexHookCommand({ command: process.execPath, entrypoint }, file);
   return new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve) => {
     const child = NodeChildProcess.spawn(command, { shell: true });
     let stderr = "";
@@ -72,16 +69,27 @@ describe("Codex hook program", () => {
     },
   );
 
-  it("denies when the program cannot start", async () => {
-    const command = codexHookCommand(
+  const exit = (command: string) =>
+    new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      const child = NodeChildProcess.spawn(command, { shell: true });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => (stderr += chunk));
+      child.on("close", (code) => resolve({ code, stderr }));
+      child.stdin.end();
+    });
+
+  // Codex runs the tool after exit 2 with nothing on stderr.
+  it("denies with a reason when the program cannot start or is killed", async () => {
+    const killed = NodePath.join(root, "killed.sh");
+    NodeFS.writeFileSync(killed, "kill -9 $$\n");
+    for (const invocation of [
       { command: NodePath.join(root, "no-node"), entrypoint },
-      switches,
-      platform,
-    );
-    const code = await new Promise((resolve) =>
-      NodeChildProcess.spawn(command, { shell: true, stdio: "ignore" }).on("close", resolve),
-    );
-    expect(code).toBe(2);
+      { command: "/bin/sh", entrypoint: killed },
+    ]) {
+      const { code, stderr } = await exit(codexHookCommand(invocation, switches));
+      expect(code).toBe(2);
+      expect(stderr).toContain("Dum-E stopped this call.");
+    }
   });
 });
 

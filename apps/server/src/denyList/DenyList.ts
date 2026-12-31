@@ -50,23 +50,45 @@ export const blockedExceptReads = (reads: string): DenyListStatus => ({
   "credential-files": { state: "partly", reason: reads },
 });
 
-const CODEX_READS = "Only reads a command makes are checked.";
-const TEXT_RULES = uniform({
-  state: "partly",
-  reason: "Text rules miss variants of a command, and shell commands that read or write files.",
-});
+// Codex runs no hook for `write_stdin`.
+const CODEX_STDIN = "Text typed into a program that is already running is not checked.";
+const CODEX: DenyListStatus = {
+  ...uniform({ state: "partly", reason: CODEX_STDIN }),
+  "credential-files": {
+    state: "partly",
+    reason: `Only reads a command makes are checked. ${CODEX_STDIN}`,
+  },
+};
+export const CODEX_ON_WINDOWS = "Dum-E cannot check Codex's calls on Windows yet.";
+
+const TEXT_MISSES =
+  "Text rules miss variants of a command, and shell commands that read or write files.";
+const partly = (reason: string) => ({ state: "partly", reason }) as const;
+const TEXT_RULES: DenyListStatus = {
+  ...uniform(partly(TEXT_MISSES)),
+  "protected-branches": partly(
+    `A plain \`git push\` while on a protected branch is not caught. ${TEXT_MISSES}`,
+  ),
+  "credential-files": partly(
+    `${TEXT_MISSES} OpenCode 1.x can read a \`.npmrc\` and other credential files in a project that is your home folder.`,
+  ),
+};
+
+/** What the hook writes first when it denies, and no shell or wrapper does. */
+const DENIAL = "Blocked by Dum-E's deny list";
 
 /** Whether the command denies a call it must deny whatever the switches say. */
 function selfTest(command: string, forbidden: string): Promise<boolean> {
   return new Promise((resolve) => {
     const child = NodeChildProcess.spawn(command, {
       shell: true,
-      stdio: ["pipe", "ignore", "ignore"],
+      stdio: ["pipe", "ignore", "pipe"],
       timeout: 20_000,
-      windowsHide: true,
     });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", () => resolve(false));
-    child.on("close", (code) => resolve(code === 2));
+    child.on("close", (code) => resolve(code === 2 && stderr.includes(DENIAL)));
     child.stdin.on("error", () => resolve(false));
     child.stdin.end(forbidden);
   });
@@ -75,8 +97,8 @@ function selfTest(command: string, forbidden: string): Promise<boolean> {
 export class DenyList extends Context.Service<
   DenyList,
   {
-    /** The hook Codex is started with. */
-    readonly codexHookCommand: string;
+    /** The hook Codex is started with. Undefined on Windows, where there is none. */
+    readonly codexHookCommand: string | undefined;
     /** Brings the switches file up to date. */
     readonly writeSwitches: Effect.Effect<void>;
     /**
@@ -115,7 +137,9 @@ const make = Effect.gen(function* () {
     entrypoint: (yield* HostProcess.IsExecutable) ? undefined : entry,
   };
   const platform = yield* HostProcess.Platform;
-  const hookCommand = codexHookCommand(invocation, switchesFile, platform);
+  const hookFor = (file: string) =>
+    platform === "win32" ? undefined : codexHookCommand(invocation, file);
+  const hookCommand = hookFor(switchesFile);
 
   // The defaults block everything, so a settings read failure does not open anything.
   const groups = serverSettings.getSettings.pipe(
@@ -147,7 +171,8 @@ const make = Effect.gen(function* () {
   const report = (instanceId: ProviderInstanceId, status: DenyListStatus) =>
     Ref.update(statuses, (current) => new Map(current).set(instanceId, status));
 
-  // Folders where Codex last did not run the hook, such as a project that turns hooks off.
+  // Folders where Codex answered that it does not run the hook, such as a project that turns hooks
+  // off. A check that got no answer is not kept: nothing might ever ask about that folder again.
   const uncovered = new Map<ProviderInstanceId, Map<string, string>>();
   let hookAnswers = false;
   const forbidden = encodeJson({
@@ -156,46 +181,46 @@ const make = Effect.gen(function* () {
     cwd: stateDir,
   });
   // A switches file that does not exist puts every group on.
-  const selfTestCommand = codexHookCommand(
-    invocation,
-    path.join(stateDir, "deny-list.self-test"),
-    platform,
-  );
+  const selfTestCommand = hookFor(path.join(stateDir, "deny-list.self-test"));
 
   return DenyList.of({
     codexHookCommand: hookCommand,
     writeSwitches,
     confirmCodex: Effect.fn("DenyList.confirmCodex")(function* (input) {
-      const listed = yield* input.hooks.pipe(Effect.option);
-      let reason: string | undefined;
-      if (listed._tag === "None") {
-        reason = "Codex did not list its hooks.";
-      } else {
-        const hook = findCodexDenyListHook(listed.value, hookCommand);
-        if (hook === undefined) {
-          reason =
-            "Codex did not load Dum-E's hook. Hooks are turned off, or launch arguments replace it.";
-        } else if (hook.trustStatus !== "trusted" && hook.trustStatus !== "managed") {
-          reason = "Codex does not trust Dum-E's hook.";
-        } else if (!hook.enabled) {
-          reason = "Dum-E's hook is turned off in Codex.";
-        }
+      const warning = (reason: string) =>
+        groups.pipe(
+          Effect.map((current) => (Object.values(current).some(Boolean) ? reason : undefined)),
+        );
+      if (selfTestCommand === undefined) {
+        yield* report(input.instanceId, notEnforced(CODEX_ON_WINDOWS));
+        return yield* warning(CODEX_ON_WINDOWS);
       }
-      if (reason === undefined && !hookAnswers) {
+      const unanswered = (reason: string) =>
+        report(input.instanceId, notEnforced(`${reason} (${input.cwd})`)).pipe(
+          Effect.andThen(warning(reason)),
+        );
+      const listed = yield* input.hooks.pipe(Effect.option);
+      if (listed._tag === "None") return yield* unanswered("Codex did not list its hooks.");
+      const hook = findCodexDenyListHook(listed.value, hookCommand!);
+      let reason: string | undefined;
+      if (hook === undefined) {
+        reason =
+          "Codex did not load Dum-E's hook. Hooks are turned off, or launch arguments replace it.";
+      } else if (hook.trustStatus !== "trusted" && hook.trustStatus !== "managed") {
+        reason = "Codex does not trust Dum-E's hook.";
+      } else if (!hook.enabled) {
+        reason = "Dum-E's hook is turned off in Codex.";
+      } else if (!hookAnswers) {
         hookAnswers = yield* Effect.promise(() => selfTest(selfTestCommand, forbidden));
-        if (!hookAnswers) reason = "Dum-E's hook program does not answer.";
+        if (!hookAnswers) return yield* unanswered("Dum-E's hook program does not answer.");
       }
       const folders = uncovered.get(input.instanceId) ?? new Map<string, string>();
       uncovered.set(input.instanceId, folders);
       if (reason === undefined) folders.delete(input.cwd);
       else folders.set(input.cwd, `${reason} (${input.cwd})`);
       const [first] = folders.values();
-      yield* report(
-        input.instanceId,
-        first === undefined ? blockedExceptReads(CODEX_READS) : notEnforced(first),
-      );
-      if (reason === undefined) return undefined;
-      return Object.values(yield* groups).some(Boolean) ? reason : undefined;
+      yield* report(input.instanceId, first === undefined ? CODEX : notEnforced(first));
+      return reason === undefined ? undefined : yield* warning(reason);
     }),
     textRules: Effect.fn("DenyList.textRules")(function* (instanceId) {
       yield* report(instanceId, TEXT_RULES);

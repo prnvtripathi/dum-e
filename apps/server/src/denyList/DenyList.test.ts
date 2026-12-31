@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { DEFAULT_SERVER_SETTINGS } from "@dume/contracts/settings";
 import { ProviderInstanceId } from "@dume/contracts/providerInstance";
+import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -19,11 +20,14 @@ import * as DenyList from "./DenyList.ts";
 const instance = ProviderInstanceId.make("codex");
 const cwd = "/work";
 
-const layer = DenyList.layer.pipe(
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "deny-list-" })),
-  Layer.provideMerge(NodeServices.layer),
-);
+const layerOn = (host: Layer.Layer<never>) =>
+  DenyList.layer.pipe(
+    Layer.provide(host),
+    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "deny-list-" })),
+    Layer.provideMerge(NodeServices.layer),
+  );
+const layer = layerOn(Layer.empty);
 
 const listing = (
   command: string | undefined,
@@ -50,7 +54,7 @@ describe("DenyList", () => {
       const denyList = yield* DenyList.DenyList;
       const confirm = (hooks: Effect.Effect<CodexSchema.V2HooksListResponse, string>) =>
         denyList.confirmCodex({ instanceId: instance, cwd, hooks });
-      const command = denyList.codexHookCommand;
+      const command = denyList.codexHookCommand!;
 
       for (const hooks of [
         listing(undefined),
@@ -65,9 +69,66 @@ describe("DenyList", () => {
 
       expect(yield* confirm(listing(command))).toBeUndefined();
       const status = yield* denyList.status(instance);
-      expect(status["force-push"].state).toBe("blocked");
-      expect(status["credential-files"].state).toBe("partly");
+      expect(status["force-push"]).toEqual({
+        state: "partly",
+        reason: "Text typed into a program that is already running is not checked.",
+      });
+      expect(status["credential-files"]).toMatchObject({
+        state: "partly",
+        reason: expect.stringContaining("Only reads a command makes are checked."),
+      });
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.live("forgets a check that got no answer once another folder is confirmed", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      const command = denyList.codexHookCommand!;
+      yield* denyList.confirmCodex({
+        instanceId: instance,
+        cwd: "/once",
+        hooks: Effect.fail("timeout"),
+      });
+      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
+      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+
+      // A real answer stays until that folder answers otherwise.
+      yield* denyList.confirmCodex({
+        instanceId: instance,
+        cwd: "/off",
+        hooks: listing(undefined),
+      });
+      yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(command) });
+      expect((yield* denyList.status(instance))["force-push"].state).toBe("not-enforced");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.live("does not take a hook that cannot start for a denial", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      expect(
+        yield* denyList.confirmCodex({
+          instanceId: instance,
+          cwd,
+          hooks: listing(denyList.codexHookCommand),
+        }),
+      ).toBe("Dum-E's hook program does not answer.");
+    }).pipe(Effect.provide(layerOn(Layer.succeed(HostProcess.ExecutablePath, "/no/such/node")))),
+  );
+
+  it.live("adds no hook on Windows and says so", () =>
+    Effect.gen(function* () {
+      const denyList = yield* DenyList.DenyList;
+      expect(denyList.codexHookCommand).toBeUndefined();
+      expect(
+        yield* denyList.confirmCodex({ instanceId: instance, cwd, hooks: listing(undefined) }),
+      ).toBe(DenyList.CODEX_ON_WINDOWS);
+      expect((yield* denyList.status(instance))["force-push"]).toEqual({
+        state: "not-enforced",
+        reason: DenyList.CODEX_ON_WINDOWS,
+      });
+    }).pipe(Effect.provide(layerOn(Layer.succeed(HostProcess.Platform, "win32")))),
   );
 
   it.live("follows the switches for text rules and stays quiet with everything off", () =>
@@ -75,7 +136,11 @@ describe("DenyList", () => {
       const denyList = yield* DenyList.DenyList;
       const settings = yield* ServerSettings.ServerSettingsService;
       expect((yield* denyList.textRules(instance)).length).toBeGreaterThan(0);
-      expect((yield* denyList.status(instance))["force-push"].state).toBe("partly");
+      const status = yield* denyList.status(instance);
+      expect(status["force-push"].state).toBe("partly");
+      expect(status["protected-branches"]).toMatchObject({
+        reason: expect.stringContaining("plain `git push` while on a protected branch"),
+      });
 
       const off = Object.fromEntries(
         Object.keys(DEFAULT_SERVER_SETTINGS.denyList).map((group) => [group, false]),
@@ -136,9 +201,9 @@ describe.skipIf(process.platform === "win32")("codexDenyListLaunchArgs", () => {
       expect(withUserArgs.slice(-2)).toEqual(["-c", "model=x"]);
       expect(withUserArgs).toHaveLength(7);
 
-      // No answer leaves the hook in, untrusted, for the check after launch to report.
+      // No answer launches Codex as it was; the check after launch reports the missing hook.
       const unanswered = yield* launch(NodePath.join(folder, "missing"), ["app-server"]);
-      expect(unanswered).toHaveLength(3);
+      expect(unanswered).toEqual(["app-server"]);
       NodeFS.rmSync(folder, { recursive: true, force: true });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
