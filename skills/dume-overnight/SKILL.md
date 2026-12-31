@@ -1,0 +1,98 @@
+---
+name: dume-overnight
+description: Plan a night of unattended work with the user in this thread, then start Dum-E's `overnight` workflow. Use when the user wants to plan overnight work, queue tasks for tonight or have something built while they are away, or asks why a night stopped before it began.
+---
+
+# Plan a night
+
+Turn a conversation into the input of the `overnight` workflow and start it. **Only the user can press Start**, in the app. You prepare the run and wait with them; never answer its question with `dume workflow signal`.
+
+Needs: **Settings → Labs → Workflows** and every deny list group on, `overnight.ts` and `overnight/` in `~/.dume/workflows/`, and a project on macOS or Linux that is added to Dum-E, has a remote and a Git `user.name` and `user.email`, and is not Dum-E itself. The user sets up what is missing; you cannot edit the installed workflow files.
+
+## 1. Read the repository
+
+Find the setup, test, typecheck and lint commands CI runs, the conventions, and the code the wish touches. Done when you know which questions the repository cannot answer.
+
+## 2. Ask
+
+Five to ten questions in all, two or three at a time, each answerable in a sentence. Cover what the code cannot tell you:
+
+- What should be different in the morning, and how they will tell.
+- What must not change.
+- Which protected files may change.
+- Order, the builder and reviewer models, and how many hours.
+
+## 3. Agree on one page
+
+Show the goal, the non-goals and at most five small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange` and `needs`. Correct it until the user agrees.
+
+### Write each task's `text`
+
+The builder gets the title, `text`, checks and `mayChange`; the reviewer gets only the title and `text`. Neither sees this conversation. Put in each `text` its part of the goal, how it is accepted (including the tests to add), and the non-goals that apply to it.
+
+### Pick checks
+
+A check must **pass on the unchanged code** and **fail when the task is done wrong**. The night runs every check on the unchanged code before it asks, so a test of behaviour that does not exist yet stops the night.
+
+- Start with the repository's own tests, typecheck and lint, narrowed to what the task touches. Builders cannot change existing tests unless `mayChange` says so.
+- For each thing that must not change and that the tests miss, add a command that fails when it does.
+- Acceptance of new behaviour goes in `text`, where the reviewer reads it.
+- Prove it: in a throwaway `git worktree` of the base, run the setup and checks, then break what each check protects and see it fail. Drop a check you cannot make fail. Remove the worktree.
+
+Checks run in a clean checkout with an empty home folder and few environment variables, so they cannot rely on your shell or on untracked files.
+
+`mayChange` lists exact paths from the repository's root, each agreed by the user. Protected: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts`, `jest` and `vitest` parts of an existing `package.json`.
+
+## 4. Write the input
+
+Instance names are the ones in Settings. The reviewer must be a different model from the builder. The values below are examples.
+
+```json
+{
+  "project": "/Users/you/code/shop-api",
+  "builder": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-6" },
+  "reviewer": { "instanceId": "codex", "model": "gpt-6.1" },
+  "setup": ["pnpm install --frozen-lockfile"],
+  "limits": { "nightHours": 6 },
+  "tasks": [
+    {
+      "title": "Fix empty cart total",
+      "text": "`cartTotal([])` returns NaN, shown as \"$NaN\". Make it return 0.\nAccepted when: a new test covers the empty cart.\nDo not change: the rounding of any other total.",
+      "checks": ["pnpm test", "pnpm typecheck"]
+    },
+    {
+      "title": "Export button",
+      "text": "Add a \"Download CSV\" button to the cart page, using the total from task 1.\nAccepted when: a new test reads the file's header row.\nDo not change: the checkout flow.",
+      "checks": ["pnpm test"],
+      "needs": [1],
+      "mayChange": ["package.json"]
+    }
+  ]
+}
+```
+
+`needs` holds numbers of earlier tasks. Other optional fields: `base` (default: the folder's current commit), `remote` (`origin`), `threadLinks`, and in `limits` also `taskMinutes`, `turnMinutes`, `checkMinutes`, and the quota caps `session` and `longer`.
+
+## 5. Start
+
+Save the JSON with your file-writing tool, outside the repository, so no shell reads the task text. `"$(cat …)"` then passes it unchanged, quotes, backticks, `$` and new lines included, on macOS and Linux:
+
+```sh
+dume workflow start overnight --key "$(date +%F)-1" --input "$(cat /tmp/overnight-input.json)" --json
+```
+
+**A fresh key for each try:** `-1`, then `-2`. A used key returns the old run and starts nothing; if the run's `startedAt` is earlier than your command, raise the number. To change a night that is waiting for Start, `dume workflow cancel <runId>` it first.
+
+Then run `dume workflow show <runId>` every minute or so while it prepares, which takes as long as the setup and checks do:
+
+- **`waiting` on `start-…`**: tell the user to open **Workflows**, read the question, including each task's text, and press **Start**. Unanswered for 12 hours, nothing runs.
+- **`stopped`** or **`paused`**: nothing ran. Say the run's reason in plain words, what would fix it, and ask before changing a check or a task.
+
+| Reason                                 | Fix                                                                                                |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| The unchanged code does not pass       | The output names the command. Repair setup, the check or the base, not by weakening what it guards |
+| A branch is already there              | The user renames or deletes it                                                                     |
+| Reviewer must be a different model     | Change one model                                                                                   |
+| Secret scan, unattended work, or quota | Follow the reason: the user changes a setting or waits                                             |
+
+For a free trial in a development copy of Dum-E: `"trial": true`, both instances `devReplay`, models `worker` and `reviewer`, and a `.dume-worker.json` in the repository.
