@@ -5700,6 +5700,31 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["idle", "background work"] as const)(
+    "keeps the process when only the worktree port changes (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const withPort = (port?: string) => ({
+          runtimePolicy: {
+            environment:
+              port === undefined ? undefined : { DUME_WORKTREE_PORT: Redacted.make(port) },
+          },
+        });
+        yield* h.startTurn("Request 1", withPort("20000"));
+        const originalOpts = h.claude.latestOptions();
+        if (state === "background work") yield* h.claude.emitAndWait(wakeTaskStarted);
+        yield* h.finishTurn();
+
+        // A failed lookup leaves the port out, and a later one may find another.
+        for (const port of [undefined, "20010"]) {
+          yield* h.startTurn("Request 2", withPort(port));
+          yield* h.finishTurn("Understood.");
+          assert.strictEqual(h.claude.latestOptions(), originalOpts);
+        }
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   describe("reverting a refused message during background work", () => {
     const reply = "00000000-0000-4000-8000-00000000a001";
     const transcriptLine = (type: "user" | "assistant", uuid: string, text: string) =>
