@@ -3,8 +3,24 @@
 The deny list blocks a short list of actions that agents should not take on their own, in every permission mode,
 including Full access.
 
-It covers Claude. Support for other agents is being added. It prevents accidents and does not stop every route: a
-script that runs a blocked command still gets through. It does not protect you from an agent that has been hijacked.
+It prevents accidents and does not stop every route: a script that runs a blocked command still gets through. It does
+not protect you from an agent that has been hijacked.
+
+## Which agents are covered
+
+**Settings → Deny list** shows each agent on the machine against each group, with the reason where the cover is not
+complete:
+
+- **Blocked**: every call Dum-E can see is checked.
+- **Partly**: some routes get through.
+- **Not enforced**: nothing is checked.
+- **Not checked yet**: the agent has not run since the server started. Start a turn with it to check.
+- **Off**: you turned the group off.
+
+Claude is checked on every tool call, though a recursive search can still reach a `.env` file. Codex is checked for
+commands and file changes, but not for text typed into a program that is already running, and its review guides can
+read `.env` files. Codex on Windows is not enforced. OpenCode matches the text of a command or file name, so variants get
+through. Antigravity and other ACP agents are not enforced. An older server shows no table.
 
 ## Turn a group on or off
 
