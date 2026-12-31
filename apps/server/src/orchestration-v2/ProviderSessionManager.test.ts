@@ -82,6 +82,8 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as RunGate from "./RunGate.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@dume/provider-core/server/ProviderAdapter";
 
@@ -853,6 +855,8 @@ function layerTest(input: {
     layerTestStores,
     layerConfiguredEventSink,
     layerTestProjectService,
+    // The same gate the manager reads: layers memoize by reference.
+    RunGate.layer.pipe(Layer.provide(layerTestDatabase)),
     EffectOutbox.layer.pipe(Layer.provide(layerTestDatabase)),
     IdAllocator.layer,
     layerConfiguredMcpRegistry,
@@ -1843,6 +1847,93 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
           spawnBeforeOpen: true,
         }),
       ),
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 lets no start survive a stop saved while it ran", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const handshakeStarted = yield* Deferred.make<void>();
+    const finishHandshake = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const gate = yield* RunGate.RunGate;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-stopped");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+      // The open passed its first check, then the sweep ran before the session was listed.
+      const opening = yield* open.pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(handshakeStarted);
+      yield* gate.stop("MacBook");
+      assert.deepEqual(yield* manager.closeAll, []);
+      yield* Deferred.succeed(finishHandshake, undefined);
+      assert.instanceOf(yield* Fiber.join(opening), ProviderSessionManager.ProviderSessionOpenError);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+      yield* gate.release;
+      const runtime = yield* open;
+      yield* gate.stop("MacBook");
+      // A session that outlived the stop still calls no agent, and none opens.
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const refused = yield* runtime
+        .startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread: makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "native-stopped",
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+            text: "turn",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        })
+        .pipe(Effect.flip);
+      assert.include(userFacingDispatchErrorMessage(refused), "Everything was stopped");
+      yield* open.pipe(Effect.flip);
+
+      assert.deepEqual(yield* manager.closeAll, []);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      yield* gate.release;
+      yield* open;
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          beforeOpen: () =>
+            Deferred.succeed(handshakeStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(finishHandshake)),
+            ),
+        }),
+      ),
+      Effect.scoped,
     );
   }),
 );
