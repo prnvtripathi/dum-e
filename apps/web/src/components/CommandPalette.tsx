@@ -60,11 +60,13 @@ import { resolveEnvironmentMachineKind } from "@dume/contracts/server";
 import { SourceControlProviderKind } from "@dume/contracts/sourceControl";
 import type { EnvironmentProject } from "@dume/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { openNextThreadNeedingYou } from "./overview/openNextThreadNeedingYou";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
+  ArrowRightIcon,
   LayoutListIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -2009,6 +2011,18 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "overview.open",
     run: async () => {
       await navigate({ to: "/overview" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:next-needs-you",
+    searchTerms: ["next", "needs you", "waiting", "approval", "question", "unread", "attention"],
+    title: gt`Go to next thread that needs you`,
+    icon: <ArrowRightIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "thread.nextNeedsYou",
+    run: async () => {
+      await openNextThreadNeedingYou(router);
     },
   });
 

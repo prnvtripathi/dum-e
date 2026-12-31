@@ -94,6 +94,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "projectSearch.toggle",
   "usage.open",
   "overview.open",
+  "thread.nextNeedsYou",
   "theme.select",
   "appearance.cycle",
   "themeEditor.toggle",
