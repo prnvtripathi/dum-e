@@ -14,6 +14,7 @@ import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { afterAll } from "vite-plus/test";
 
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
@@ -28,7 +29,9 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
+import * as NightReport from "./NightReport.ts";
 import { Quota } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
@@ -235,6 +238,12 @@ const input = (project: string, tasks: ReadonlyArray<object>) => ({
 
 const app = { label: "laptop", sessionId: "session-laptop" };
 
+const morning = (workflows: Workflows.Workflows["Service"]) =>
+  NightReport.latest().pipe(
+    Effect.provideService(Workflows.Workflows, workflows),
+    Effect.provide(VcsProcess.layer),
+  );
+
 it.live(
   "a night starts only from the app, and leaves a branch only for work that was checked and reviewed",
   () =>
@@ -275,6 +284,13 @@ it.live(
         request.data.body,
         '1. good\n   - Checks: `test "$(cat cart.txt)" != broken`\n2. breaks\n',
       );
+      const before = (yield* morning(workflows))!;
+      assert.equal(before.state, "waiting_for_start");
+      assert.equal(before.projectPath, root);
+      assert.deepStrictEqual(
+        before.needsDecision.map((decision) => decision.kind),
+        ["start"],
+      );
       // An agent's shell can answer, but it has no session: asked again, and nothing runs.
       yield* workflows.answer(runId, "start-1", { choice: "Start" });
       yield* asking("start-2");
@@ -312,6 +328,38 @@ it.live(
         git(root, "worktree", "list").includes(`/dume-night-${process.getuid?.()}/`),
         false,
       );
+
+      const report = (yield* morning(workflows))!;
+      const titles = (tasks: ReadonlyArray<{ readonly title: string }>) =>
+        tasks.map((each) => each.title);
+      assert.equal(report.state, "finished");
+      assert.deepStrictEqual(
+        report.needsDecision.map((each) => [each.kind, each.task?.title, each.task?.detail]),
+        [["task", "asks", "Which currency?"]],
+      );
+      assert.deepStrictEqual(titles(report.failed), ["breaks", "cheats"]);
+      assert.deepStrictEqual(titles(report.ready), ["good", "follows"]);
+      assert.equal(report.branch?.at, "there");
+      assert.equal(report.branch?.merged, false);
+
+      // Read from Git at each ask: merged, then the branch deleted, then the folder gone.
+      const nightBranch = report.branch!.name;
+      git(root, "merge", "--quiet", "--no-ff", nightBranch);
+      assert.deepStrictEqual((yield* morning(workflows))!.branch, {
+        name: nightBranch,
+        at: "there",
+        merged: true,
+      });
+      git(root, "branch", "--quiet", "-D", nightBranch);
+      assert.deepStrictEqual((yield* morning(workflows))!.branch, {
+        name: nightBranch,
+        at: "gone",
+        merged: true,
+      });
+      NodeFS.renameSync(root, `${root}-moved`);
+      const gone = (yield* morning(workflows))!;
+      assert.deepStrictEqual(gone.branch, { name: nightBranch, at: "unknown" });
+      assert.deepStrictEqual(titles(gone.ready), ["good", "follows"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -922,4 +970,96 @@ it.live("renames, deletes, modes, links and package scripts all count as changes
       "tests/renamed.txt",
     ]);
   }),
+);
+
+/** The report on a run as a file of another age, or one that is broken, might leave it. */
+const reportOn = (run: object, steps: ReadonlyArray<object> = []) => {
+  const epoch = "1970-01-01T00:00:00.000Z";
+  const row = { runId: "run", status: "completed", endedAt: epoch, detail: null, ...run };
+  return morning(
+    Workflows.Workflows.of({
+      ...Workflows.disabled,
+      list: () => Effect.succeed([row] as never),
+      get: () => Effect.succeed({ run: row, steps, references: [], questions: [] } as never),
+    }),
+  );
+};
+
+it.effect("the morning report groups, orders, and guesses nothing", () =>
+  Effect.gen(function* () {
+    const found = { problem: "x" };
+    const report = (yield* reportOn({
+      result: {
+        tasks: [
+          { task: 1, title: "plain", status: "combined" },
+          { task: 2, title: "fixed", status: "combined", rounds: 2 },
+          { task: 3, title: "found\n\u202eout", status: "combined", findings: [found] },
+          { task: 4, title: "old", status: "parked", reason: "tests_look_wrong: Is it?" },
+          { task: 5, title: "new", status: "parked", reason: "no", asked: true },
+          { task: 6, title: "broke", status: "parked", reason: "Failed.\nlong output" },
+          { task: 7, title: "after", status: "skipped" },
+          { task: 8, title: "late", status: "not_run" },
+          { task: 9, status: "something new" },
+          "not a task",
+        ],
+      },
+    }))!;
+    assert.deepStrictEqual(
+      report.ready.map((each) => each.title),
+      ["found out", "fixed", "plain"],
+    );
+    assert.deepStrictEqual(
+      report.needsDecision.map((each) => [each.kind, each.task?.detail]),
+      [
+        ["wrong_test", "Is it?"],
+        ["task", "no"],
+      ],
+    );
+    assert.deepStrictEqual(report.failed[0]?.detail, "Failed.");
+    assert.deepStrictEqual(
+      report.didNotRun.map((each) => each.title),
+      ["after", "late"],
+    );
+    assert.equal(report.unknown.length, 2);
+    // Nothing the result leaves out is filled in.
+    assert.equal(report.branch, undefined);
+    assert.equal(report.main, undefined);
+    assert.equal(report.trial, undefined);
+
+    const unreadable = (yield* reportOn({ result: "nonsense" }))!;
+    assert.equal(unreadable.unreadable, true);
+    assert.deepStrictEqual(unreadable.ready, []);
+
+    const paused = (yield* reportOn(
+      { status: "paused", endedAt: null, detail: "Stopped by you." },
+      [
+        { name: "prepare", result: { outcome: "done", value: { ok: true, night: {} } } },
+        { name: "gate-2-1", startedAt: "b", result: null },
+        { name: "main-1", startedAt: "a", result: { moved: "main moved.", read: true } },
+      ],
+    ))!;
+    assert.deepStrictEqual(
+      paused.needsDecision.map((each) => each.kind),
+      ["paused", "main_moved"],
+    );
+    assert.equal(paused.current?.task.number, 2);
+
+    const refused = (yield* reportOn(
+      { status: "stopped", detail: "The unchanged code does not pass." },
+      [
+        {
+          name: "prepare",
+          result: { outcome: "done", value: { ok: false, reason: "no", project: "/shop" } },
+        },
+      ],
+    ))!;
+    assert.equal(refused.state, "stopped");
+    assert.equal(refused.projectPath, "/shop");
+    assert.equal(refused.reason, "The unchanged code does not pass.");
+
+    yield* TestClock.adjust("73 hours");
+    assert.equal(yield* reportOn({}), null);
+    // Workflows off: no card, and no error.
+    assert.equal(yield* morning(Workflows.off), null);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

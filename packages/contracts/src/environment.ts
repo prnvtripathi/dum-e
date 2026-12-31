@@ -112,6 +112,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sideChats: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.getThreadPreviews`; the Overview shows no text where absent. */
   threadPreviews: Schema.optionalKey(Schema.Boolean),
+  /** Serves `workflows.nightReport`; the Overview shows no night card where absent. */
+  nightReport: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),

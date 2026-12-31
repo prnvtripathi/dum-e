@@ -223,6 +223,83 @@ export const WorkflowCounts = Schema.Struct({
 export type WorkflowCounts = typeof WorkflowCounts.Type;
 export type WorkflowRunsSnapshot = typeof WorkflowRunsSnapshot.Type;
 
+/** A task of a night. Its texts were written by people and agents: show them as plain text. */
+export const NightReportTask = Schema.Struct({
+  number: Schema.optionalKey(Schema.Int),
+  /** Empty when the night did not say. */
+  title: Schema.String,
+  /** Why it is in its group, in one line. */
+  detail: Schema.optionalKey(Schema.String),
+  /** Its build thread, on the server the report is from. */
+  threadId: Schema.optionalKey(Schema.String),
+  rounds: Schema.optionalKey(Schema.Int),
+  openFindings: Schema.optionalKey(Schema.Int),
+  size: Schema.optionalKey(
+    Schema.Struct({ files: Schema.Int, added: Schema.Int, removed: Schema.Int }),
+  ),
+});
+export type NightReportTask = typeof NightReportTask.Type;
+
+export const NightReportDecision = Schema.Struct({
+  kind: Schema.Literals(["start", "question", "paused", "main_moved", "task", "wrong_test"]),
+  text: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(NightReportTask),
+});
+export type NightReportDecision = typeof NightReportDecision.Type;
+
+/** The last night of one server, already grouped and ordered. */
+export const NightReport = Schema.Struct({
+  runId: Schema.String,
+  /** `ended` is a run that is over in a way this version has no name for. */
+  state: Schema.Literals([
+    "preparing",
+    "waiting_for_start",
+    "running",
+    "paused",
+    "stopped",
+    "cancelled",
+    "finished",
+    "ended",
+  ]),
+  /** The project's folder, when the night stored it. */
+  projectPath: Schema.optionalKey(Schema.String),
+  trial: Schema.optionalKey(Schema.Boolean),
+  /** Why it stopped or was cancelled. */
+  reason: Schema.optionalKey(Schema.String),
+  /** The task it is on, or stopped on. */
+  current: Schema.optionalKey(
+    Schema.Struct({ task: NightReportTask, total: Schema.optionalKey(Schema.Int) }),
+  ),
+  /** The night ended and its result cannot be read, so no task is grouped. */
+  unreadable: Schema.optionalKey(Schema.Boolean),
+  nothingCombined: Schema.optionalKey(Schema.Boolean),
+  /** The night's branch as Git has it now. */
+  branch: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.String,
+      at: Schema.Literals(["there", "changed", "gone", "unknown"]),
+      /** Absent when Git could not say. */
+      merged: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  /** Whether the default branch stayed put during the night. A move is a decision instead. */
+  main: Schema.optionalKey(Schema.Literals(["unchanged", "not_confirmed"])),
+  needsDecision: Schema.Array(NightReportDecision),
+  /** In the order to review them. */
+  ready: Schema.Array(NightReportTask),
+  failed: Schema.Array(NightReportTask),
+  didNotRun: Schema.Array(NightReportTask),
+  /** Tasks whose status this version does not know. */
+  unknown: Schema.Array(NightReportTask),
+  /** A model's line about the night, as plain text. */
+  written: Schema.optionalKey(Schema.String),
+});
+export type NightReport = typeof NightReport.Type;
+
+export const WorkflowNightReportInput = Schema.Struct({});
+export const WorkflowNightReportResult = Schema.Struct({ night: Schema.NullOr(NightReport) });
+export type WorkflowNightReportResult = typeof WorkflowNightReportResult.Type;
+
 /** What changed in the runs list since the last frame a watcher was sent. */
 export const WorkflowRunsChange = Schema.TaggedStruct("changed", {
   /** Runs new to the list or different from what was last sent. */

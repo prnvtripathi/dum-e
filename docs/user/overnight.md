@@ -94,6 +94,8 @@ A task that changes one of these is parked unless `mayChange` names the file: ex
 
 ## The morning
 
+The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
+
 The run's result starts with a summary, then the night's branch and its commit, whether `main` is confirmed unchanged, and each task:
 
 - **combined**: on `overnight/<date>`. Its findings that did not block are listed.

@@ -1665,6 +1665,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         // One ordered list, so a page ends where the next begins. As in `dume workflow list`, a
         // skipped run no other run invoked is listed only when asked for by status.
         const rows = yield* store.runsWhere({
+          workflow: filter.workflow,
           status: filter.status,
           tag: filter.tag,
           subject: filter.subject,

@@ -1532,6 +1532,24 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
   });
 
+  const workflowCounts = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:workflows:counts",
+    tag: WS_METHODS.workflowsCounts,
+  });
+  // Read when the Overview opens, and again when the counts change: never on a timer.
+  const nightReport = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:workflows:night-report",
+    tag: WS_METHODS.workflowsNightReport,
+    idleTtlMs: 0,
+    refreshTrigger: ({ environmentId }) => {
+      const counts = workflowCounts({ environmentId, input: {} });
+      return Atom.make((get) => {
+        const value = Option.getOrUndefined(AsyncResult.value(get(counts)));
+        return value && `${value.needsYou}:${value.active}:${value.total}`;
+      });
+    },
+  });
+
   // Read when an item's view opens: the live list holds only the newest runs of every subject.
   const workflowRunsAbout = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:server:workflows:about",
@@ -1765,6 +1783,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    nightReport,
     workflowsLive,
     workflowsLiveAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
