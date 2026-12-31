@@ -1,0 +1,30 @@
+# Deny list
+
+The deny list blocks a short list of actions that agents should not take on their own, in every permission mode,
+including Full access.
+
+It covers Claude. Support for other agents is being added. It prevents accidents and does not stop every route: a
+script that runs a blocked command still gets through. It does not protect you from an agent that has been hijacked.
+
+## Turn a group on or off
+
+Open **Settings → Deny list**, or search for a group's name in Settings or the command palette. All groups are on to
+start with. Turn one off when you want an agent to do that work, such as editing `AGENTS.md`. A change applies to
+running sessions at once.
+
+The switches belong to the environment whose server runs the agent, not to one project. Changing them needs permission
+to change that environment's settings, and a [managed policy](./managed-policy.md) can lock them. Update an older
+server to get them.
+
+## What is blocked
+
+| Group                        | Blocked                                                                                                                                                          | Still allowed                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Force push                   | `git push` with `--force`, `-f`, `--force-with-lease` or `+branch`                                                                                               | Normal pushes                                                                       |
+| Protected branches           | Pushing to or deleting `main`, `master` or the repository's default branch, including a plain `git push` while on one                                            | Pushing other branches, opening pull requests                                       |
+| Destroying infrastructure    | `terraform`, `tofu`, `pulumi` and `cdk` destroy, `kubectl delete`, `helm uninstall`, delete and terminate commands in `aws`, `gcloud` and `az`, `gh repo delete` | Plan, apply, read                                                                   |
+| Reading credential files     | `.env` files, private SSH keys, cloud, GitHub, npm and `.netrc` credentials, agent login files, Dum-E's own secrets                                              | `.env.example`, apps that load their own `.env`, files handed over by a secret card |
+| Editing agent rules or hooks | `AGENTS.md`, `CLAUDE.md`, settings and hooks in `.claude`, `.codex` and `.opencode`, Git hooks                                                                   | Reading them                                                                        |
+
+Dum-E's own settings stay protected against agent edits while any group is on. Dum-E's own Git buttons are not
+affected.
