@@ -313,6 +313,15 @@
       },
       "locked": true
     },
+    "runLimits": {
+      "value": {
+        "workingMinutes": 240,
+        "turns": 50,
+        "tokens": 0,
+        "agents": 6
+      },
+      "locked": true
+    },
     "storageCleanup": {
       "value": {
         "worktreeKeepWhen": "uncommitted-changes",

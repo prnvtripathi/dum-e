@@ -3723,6 +3723,8 @@ export const OrchestrationV2Command = Schema.Union([
     stopDelegatedTasks: Schema.optional(Schema.Boolean),
     /** Part of Stop everything, which no person sends message by message. */
     stopAll: Schema.optional(Schema.Boolean),
+    /** Why a run limit stopped the thread, written into it. */
+    notice: Schema.optional(Schema.Struct({ title: Schema.String, detail: Schema.String })),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),

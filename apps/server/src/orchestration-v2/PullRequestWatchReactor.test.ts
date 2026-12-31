@@ -81,6 +81,8 @@ const layerTest = Layer.mergeAll(
       databaseLayer: layerDatabase,
       runEffectWorker: false,
       settings: {
+        // These threads share one database and stay running, past the agent limit's default.
+        runLimits: { agents: 0 },
         providerInstances: {
           [modelSelection.instanceId]: { driver, enabled: true },
         },

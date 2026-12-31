@@ -17,6 +17,8 @@ export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()
   {
     reason: Schema.String,
     final: Schema.optional(Schema.Boolean),
+    /** A start the server refused at its agent limit, which a step waits out. */
+    full: Schema.optional(Schema.Boolean),
     /** A read that saw the turn at work before it failed: the failure continues no earlier one. */
     reached: Schema.optional(Schema.Boolean),
   },
@@ -50,6 +52,8 @@ export const AgentTurn = Schema.Struct({
   startedAt: Schema.optional(Schema.Number),
   /** Why no turn was started, for a step that takes that as an answer. The ids are then empty. */
   failed: Schema.optional(Schema.String),
+  /** `failed` because the server had no place for another agent. */
+  full: Schema.optional(Schema.Boolean),
 });
 export type AgentTurn = typeof AgentTurn.Type;
 

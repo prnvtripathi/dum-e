@@ -50,6 +50,9 @@ const LOST_READS = 4;
 const MAX_LIMIT_WAIT = Duration.toMillis("6 hours");
 const AFTER_RESET = Duration.toMillis("2 minutes");
 const LIMIT_WAITS = 3;
+/** How often a step asks again for a place among the running agents, backing off to the second. */
+const PLACE_WAIT = Duration.toMillis("15 seconds");
+const MAX_PLACE_WAIT = Duration.toMillis("2 minutes");
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -338,6 +341,16 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           ...turn,
           startedAt,
         })),
+        Effect.catchIf(
+          (error) => error._tag === "WorkflowAgentError" && error.full === true,
+          (error) =>
+            Effect.succeed<AgentTurn>({
+              threadId: "",
+              turnId: "",
+              failed: text(error),
+              full: true,
+            }),
+        ),
         // No machine, no project, no link: for a step that takes failure as an answer, that is one.
         onFailure === "pause"
           ? Function.identity
@@ -345,6 +358,52 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
             ),
       );
+  /**
+   * Starts a turn, waiting while the server has no place for another agent. The wait is bounded by
+   * the step's time limit and is not the agent's time.
+   */
+  const startWhenFree = Effect.fn("workflow.agent.startWhenFree")(function* <E>(
+    at: string,
+    begin: Effect.Effect<AgentTurn, E>,
+    again: Effect.Effect<AgentTurn, E>,
+  ) {
+    let turn = yield* journaled(run, name, at, AgentTurn, begin);
+    let placeMs = 0;
+    for (
+      let tries = 1;
+      turn.full === true && (timeoutMs === undefined || placeMs < timeoutMs);
+      tries++
+    ) {
+      // From the durations asked for, so a replay counts the same wait.
+      const ms = Math.min(PLACE_WAIT * 2 ** (tries - 1), MAX_PLACE_WAIT);
+      yield* journaled(
+        run,
+        name,
+        `${at}/place/${tries}/wait`,
+        Schema.Void,
+        Effect.andThen(
+          run.store.stepDetail(run.runId, name, "waiting for a free place among the agents"),
+          run.store.runStatus(run.runId, "waiting", `agent ${name}: waiting for a free place`),
+        ),
+      );
+      yield* DurableClock.sleep({
+        name: `${at}/place/${tries}/sleep`,
+        duration: Duration.millis(ms),
+        inMemoryThreshold: Duration.zero,
+      });
+      placeMs += ms;
+      turn = yield* journaled(
+        run,
+        name,
+        `${at}/place/${tries}`,
+        AgentTurn,
+        Effect.tap(again, (next) =>
+          next.full === true ? Effect.void : run.store.stepDetail(run.runId, name, ""),
+        ),
+      );
+    }
+    return { turn, placeMs };
+  });
   /**
    * The turn's result. The engine watches the turn outside the run and wakes the run once it
    * ends, so an engine that stops while an agent works is not held up by it.
@@ -436,16 +495,17 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   let waitedMs = 0;
   const waited = () => (waitedMs === 0 ? {} : { waitedMs });
   for (let round = 0; ; round++) {
-    let turn = yield* journaled(
-      run,
-      name,
+    const first = start(`${round}`, options.brief, options.thread);
+    const begun = yield* startWhenFree(
       `agent/${name}/${round}/start`,
-      AgentTurn,
       Effect.andThen(
         run.store.stepStarted(run.runId, name, "agent", agentMessageId(keyOf(`${round}`))),
-        start(`${round}`, options.brief, options.thread),
+        first,
       ),
+      first,
     );
+    let turn = begun.turn;
+    waitedMs += begun.placeMs;
     // Counted from the step's first turn, so corrections do not buy more time.
     let startedAt = turn.startedAt;
     let limit: { readonly usageLimited?: boolean; readonly resetAt?: string } = {};
@@ -491,22 +551,21 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               duration: Duration.millis(Math.max(0, wait.until - (yield* Clock.currentTimeMillis))),
               inMemoryThreshold: Duration.zero,
             });
-            const continued = yield* journaled(
-              run,
-              name,
+            const key = `${round}/limit/${waits}`;
+            const next = start(key, "Continue where you left off.", threadOf(limited));
+            const { turn: continued, placeMs } = yield* startWhenFree(
               `${at}/continue`,
-              AgentTurn,
               Effect.gen(function* () {
-                const key = `${round}/limit/${waits}`;
                 yield* run.store.stepMessage(run.runId, name, agentMessageId(keyOf(key)));
-                const next = yield* start(key, "Continue where you left off.", threadOf(limited));
+                const sent = yield* next;
                 yield* run.store.stepDetail(run.runId, name, "");
-                return next;
+                return sent;
               }),
+              next,
             );
             // The wait is not the agent's time.
-            if (startedAt !== undefined) startedAt += wait.until - wait.from;
-            waitedMs += wait.until - wait.from;
+            if (startedAt !== undefined) startedAt += wait.until - wait.from + placeMs;
+            waitedMs += wait.until - wait.from + placeMs;
             limit = {};
             if (continued.failed !== undefined) {
               problem = `the thread could not be continued after its usage limit: ${continued.failed}`;
@@ -542,26 +601,27 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           : `the agent's result did not fit: ${misfit}`;
       if (correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
-      const corrected = yield* journaled(
-        run,
-        name,
+      const correcting = start(
+        `${round}/correct/${correction}`,
+        misfit === undefined
+          ? "Your turn ended without an accepted result. Do not redo the work: call `dume_submit_output` now with the result of what you did."
+          : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`dume_submit_output\` again with a corrected result.`,
+        threadOf(turn),
+      );
+      const { turn: corrected, placeMs } = yield* startWhenFree(
         `agent/${name}/${round}/correct/${correction}`,
-        AgentTurn,
         Effect.andThen(
           run.store.stepMessage(
             run.runId,
             name,
             agentMessageId(keyOf(`${round}/correct/${correction}`)),
           ),
-          start(
-            `${round}/correct/${correction}`,
-            misfit === undefined
-              ? "Your turn ended without an accepted result. Do not redo the work: call `dume_submit_output` now with the result of what you did."
-              : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`dume_submit_output\` again with a corrected result.`,
-            threadOf(turn),
-          ),
+          correcting,
         ),
+        correcting,
       );
+      if (startedAt !== undefined) startedAt += placeMs;
+      waitedMs += placeMs;
       if (corrected.failed !== undefined) {
         problem = `${problem}, and it could not be asked again: ${corrected.failed}`;
         break;
