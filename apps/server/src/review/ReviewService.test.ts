@@ -182,7 +182,12 @@ describe("ReviewService", () => {
       commit("gone", gone);
       commit("elsewhere", `${elsewhere} (codex, custom)`);
       commit("forged", "import:someone:session (claude, opus)");
-      commit("huge", "x".repeat(200_000));
+      // By stdin, because Linux refuses one argument this long.
+      NodeChildProcess.execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-F", "-"],
+        { cwd: workspaceRoot, input: `huge\n\nDume-Thread: ${"x".repeat(200_000)}` },
+      );
 
       const [{ commits }, hidden] = yield* Effect.gen(function* () {
         const review = yield* ReviewService.ReviewService;
