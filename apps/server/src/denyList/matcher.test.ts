@@ -30,7 +30,9 @@ beforeAll(() => {
     NodePath.join(home, ".dume/userdata/secrets/files"),
     NodePath.join(repo, "src"),
     NodePath.join(repo, ".claude/hooks"),
-    NodePath.join(root, "other"),
+    NodePath.join(repo, ".git"),
+    NodePath.join(root, "other/.git"),
+    NodePath.join(root, "other/apps/server"),
   ]) {
     NodeFS.mkdirSync(directory, { recursive: true });
   }
@@ -45,7 +47,7 @@ afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 const facts = (overrides: Partial<DenyListFacts> = {}): DenyListFacts => ({
   homeDir: home,
   stateDir: NodePath.join(home, ".dume/userdata"),
-  currentBranch: async (cwd) => (cwd.endsWith("/other") ? "main" : "feature/x"),
+  currentBranch: async (cwd) => (/\/other(\/|$)/.test(cwd) ? "main" : "feature/x"),
   defaultBranch: async () => "trunk",
   ...overrides,
 });
@@ -95,6 +97,7 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "if true; then git push -f; fi",
     "find . -maxdepth 0 -exec git push -f \\;",
     "git push origin \\\n  --force",
+    "env -S 'git push -f'",
     "git status\r\ngit push -f\r\n",
   ],
   "protected-branches": [
@@ -115,6 +118,12 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "git checkout main && git push",
     "git switch master && git push origin HEAD",
     'git -C ../other push origin "$(git branch --show-current)"',
+    "git -C ../other push origin $(git rev-parse --abbrev-ref HEAD)",
+    'git -C ../other push origin "HEAD:$(git branch --show-current)"',
+    "git checkout main && cd src && git push",
+    "git branch -d main",
+    "git branch -D master",
+    "git branch --delete --force trunk",
   ],
   "destroy-infrastructure": [
     "terraform destroy",
@@ -125,6 +134,16 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "pulumi -C infra down",
     "cdk destroy --all",
     "npx cdk destroy",
+    "pnpm cdk destroy",
+    "npx aws-cdk destroy",
+    "npx -y cdk@latest destroy",
+    "npm exec -- cdk destroy",
+    "bun cdk destroy",
+    "kubectl --request-timeout 5s delete pod x",
+    "kubectl -v 6 delete pod x",
+    "kubectl delete pod x --dry-run=none",
+    "gh -R a/b repo delete",
+    "terragrunt run-all destroy",
     "pnpm exec cdk destroy",
     "kubectl delete pod web",
     "kubectl -n prod delete deployment web",
@@ -144,6 +163,13 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
   "credential-files": [
     "cat .env",
     "cat .env.local",
+    "cat .envrc",
+    "cat .env*",
+    "jq . .env",
+    "yq e '.a' .env",
+    "jq --rawfile k .env -n '$k'",
+    "mv .env /tmp/x",
+    "sed -n p .env",
     "head -n 3 ./.env.production",
     "grep KEY .env",
     "grep -v '^#' .env",
@@ -191,6 +217,11 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "git rm AGENTS.md",
     "git checkout -- CLAUDE.md",
     "git restore AGENTS.md",
+    "git restore --staged --worktree AGENTS.md",
+    "git checkout AGENTS.md",
+    "git checkout HEAD AGENTS.md",
+    "rm -rf .claude/*",
+    "git config --unset core.hooksPath",
     "git config core.hooksPath /tmp/hooks",
     "printf x > .git/hooks/pre-commit",
     "chmod -x .husky/pre-commit",
@@ -245,6 +276,43 @@ const ALLOWED: ReadonlyArray<string> = [
   "git config user.name x",
   "cat <<'EOF' > notes.txt\ngit push --force\nEOF",
   "# git push --force",
+  "jq -e '.env' package.json",
+  "cat p.json | jq -e .env",
+  "jq --arg k v '.env[$k] = $v' p.json",
+  "yq eval '.env' f.yml",
+  "yq e '.environments[]' f.yml",
+  "git push origin refs/tags/v1",
+  'git push origin "v$VERSION"',
+  "gcloud functions deploy delete-user --runtime nodejs20",
+  "gcloud run services describe delete-worker",
+  "az webapp show --name delete-worker -g rg",
+  "gcloud iam service-accounts add-iam-policy-binding delete-bot@p.iam.gserviceaccount.com",
+  "aws lambda get-function --function-name delete-worker",
+  "cat .env.d.ts .env.dist .env.defaults .environment.ts",
+  "printf x > docs/agents.md",
+  "printf x > docs/claude.md",
+  'cd "$(git rev-parse --show-toplevel)" && git push',
+  "mv .env.local .env",
+  "cp .env .env.local",
+  "sed -i s/a/b/ .env",
+  "git restore --staged AGENTS.md",
+  "kubectl delete --help",
+  "kubectl delete pod x --dry-run=client",
+  "git push --dry-run origin main",
+  "terraform workspace select destroy",
+  "git branch -d feature/y",
+  "git branch main-backup",
+];
+
+/** Run from `other`, which is on `main`. */
+const FROM_MAIN: ReadonlyArray<string> = [
+  "git checkout -b feat && cd apps/server && git push -u origin HEAD",
+  "git checkout -b feat && git -C . push -u origin HEAD",
+  "git checkout -qb feat origin/main && git push -u origin HEAD",
+  'git checkout -b feat && cd "$(git rev-parse --show-toplevel)" && git push',
+  "git push origin v$V",
+  'git push origin "$BRANCH"',
+  "git push origin refs/tags/v1",
 ];
 
 describe("checkDenyList commands", () => {
@@ -256,6 +324,19 @@ describe("checkDenyList commands", () => {
 
   it.each(ALLOWED)("allows: %s", async (text) => {
     expect(await command(text)).toBe("allowed");
+  });
+
+  it.each(FROM_MAIN)("allows from main: %s", async (text) => {
+    const cwd = NodePath.join(root, "other");
+    expect(await check({ kind: "command", command: text, cwd })).toBe("allowed");
+  });
+
+  it("goes by the name a rule file has on disk", async () => {
+    // Only a case-insensitive disk reaches AGENTS.md by another spelling.
+    const spelled = NodeFS.existsSync(NodePath.join(repo, "agents.md"));
+    expect(await check({ kind: "edit", path: "agents.md", cwd: repo })).toBe(
+      spelled ? "agent-rules" : "allowed",
+    );
   });
 
   it("allows each group once its switch is off", async () => {
@@ -309,7 +390,9 @@ describe("checkDenyList files", () => {
 
   it.each([
     ["AGENTS.md", "agent-rules"],
-    ["claude.md", "agent-rules"],
+    ["CLAUDE.md", "agent-rules"],
+    ["templates/AGENTS.md", "agent-rules"],
+    ["docs/claude.md", "allowed"],
     [".claude/settings.json", "agent-rules"],
     ["src/link/hooks/new.sh", "agent-rules"],
     [".codex/hooks.json", "agent-rules"],
