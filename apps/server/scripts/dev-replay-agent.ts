@@ -1,13 +1,36 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date
+// oxlint-disable-next-line dume/no-low-value-comments -- the Worker's script format is documented here and nowhere else
 /**
  * A free ACP agent for dev servers. It plays recorded ACP transcripts with simulated
  * streaming, so the real adapter, orchestration, and UI run without a paid model.
  * Each scenario is a "model"; each prompt plays the next recorded turn.
  * Unlike acp-replay-agent.ts, it does not assert the client's frames.
+ *
+ * The "Worker" model is not a recording: it does small real jobs, scripted by
+ * `.dume-worker.json` at the root of the git repo the session runs in.
+ *
+ *   { "rules": [ { "when": "text", "turns": [ turn, ... ] } ] }
+ *
+ * A thread takes the first rule whose `when` occurs in its first prompt (no `when`
+ * matches any), so put a reviewer's rule above a builder's when the review prompt
+ * quotes the task. Each later prompt plays the next turn; the last one repeats.
+ * A turn has any of these, run in this order:
+ *
+ *   "usageLimit": true      refuse the prompt with a reset two minutes ahead
+ *   "write": {path: text}   write files; `{{fake-key}}` becomes a made-up access key
+ *   "commit": "message"     commit the files this turn wrote
+ *   "ask": {"question": "text", "choices": ["a", "b"]}   ask the user and wait
+ *   "result": any JSON      submit with `dume_submit_output`; `{{commit}}` becomes HEAD
+ *   "hang": true            never end, until interrupted
+ *
+ * Paths are relative to the repo; `..`, `.git` and symlinks are refused. Which turn a
+ * thread is on is kept in `.dume-worker-state/`, which ignores itself.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
 interface LogicalFrame {
@@ -222,6 +245,232 @@ function permissionRejectedToolCallId(request: LogicalFrame, answer: unknown): s
   return rejected ? params.toolCall?.toolCallId : undefined;
 }
 
+const WORKER = { id: "worker", name: "Worker" };
+const WORKER_SCRIPT = ".dume-worker.json";
+const WORKER_STATE = ".dume-worker-state";
+
+interface WorkerTurn {
+  readonly usageLimit?: boolean;
+  readonly write?: Readonly<Record<string, string>>;
+  readonly commit?: string;
+  readonly ask?: { readonly question: string; readonly choices: ReadonlyArray<string> };
+  readonly result?: unknown;
+  readonly hang?: boolean;
+}
+
+const WORKER_TURN_KEYS = new Set(["usageLimit", "write", "commit", "ask", "result", "hang"]);
+
+interface WorkerScript {
+  readonly rules: ReadonlyArray<{
+    readonly when?: string;
+    readonly turns: ReadonlyArray<WorkerTurn>;
+  }>;
+}
+
+interface McpStdioServer {
+  readonly name: string;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+}
+
+/** The absolute path of `relative` under `root`, or an error if it could land elsewhere. */
+function workerPath(root: string, relative: string): string {
+  const refuse = () => new Error(`Refused path outside the working folder: ${relative}`);
+  if (NodePath.isAbsolute(relative)) throw refuse();
+  let current = root;
+  for (const segment of relative.split(/[\\/]/)) {
+    // `.git` in any case, and its Windows short name, would reach the repo's own settings.
+    if (["", ".", ".."].includes(segment) || /^(\.git|git~\d+)$/i.test(segment)) throw refuse();
+    current = NodePath.join(current, segment);
+    if (NodeFS.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw refuse();
+  }
+  return current;
+}
+
+function workerGit(
+  cwd: string,
+  signal: AbortSignal,
+  ...args: ReadonlyArray<string>
+): Promise<string> {
+  // Inherited GIT_DIR and friends would point git at another repo.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  const settings = [
+    "user.name=Replay Worker",
+    "user.email=worker@replay.invalid",
+    "commit.gpgsign=false",
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+  ].flatMap((setting) => ["-c", setting]);
+  return new Promise((resolve, reject) => {
+    NodeChildProcess.execFile(
+      "git",
+      ["--literal-pathspecs", ...settings, ...args],
+      { cwd, env, signal, killSignal: "SIGKILL" },
+      (error, stdout) => (error ? reject(error) : resolve(stdout.trim())),
+    );
+  });
+}
+
+/** Calls `dume_submit_output` on the session's `dume` MCP server. Resolves to its refusal, if any. */
+function submitWorkerResult(
+  server: McpStdioServer,
+  json: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const child = NodeChildProcess.spawn(server.command, [...server.args], {
+      env: {
+        ...process.env,
+        ...Object.fromEntries(server.env.map(({ name, value }) => [name, value])),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+      signal,
+      killSignal: "SIGKILL",
+    });
+    let answer: { readonly refusal: string | undefined } | undefined;
+    let failure: Error | undefined;
+    const send = (message: Record<string, unknown>) =>
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    child.on("error", (error) => (failure = error));
+    child.stdin.on("error", () => {});
+    NodeReadline.createInterface({ input: child.stdout }).on("line", (line) => {
+      const message = JSON.parse(line) as JsonRpcMessage;
+      if (message.id === 1) {
+        send({ method: "notifications/initialized" });
+        send({
+          id: 2,
+          method: "tools/call",
+          params: { name: "dume_submit_output", arguments: { json } },
+        });
+      } else if (message.id === 2) {
+        const result = message.result as
+          | { isError?: boolean; content?: ReadonlyArray<{ text?: string }> }
+          | undefined;
+        answer = {
+          refusal:
+            message.error !== undefined
+              ? JSON.stringify(message.error)
+              : result?.isError === true
+                ? (result.content?.map((part) => part.text).join("\n") ?? "")
+                : undefined,
+        };
+        child.kill("SIGKILL");
+      }
+    });
+    // Settled only once the process is gone, so an interrupted turn leaves nothing behind.
+    child.on("close", () => {
+      if (answer !== undefined) resolve(answer.refusal);
+      else reject(failure ?? new Error("The dume MCP server exited without answering"));
+    });
+    send({
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "dume-replay-worker", version: "1" },
+      },
+    });
+  });
+}
+
+/** The script turn this prompt plays, remembered on disk so a restarted agent carries on. */
+function nextWorkerTurn(root: string, sessionId: string, prompt: string): WorkerTurn {
+  const scriptPath = workerPath(root, WORKER_SCRIPT);
+  if (!NodeFS.existsSync(scriptPath)) {
+    throw new Error(`The Worker model needs ${WORKER_SCRIPT} in ${root}`);
+  }
+  const script = JSON.parse(NodeFS.readFileSync(scriptPath, "utf8")) as WorkerScript;
+  const name = NodeCrypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
+  const statePath = workerPath(root, `${WORKER_STATE}/${name}.json`);
+  const state = NodeFS.existsSync(statePath)
+    ? (JSON.parse(NodeFS.readFileSync(statePath, "utf8")) as { rule: number; turn: number })
+    : {
+        rule: script.rules.findIndex(
+          (rule) => rule.when === undefined || prompt.includes(rule.when),
+        ),
+        turn: 0,
+      };
+  const turns = script.rules[state.rule]?.turns;
+  const turn = turns?.[Math.min(state.turn, turns.length - 1)];
+  if (turn === undefined) throw new Error(`No turn in ${WORKER_SCRIPT} for this thread`);
+  const unknown = Object.keys(turn).find((key) => !WORKER_TURN_KEYS.has(key));
+  if (unknown !== undefined) throw new Error(`Unknown key in ${WORKER_SCRIPT}: ${unknown}`);
+  NodeFS.mkdirSync(NodePath.dirname(statePath), { recursive: true });
+  NodeFS.writeFileSync(workerPath(root, `${WORKER_STATE}/.gitignore`), "*\n");
+  NodeFS.writeFileSync(statePath, JSON.stringify({ rule: state.rule, turn: state.turn + 1 }));
+  return turn;
+}
+
+// Built at run time so the repo never holds anything a secret scanner would flag.
+function fakeKey(): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const body = Array.from({ length: 16 }, () => alphabet[NodeCrypto.randomInt(alphabet.length)]);
+  return ["AK", "IA", ...body].join("");
+}
+
+async function runWorkerTurn(input: {
+  readonly cwd: string;
+  readonly sessionId: string;
+  readonly prompt: string;
+  readonly mcpServers: ReadonlyArray<McpStdioServer>;
+  readonly signal: AbortSignal;
+  readonly say: (text: string) => void;
+  /** Resolves to false when the user stopped the turn instead of answering. */
+  readonly ask: (ask: NonNullable<WorkerTurn["ask"]>) => Promise<boolean>;
+}): Promise<void> {
+  const { signal, say } = input;
+  const root = NodeFS.realpathSync(input.cwd);
+  const git = (...args: ReadonlyArray<string>) => workerGit(root, signal, ...args);
+  // In a subfolder of a repo, a commit would reach outside the working folder.
+  if (NodeFS.realpathSync(await git("rev-parse", "--show-toplevel")) !== root) {
+    throw new Error(`Refused: ${root} is not the root of a git repo`);
+  }
+  const turn = nextWorkerTurn(root, input.sessionId, input.prompt);
+  if (turn.usageLimit === true) {
+    throw Object.assign(new Error("Replay usage limit reached"), {
+      code: -32003,
+      data: { resetsAt: new Date(Date.now() + 2 * 60_000).toISOString() },
+    });
+  }
+  const writes = Object.entries(turn.write ?? {});
+  // Every path is checked before the first write.
+  const targets = writes.map(([file, text]) => [workerPath(root, file), text] as const);
+  for (const [target, text] of targets) {
+    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+    NodeFS.writeFileSync(target, text.replaceAll("{{fake-key}}", fakeKey));
+  }
+  const files = writes.map(([file]) => file);
+  if (files.length > 0) say(`Wrote ${files.join(", ")}. `);
+  if (turn.commit !== undefined && files.length > 0) {
+    await git("add", "--", ...files);
+    // A repeated turn may write what is already there.
+    if ((await git("status", "--porcelain", "--", ...files)) !== "") {
+      await git("commit", "--quiet", "-m", turn.commit, "--", ...files);
+      say(`Committed "${turn.commit}". `);
+    }
+  }
+  if (turn.ask !== undefined && !(await input.ask(turn.ask))) return;
+  if (turn.result !== undefined && !signal.aborted) {
+    const server = input.mcpServers.find((candidate) => candidate.name === "dume");
+    if (server === undefined) throw new Error("The session has no dume MCP server");
+    const head = await git("rev-parse", "HEAD");
+    const json = JSON.stringify(turn.result).replaceAll("{{commit}}", head);
+    const refusal = await submitWorkerResult(server, json, signal);
+    say(refusal === undefined ? "Submitted the result." : `Result refused: ${refusal}`);
+  }
+  if (turn.hang === true) {
+    say("Working until interrupted.");
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  }
+}
+
 function runAgent(): void {
   const scenarios: ReadonlyArray<{
     readonly id: string;
@@ -229,6 +478,9 @@ function runAgent(): void {
     readonly file: string;
   }> = PROTOCOL_V2 ? V2_SCENARIOS : SCENARIOS;
   const defaultScenario = scenarios[0]!;
+  const models: ReadonlyArray<{ readonly id: string; readonly name: string }> = PROTOCOL_V2
+    ? scenarios
+    : [...scenarios, WORKER];
   const turnsByScenario = new Map<string, ReadonlyArray<ReplayTurn>>();
   const loadTurns = (scenarioId: string) => {
     const cached = turnsByScenario.get(scenarioId);
@@ -249,6 +501,7 @@ function runAgent(): void {
       model: string;
       promptCount: number;
       cancel: (() => void) | undefined;
+      mcpServers: ReadonlyArray<McpStdioServer>;
       /** Stops work a v2 turn left running. */
       readonly background: AbortController;
     }
@@ -274,6 +527,23 @@ function runAgent(): void {
   const sleep = (ms: number, signal: AbortSignal, maxMs = MAX_RECORDED_DELAY_MS) =>
     untilAbort(new Promise((resolve) => setTimeout(resolve, Math.min(ms, maxMs))), signal);
 
+  // Asks the client and resolves with its answer, or undefined when the turn is cancelled.
+  const askClient = async (
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => {
+    const id = nextAgentRequestId++;
+    let answer: unknown;
+    const response = new Promise((resolve) =>
+      pendingAgentRequests.set(String(id), (result) => resolve((answer = result))),
+    );
+    send({ id, method, params });
+    await untilAbort(response, signal);
+    pendingAgentRequests.delete(String(id));
+    return answer;
+  };
+
   const playTurn = async (
     sessionId: string,
     frames: ReadonlyArray<ReplayFrame>,
@@ -286,14 +556,11 @@ function runAgent(): void {
       if (frame.kind === "request") {
         await sleep(recorded.afterMs ?? FRAME_DELAY_MS, signal, maxDelayMs);
         if (signal.aborted) return;
-        const id = nextAgentRequestId++;
-        let answer: unknown;
-        const response = new Promise((resolve) =>
-          pendingAgentRequests.set(String(id), (result) => resolve((answer = result))),
+        const answer = await askClient(
+          frame.method,
+          frame.params as Record<string, unknown>,
+          signal,
         );
-        send({ id, method: frame.method, params: frame.params as Record<string, unknown> });
-        await untilAbort(response, signal);
-        pendingAgentRequests.delete(String(id));
         // The client answers "cancelled" when the user stops the turn mid-request.
         const outcome = (answer as { outcome?: { outcome?: string } } | undefined)?.outcome;
         if (signal.aborted || outcome?.outcome === "cancelled") return "cancelled";
@@ -344,8 +611,9 @@ function runAgent(): void {
       options: scenarios.map((scenario) => ({ value: scenario.id, name: scenario.name })),
     },
   ];
-  const openSession = (sessionId: string, cwd: unknown) =>
+  const openSession = (sessionId: string, cwd: unknown, mcpServers: unknown) =>
     sessions.set(sessionId, {
+      mcpServers: Array.isArray(mcpServers) ? (mcpServers as Array<McpStdioServer>) : [],
       cwd: typeof cwd === "string" ? cwd : process.cwd(),
       model: defaultScenario.id,
       promptCount: 0,
@@ -353,7 +621,7 @@ function runAgent(): void {
       background: new AbortController(),
     });
   const selectScenario = (sessionId: unknown, scenarioId: unknown) => {
-    if (!scenarios.some((scenario) => scenario.id === scenarioId)) {
+    if (!models.some((model) => model.id === scenarioId)) {
       throw Object.assign(new Error(`Unknown replay scenario ${String(scenarioId)}`), {
         code: -32602,
       });
@@ -392,16 +660,13 @@ function runAgent(): void {
         // Loading after a restart keeps the thread usable; Dum-E already holds its history.
         const sessionId =
           message.method === "session/new" ? NodeCrypto.randomUUID() : String(params.sessionId);
-        openSession(sessionId, params.cwd);
+        openSession(sessionId, params.cwd, params.mcpServers);
         const setup = PROTOCOL_V2
           ? { configOptions: modelConfigOptions(defaultScenario.id) }
           : {
               models: {
                 currentModelId: defaultScenario.id,
-                availableModels: scenarios.map((scenario) => ({
-                  modelId: scenario.id,
-                  name: scenario.name,
-                })),
+                availableModels: models.map((model) => ({ modelId: model.id, name: model.name })),
               },
             };
         return { ...(message.method === "session/new" ? { sessionId } : {}), ...setup };
@@ -427,6 +692,50 @@ function runAgent(): void {
             code: -32003,
             data: { resetsAt: new Date(Date.now() + 2 * 60_000).toISOString() },
           });
+        }
+        if (session.model === WORKER.id) {
+          const controller = new AbortController();
+          session.cancel = () => controller.abort();
+          try {
+            await runWorkerTurn({
+              cwd: session.cwd,
+              sessionId,
+              // Dum-E adds its instructions after the request, and their words would match rules too.
+              prompt: (params.prompt as ReadonlyArray<{ text?: string }>)
+                .map((block) => block.text ?? "")
+                .join("\n")
+                .split("</user_request>")[0]!,
+              mcpServers: session.mcpServers,
+              signal: controller.signal,
+              say: (text) =>
+                sendUpdate(sessionId, {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text },
+                }),
+              ask: async ({ question, choices }) => {
+                const answer = (await askClient(
+                  "elicitation/create",
+                  {
+                    sessionId,
+                    mode: "form",
+                    message: question,
+                    requestedSchema: {
+                      type: "object",
+                      properties: { answer: { type: "string", title: "Answer", enum: choices } },
+                      required: ["answer"],
+                    },
+                  },
+                  controller.signal,
+                )) as { action?: string } | undefined;
+                return !controller.signal.aborted && answer?.action !== "cancel";
+              },
+            });
+          } catch (error) {
+            if (!controller.signal.aborted) throw error;
+          } finally {
+            session.cancel = undefined;
+          }
+          return { stopReason: controller.signal.aborted ? "cancelled" : "end_turn" };
         }
         const turns = loadTurns(session.model);
         const turn = turns[session.promptCount % Math.max(turns.length, 1)];
@@ -534,6 +843,10 @@ function runAgent(): void {
           },
         }),
     );
+  });
+  // Dum-E closed the pipe: stop running turns so their processes do not outlive this one.
+  input.on("close", () => {
+    for (const session of sessions.values()) session.cancel?.();
   });
 }
 

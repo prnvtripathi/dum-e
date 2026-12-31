@@ -134,16 +134,18 @@ export function denyTextRules(
    */
   const credential = (name: string) =>
     opencode === "1.x" ? relativeNames(home, name) : [`${home}/${name}`];
-  /** A file of Dum-E's, however OpenCode may name it. */
-  const own = (file: string) => {
+  /** A file of Dum-E's, named from the folder above its state, however OpenCode may name it. */
+  const beside = (name: string) => {
+    const full = `${parent}/${name}`;
     // From a project that is the home folder. A state folder elsewhere has no such name.
-    const inHome = state.startsWith(`${home}/`) ? `${state.slice(home.length + 1)}/${file}` : null;
+    const inHome = full.startsWith(`${home}/`) ? full.slice(home.length + 1) : null;
     return [
-      `${state}/${file}`,
-      ...(opencode === "1.x" ? relativeNames(parent, `${folder}/${file}`) : []),
+      full,
+      ...(opencode === "1.x" ? relativeNames(parent, name) : []),
       ...(inHome === null ? [] : [inHome, ...(opencode === "2.x" ? [`*../${inHome}`] : [])]),
     ];
   };
+  const own = (file: string) => beside(`${folder}/${file}`);
   return [
     ...(["force-push", "protected-branches", "destroy-infrastructure"] as const).flatMap((group) =>
       groups[group] ? rules("shell", "deny", withSudo(SHELL[group])) : [],
@@ -164,7 +166,10 @@ export function denyTextRules(
       : []),
     ...(groups["agent-rules"] ? rules("edit", "deny", RULE_FILES) : []),
     ...(anyGroup
-      ? rules("edit", "deny", ["settings.json", "deny-list.json", "secrets/*"].flatMap(own))
+      ? rules("edit", "deny", [
+          ...["settings.json", "deny-list.json", "secrets/*"].flatMap(own),
+          ...["workflows/overnight.ts", "workflows/overnight/*"].flatMap(beside),
+        ])
       : []),
     ...(credentials
       ? rules("read", "except", [...ENV_READABLE, ...SSH_READABLE, ...own("secrets/files/*")])
