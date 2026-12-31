@@ -398,7 +398,15 @@ export const openCode2ReplayAdapter = (
         ProviderHost.ProviderHost,
         ProviderHost.ProviderHost.of({
           ...host,
-          ...(rules === undefined ? {} : { denyList: { textRules: () => Effect.succeed(rules) } }),
+          ...(rules === undefined
+            ? {}
+            : {
+                denyList: {
+                  textRules: () => Effect.succeed(rules),
+                  accepted: () => Effect.void,
+                  forget: () => Effect.void,
+                },
+              }),
         }),
       ),
     );

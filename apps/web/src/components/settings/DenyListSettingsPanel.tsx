@@ -3,6 +3,7 @@ import { T, useGT } from "gt-react";
 
 import { useEnvironments } from "../../state/environments";
 import { Switch } from "../ui/switch";
+import { DenyListCoverage } from "./DenyListCoverage";
 import { isConnectedWithConfig } from "./scopedSettings";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -24,6 +25,10 @@ export function DenyListSettingsPanel() {
   const outdated = connectedEnvironments.some((environment) => !supportsDenyList(environment));
   // With no target the switches would show the defaults, not any machine's values.
   const known = targets.length > 0;
+  // Older servers cannot say what they enforce, so they get no table.
+  const covered = connectedEnvironments.filter(
+    (environment) => environment.serverConfig?.environment.capabilities.denyListStatus === true,
+  );
   const eligibleIds = environments
     .filter((environment) => isConnectedWithConfig(environment) && supportsDenyList(environment))
     .map((environment) => environment.environmentId);
@@ -32,7 +37,7 @@ export function DenyListSettingsPanel() {
       <SettingsSection
         {...subsection("deny-list")}
         variant={known && !outdated ? "grouped" : "plain"}
-        description={gt`Agents are blocked from these actions in every permission mode while the switch is on. This prevents accidents. It does not stop every route, such as a script that runs the command. It covers Claude, and support for other agents is being added.`}
+        description={gt`Agents are blocked from these actions in every permission mode while the switch is on. This prevents accidents. It does not stop every route, such as a script that runs the command, and not every agent can be covered. Tools from MCP servers are not checked.`}
       >
         {outdated ? (
           <SettingsScopeNotice inline target="environment" eligibleEnvironmentIds={eligibleIds}>
@@ -50,6 +55,13 @@ export function DenyListSettingsPanel() {
           </p>
         )}
       </SettingsSection>
+      {covered.map((environment) => (
+        <DenyListCoverage
+          key={environment.environmentId}
+          environment={environment}
+          showLabel={connectedEnvironments.length > 1}
+        />
+      ))}
     </SettingsPageContainer>
   );
 }
