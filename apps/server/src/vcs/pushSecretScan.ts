@@ -14,6 +14,8 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 /** More than this and nothing can be approved, since not every match can be shown. */
 const MAX_MATCHES = 100;
+/** The most one hidden file may hold before a merge's parents are taken away from it. */
+const MAX_FILE_CANDIDATES = 10_000;
 /** A longer line is searched in pieces that overlap by more than any key is long. */
 const LINE_PIECE = 64 * 1024;
 const LINE_OVERLAP = 1024;
@@ -79,17 +81,49 @@ function displayPath(path: string) {
   return shown.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
 }
 
-/**
- * Reads `git log --format=%x00%H%x00%B%x00 -p --cc --unified=0` one piece of a line at a time.
- * Only a header starts with NUL: every line of a diff has a prefix of its own.
- */
-function makeLogReader() {
-  const matches = new Map<string, Match>();
+/** The matches found, each once, up to the most that can be listed. */
+function makeMatches() {
+  const found = new Map<string, Match>();
   let truncated = false;
+  return {
+    add(commit: string, path: string | null, line: number, kind: string) {
+      const key = [commit, path, line, kind].join("\0");
+      if (found.has(key)) return;
+      if (found.size >= MAX_MATCHES) {
+        truncated = true;
+        return;
+      }
+      found.set(key, { kind, path, line, commit: commit.slice(0, 7), fullCommit: commit });
+    },
+    found,
+    truncated: () => truncated,
+  };
+}
+
+/** A file Git called binary, whether because of its content or because it was told to. */
+interface HiddenFile {
+  readonly commit: string;
+  readonly path: string;
+  /** Its blob in each parent, and in the commit. All zeros where there is no file. */
+  readonly parents: ReadonlyArray<string>;
+  readonly blob: string;
+}
+
+const isNoBlob = (id: string) => /^0+$/.test(id);
+
+/**
+ * Reads `git log --format=%x00%H%x00%B%x00 --raw --full-index -p --cc --unified=0` one piece of a
+ * line at a time. Only a header starts with NUL: every line of a diff has a prefix of its own.
+ */
+function makeLogReader(matches: ReturnType<typeof makeMatches>) {
+  const hidden: Array<HiddenFile> = [];
   let commit = "";
   let inMessage = false;
   let messageLine = 0;
   let path = "";
+  // The commit's files by new blob, and the blobs of the file whose header is being read.
+  let paths = new Map<string, Array<string>>();
+  let blobs: { readonly parents: ReadonlyArray<string>; readonly blob: string } | undefined;
   // Columns of +/- before a hunk line's content: one per parent. 0 outside a hunk.
   let parents = 0;
   let nextLine = 0;
@@ -98,27 +132,36 @@ function makeLogReader() {
   let lineNumber = 0;
 
   const search = (text: string, file: string | null, line: number) => {
-    for (const { label } of findSecrets(text)) {
-      const key = JSON.stringify([commit, file, line, label]);
-      if (matches.has(key)) continue;
-      if (matches.size >= MAX_MATCHES) {
-        truncated = true;
-        return;
-      }
-      matches.set(key, {
-        kind: label,
-        path: file,
-        line,
-        commit: commit.slice(0, 7),
-        fullCommit: commit,
-      });
-    }
+    for (const { label } of findSecrets(text)) matches.add(commit, file, line, label);
   };
 
   const readMessage = (text: string) => {
     const end = text.indexOf("\0");
     search(end === -1 ? text : text.slice(0, end), null, messageLine);
     if (end !== -1) inMessage = false;
+  };
+
+  const readHeader = (text: string) => {
+    if (text.startsWith(":")) {
+      // `:old-mode new-mode old new status<TAB>path`, with a colon, mode and blob per parent.
+      const [meta = "", ...names] = text.split("\t");
+      const columns = meta.lastIndexOf(":") + 1;
+      const blob = meta.split(" ")[2 * columns + 1];
+      if (blob === undefined) return;
+      const list = paths.get(blob) ?? [];
+      list.push(unquotePath(names.at(-1) ?? ""));
+      paths.set(blob, list);
+    } else if (text.startsWith("index ")) {
+      const ids = /^index ([0-9a-f,]+)\.\.([0-9a-f]+)/.exec(text);
+      if (ids) blobs = { parents: ids[1]!.split(","), blob: ids[2]! };
+    } else if (text.startsWith("Binary files ") && blobs && !isNoBlob(blobs.blob)) {
+      const list = paths.get(blobs.blob) ?? [];
+      const name = list.length > 1 ? list.shift()! : (list[0] ?? "");
+      hidden.push({ commit, path: name, ...blobs });
+    } else if (text.startsWith("+++ ") && text !== "+++ /dev/null") {
+      // A path with a space in it is followed by a tab.
+      path = unquotePath(text.slice(4).replace(/\t$/, "")).slice(2);
+    }
   };
 
   const read = (text: string, continued: boolean) => {
@@ -135,6 +178,8 @@ function makeLogReader() {
     if (text.startsWith("\0")) {
       const end = text.indexOf("\0", 1);
       commit = text.slice(1, end);
+      paths = new Map();
+      blobs = undefined;
       parents = 0;
       path = "";
       inMessage = true;
@@ -145,6 +190,7 @@ function makeLogReader() {
     if (text.startsWith("diff ")) {
       parents = 0;
       path = "";
+      blobs = undefined;
       return;
     }
     if (text.startsWith("@@")) {
@@ -155,10 +201,7 @@ function makeLogReader() {
       return;
     }
     if (parents === 0) {
-      // A path with a space in it is followed by a tab.
-      if (text.startsWith("+++ ") && text !== "+++ /dev/null") {
-        path = unquotePath(text.slice(4).replace(/\t$/, "")).slice(2);
-      }
+      readHeader(text);
       return;
     }
     const prefix = text.slice(0, parents);
@@ -170,7 +213,34 @@ function makeLogReader() {
     if (lineIsNew) search(text.slice(parents), path, lineNumber);
   };
 
-  return { read, matches, truncated: () => truncated };
+  return { read, hidden };
+}
+
+/** Numbers the lines of a whole file, or of one side of a diff between two blobs. */
+function makeBlobReader(diff: boolean, onLine: (text: string, line: number) => void) {
+  let inHunk = !diff;
+  let line = 0;
+  let added = !diff;
+  return (text: string, continued: boolean) => {
+    if (continued) {
+      if (added) onLine(text, line);
+      return;
+    }
+    if (diff) {
+      added = false;
+      const hunk = /^@@ .*?\+(\d+)(?:,\d+)? @@/.exec(text);
+      if (hunk) {
+        inHunk = true;
+        line = Number(hunk[1]) - 1;
+        return;
+      }
+      if (!inHunk || !text.startsWith("+")) return;
+      added = true;
+      text = text.slice(1);
+    }
+    line += 1;
+    onLine(text, line);
+  };
 }
 
 /** Splits Git's output into lines without ever holding more than one piece of a long one. */
@@ -243,6 +313,119 @@ const readGit = Effect.fn("pushSecretScan.readGit")(function* (
   return { exitCode, value: output.trim() };
 });
 
+/** Git's own test for a binary file: a NUL in its first 8000 bytes. Reads no further. */
+const isBinaryBlob = Effect.fn("pushSecretScan.isBinaryBlob")(function* (
+  spawn: Spawn,
+  blob: string,
+) {
+  const child = yield* spawn(["--no-replace-objects", "cat-file", "blob", blob]);
+  yield* Effect.forkScoped(Effect.ignore(Stream.runDrain(child.stderr)));
+  let seen = 0;
+  let binary = false;
+  yield* child.stdout.pipe(
+    Stream.takeUntil((chunk) => {
+      binary = chunk.subarray(0, 8000 - seen).includes(0);
+      seen += chunk.length;
+      return binary || seen >= 8000;
+    }),
+    Stream.runDrain,
+  );
+  // A short file was read to its end, so how Git finished says whether it was all of it.
+  if (!binary && seen < 8000 && (yield* child.exitCode) !== 0) {
+    return yield* new PushScanFailed({ why: "A file to push could not be read." });
+  }
+  return binary;
+}, Effect.scoped);
+
+/**
+ * Searches the files Git would not print. What is binary by content stays unread; anything else
+ * was hidden by an attribute or a setting, from any source and in any Git version.
+ */
+const scanHiddenFiles = Effect.fn("pushSecretScan.scanHiddenFiles")(function* (
+  spawn: Spawn,
+  hidden: ReadonlyArray<HiddenFile>,
+  matches: ReturnType<typeof makeMatches>,
+) {
+  const binaryBlobs = new Map<string, boolean>();
+  const readLines = Effect.fnUntraced(function* (
+    args: ReadonlyArray<string>,
+    diff: boolean,
+    onLine: (text: string, line: number) => void,
+  ) {
+    const lines = makeLineSplitter(makeBlobReader(diff, onLine));
+    if ((yield* runGit(spawn, args, lines.write)) !== 0) {
+      return yield* new PushScanFailed({ why: "A file to push could not be read." });
+    }
+    lines.end();
+  });
+  for (const file of hidden) {
+    if (matches.truncated()) return;
+    let binary = binaryBlobs.get(file.blob);
+    if (binary === undefined) {
+      binary = yield* isBinaryBlob(spawn, file.blob);
+      binaryBlobs.set(file.blob, binary);
+    }
+    if (binary) continue;
+    // Added against --text, which overrides every attribute and size limit.
+    const diffAgainst = (parent: string) => [
+      "--no-replace-objects",
+      "diff",
+      "--text",
+      "--unified=0",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      parent,
+      file.blob,
+    ];
+    const [first, ...others] = file.parents.filter((parent) => !isNoBlob(parent));
+    let found: Array<{ readonly line: number; readonly kind: string }> = [];
+    let overflowed = false;
+    const search = (text: string, line: number) => {
+      for (const { label } of findSecrets(text)) {
+        if (found.length < MAX_FILE_CANDIDATES) found.push({ line, kind: label });
+        else overflowed = true;
+      }
+    };
+    yield* first === undefined
+      ? readLines(["--no-replace-objects", "cat-file", "blob", file.blob], false, search)
+      : readLines(diffAgainst(first), true, search);
+    // Any of them could be the new one, so none may be dropped unread.
+    if (overflowed) {
+      return yield* new PushScanFailed({ why: "A file holds too many matches to check." });
+    }
+    // In a merge, what any other parent already had is left to the commits that brought it.
+    for (const parent of others) {
+      if (found.length === 0) break;
+      const wanted = new Set(found.map((match) => match.line));
+      const added = new Set<number>();
+      yield* readLines(diffAgainst(parent), true, (_, line) => {
+        if (wanted.has(line)) added.add(line);
+      });
+      found = found.filter((match) => added.has(match.line));
+    }
+    for (const { line, kind } of found) matches.add(file.commit, file.path, line, kind);
+  }
+});
+
+/** The address without a password or token, which must not reach the approval. */
+const withoutCredentials = (url: string) =>
+  url.replace(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^/]*@)?([^?#]*).*$/i, "$1$2");
+
+/** How `git push` treats submodules here; the setting read last wins, as in Git. */
+function submoduleRecursion(config: string) {
+  let mode = "off";
+  for (const line of config.split("\n")) {
+    const [key = "", value = "true"] = line.split(/ (.*)/);
+    if (key === "submodule.recurse") {
+      mode = /^(true|yes|on|1)$/i.test(value) ? "on-demand" : "off";
+    } else if (key === "push.recursesubmodules") {
+      mode = value;
+    }
+  }
+  return mode;
+}
+
 /**
  * Scans what `args`, a `git push`, would add to its remote. The push to run names the scanned
  * commit itself, so a commit made meanwhile is not sent along unread. `approved` is the approval
@@ -258,9 +441,10 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
   const fail = (why: string) => new PushScanFailed({ why });
   const [command, ...rest] = input.args;
   const positionals = rest.filter((arg) => arg !== "--");
+  // Every push names its remote and branch: a bare `git push` could send more than is scanned.
   if (
     command !== "push" ||
-    (positionals.length !== 0 && positionals.length !== 2) ||
+    positionals.length !== 2 ||
     positionals.some((arg) => arg.startsWith("-"))
   ) {
     return yield* fail("This kind of push cannot be scanned.");
@@ -274,30 +458,31 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       "--end-of-options",
       `${rev}^{commit}`,
     ]);
-  const [remoteArg, refspec] = positionals;
-  const separator = refspec?.lastIndexOf(":") ?? -1;
-  const source =
-    refspec === undefined ? "HEAD" : refspec.slice(0, separator === -1 ? undefined : separator);
+  const [remote, refspec] = positionals as [string, string];
+  const separator = refspec.lastIndexOf(":");
+  const source = separator === -1 ? refspec : refspec.slice(0, separator);
   const resolved = yield* revParse(source);
   if (resolved.exitCode !== 0 || resolved.value === "") {
     return yield* fail("The commit to push could not be read.");
   }
   const sha = resolved.value;
 
-  let remote = remoteArg;
-  if (remote === undefined) {
-    // A plain push goes where Git's settings say.
-    const branch = (yield* readGit(spawn, ["symbolic-ref", "--quiet", "--short", "HEAD"])).value;
-    for (const key of [
-      `branch.${branch}.pushRemote`,
-      "remote.pushDefault",
-      `branch.${branch}.remote`,
-    ]) {
-      remote = (yield* readGit(spawn, ["config", "--get", key])).value || undefined;
-      if (remote !== undefined) break;
-    }
-    remote ??= "origin";
+  // Git cannot push a commit ID and its submodules together, and would send their commits
+  // unscanned. Have it check instead that they are already on their remotes.
+  const recursion = submoduleRecursion(
+    (yield* readGit(spawn, [
+      "config",
+      "--get-regexp",
+      "^(push\\.recursesubmodules|submodule\\.recurse)$",
+    ])).value,
+  );
+  if (recursion === "only") {
+    return yield* fail(
+      "Git is set to push only submodules (push.recurseSubmodules=only), which cannot be checked.",
+    );
   }
+  const flags = recursion === "on-demand" ? ["--recurse-submodules=check"] : [];
+
   // With no branch of this remote known, such as a new fork, what any remote has is skipped.
   const known = yield* readGit(spawn, [
     "for-each-ref",
@@ -307,7 +492,8 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
   ]);
   if (known.exitCode !== 0) return yield* fail("The remote's branches could not be read.");
 
-  const reader = makeLogReader();
+  const matches = makeMatches();
+  const reader = makeLogReader(matches);
   const lines = makeLineSplitter(reader.read);
   const exitCode = yield* runGit(
     spawn,
@@ -318,6 +504,10 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       "log",
       // Each of these overrides a setting that would otherwise hide or reshape what is read.
       "--patch",
+      // Names each file's blobs, for the ones Git will not print.
+      "--raw",
+      "--no-abbrev",
+      "--full-index",
       "--cc",
       "--root",
       "--unified=0",
@@ -344,32 +534,31 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
   );
   if (exitCode !== 0) return yield* fail("Git could not list the commits' changes.");
   lines.end();
+  yield* scanHiddenFiles(spawn, reader.hidden, matches);
 
-  const destination =
-    refspec === undefined ? undefined : separator === -1 ? refspec : refspec.slice(separator + 1);
-  let args: ReadonlyArray<string> = input.args;
-  if (destination !== undefined) {
-    // A lone name also names the branch it goes to; with a commit for a source it must be whole.
-    const full =
-      separator === -1
-        ? (yield* readGit(spawn, ["rev-parse", "--symbolic-full-name", destination])).value
-        : destination;
-    if (full === "") return yield* fail("The branch to push to could not be read.");
-    args = ["push", "--", remoteArg!, `${sha}:${full}`];
-  } else if ((yield* revParse("HEAD")).value !== sha) {
-    return yield* fail("A commit was made while the push was being scanned.");
-  }
+  // A lone name also names the branch it goes to; with a commit for a source it must be whole.
+  const destination = separator === -1 ? refspec : refspec.slice(separator + 1);
+  const full =
+    separator === -1
+      ? (yield* readGit(spawn, ["rev-parse", "--symbolic-full-name", destination])).value
+      : destination;
+  if (full === "") return yield* fail("The branch to push to could not be read.");
+  const args = ["push", ...flags, "--", remote, `${sha}:${full}`];
+  // A push URL can change under the same remote name, and may hold a token.
+  const urls = yield* readGit(spawn, ["remote", "get-url", "--push", "--all", remote]);
+  const addresses = (urls.exitCode === 0 ? urls.value : remote).split("\n").map(withoutCredentials);
 
-  if (reader.matches.size === 0) return { _tag: "push" as const, args };
-  const found = [...reader.matches.values()];
-  const truncated = reader.truncated();
+  if (matches.found.size === 0) return { _tag: "push" as const, args };
+  const found = [...matches.found.values()];
+  const truncated = matches.truncated();
   const approval = truncated
     ? null
     : yield* input.digest(
         // NUL is in no ref, path or type, so the parts cannot run into each other.
         [
-          remote,
-          destination ?? "",
+          withoutCredentials(remote),
+          ...addresses,
+          destination,
           ...found
             .map((match) => [match.fullCommit, match.path, match.line, match.kind].join("\0"))
             .toSorted(),
@@ -389,7 +578,13 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
   };
 });
 
-export function pushSecretsMessage(scan: GitPushSecretScan) {
+export function pushSecretsMessage(
+  scan: GitPushSecretScan,
+  /** What to do about a false match, where Push anyway would not be right. */
+  advice = scan.approval === null
+    ? "There are too many matches to allow from the app."
+    : "Only a person can allow a false match, with Push anyway in the Git menu.",
+) {
   const rows = scan.matches
     .slice(0, MATCHES_IN_MESSAGE)
     .map(
@@ -402,8 +597,6 @@ export function pushSecretsMessage(scan: GitPushSecretScan) {
     "Push stopped: possible secret. Nothing was pushed.",
     ...rows,
     "Remove it from the commit, not just the latest version. If it is real, replace the key.",
-    scan.approval === null
-      ? "There are too many matches to allow from the app."
-      : "Only a person can allow a false match, with Push anyway in the Git menu.",
+    advice,
   ].join("\n");
 }

@@ -13509,4 +13509,171 @@ describe("secret scan before a push", () => {
       assert.equal(yield* repo.onRemote("topic"), head);
     }).pipe(Effect.provide(layerTest)),
   );
+  it.effect("reads files that attributes or settings tell Git to treat as binary", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* git(repo.cwd, ["config", "diff.hidden.binary", "true"]);
+      yield* fileSystem.writeFileString(
+        path.join(repo.cwd, ".git", "info", "attributes"),
+        "local.txt binary\n",
+      );
+      yield* writeTextFile(repo.cwd, ".gitattributes", "*.env -diff\n*.drv diff=hidden\n");
+      yield* writeTextFile(repo.cwd, "a b.env", `${madeUpToken()}\n`);
+      yield* writeTextFile(repo.cwd, "c.drv", `${madeUpToken()}\n`);
+      yield* writeTextFile(repo.cwd, "local.txt", `${madeUpToken()}\n`);
+      // Binary by its content, which is still left alone.
+      yield* writeTextFile(repo.cwd, "image.env", `\0${madeUpToken()}\n`);
+      const added = yield* repo.commit("plain.txt", "x\n");
+      // Only the line added to a hidden file is new.
+      const more = yield* repo.commit("a b.env", `${madeUpToken()}\n${madeUpToken()}\n`);
+      yield* git(repo.cwd, ["config", "core.bigFileThreshold", "1"]);
+      const big = yield* repo.commit("big.txt", `${madeUpToken()}\n`);
+
+      assert.deepEqual(
+        yield* repo.found(),
+        [
+          `GitHub token|a b.env|1|${added}`,
+          `GitHub token|a b.env|2|${more}`,
+          `GitHub token|big.txt|1|${big}`,
+          `GitHub token|c.drv|1|${added}`,
+          `GitHub token|local.txt|1|${added}`,
+        ].toSorted(),
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reads what a merge adds to a hidden file, not what a parent had", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const old = madeUpToken("Old1Key2Qw3Er4Ty5Ui6Op7As8");
+      yield* git(repo.cwd, ["checkout", "main"]);
+      yield* repo.commit(".gitattributes", "*.env -diff\n");
+      yield* repo.commit("a.env", "one\n");
+      yield* git(repo.cwd, ["push", "origin", "main"]);
+      yield* git(repo.cwd, ["checkout", "-B", "topic"]);
+      yield* repo.commit("t.txt", "topic\n");
+      yield* git(repo.cwd, ["checkout", "main"]);
+      yield* repo.commit("a.env", `one\n${old}\n`);
+      yield* git(repo.cwd, ["push", "origin", "main"]);
+      yield* git(repo.cwd, ["checkout", "topic"]);
+      yield* git(repo.cwd, ["merge", "--no-ff", "--no-commit", "main"]);
+      const merge = yield* repo.commit("a.env", `one\n${old}\n${madeUpToken()}\n`, "merge");
+
+      assert.deepEqual(yield* repo.found(), [`GitHub token|a.env|3|${merge}`]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("finds what a merge adds to a hidden file after many keys a parent had", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      const old = `${madeUpToken("Old1Key2Qw3Er4Ty5Ui6Op7As8")}\n`.repeat(120);
+      yield* git(repo.cwd, ["checkout", "main"]);
+      yield* repo.commit(".gitattributes", "*.env -diff\n");
+      yield* repo.commit("a.env", "one\n");
+      yield* git(repo.cwd, ["push", "origin", "main"]);
+      yield* git(repo.cwd, ["checkout", "-B", "topic"]);
+      yield* repo.commit("t.txt", "topic\n");
+      yield* git(repo.cwd, ["checkout", "main"]);
+      yield* repo.commit("a.env", `one\n${old}`);
+      yield* git(repo.cwd, ["push", "origin", "main"]);
+      yield* git(repo.cwd, ["checkout", "topic"]);
+      yield* git(repo.cwd, ["merge", "--no-ff", "--no-commit", "main"]);
+      const merge = yield* repo.commit("a.env", `one\n${old}${madeUpToken()}\n`, "merge");
+
+      assert.deepEqual(yield* repo.found(), [`GitHub token|a.env|122|${merge}`]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("asks for an unpushed submodule commit to be pushed first", () =>
+    withGitFileProtocol(
+      Effect.gen(function* () {
+        const repo = yield* scanRepo();
+        const path = yield* Path.Path;
+        const source = yield* makeTmpDir("git-sub-source-");
+        const subRemote = yield* makeTmpDir("git-sub-remote-");
+        yield* initRepoWithCommit(source);
+        yield* git(subRemote, ["clone", "--bare", source, "."]);
+        yield* git(repo.cwd, ["submodule", "add", subRemote, "sm"]);
+        yield* git(repo.cwd, ["commit", "-m", "submodule"]);
+        const sub = path.join(repo.cwd, "sm");
+        yield* git(sub, ["config", "user.email", "test@test.com"]);
+        yield* git(sub, ["config", "user.name", "Test"]);
+        yield* git(sub, ["checkout", "-B", "work"]);
+        yield* writeTextFile(sub, "b.txt", "b\n");
+        yield* git(sub, ["add", "."]);
+        yield* git(sub, ["commit", "-m", "b"]);
+        yield* git(repo.cwd, ["commit", "-am", "bump"]);
+        yield* git(repo.cwd, ["config", "submodule.recurse", "true"]);
+
+        const error = yield* repo.push().pipe(Effect.flip);
+        assert.equal(error.reason, "push_submodules_unpushed");
+        assert.include(error.detail, "Push the submodule first");
+        assert.equal(yield* repo.onRemote("topic"), "");
+
+        yield* git(sub, ["push", "origin", "work"]);
+        yield* repo.push();
+        assert.equal(yield* repo.onRemote("topic"), yield* git(repo.cwd, ["rev-parse", "HEAD"]));
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    ["push.default", "matching"],
+    ["remote.origin.push", "refs/heads/*:refs/heads/*"],
+  ] as const)("pushes only the scanned branch when %s is %s", ([key, value]) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const repo = yield* scanRepo();
+        yield* git(repo.cwd, ["push", "-u", "origin", "topic"]);
+        yield* git(repo.cwd, ["checkout", "-b", "other"]);
+        yield* repo.commit("o.txt", "o\n");
+        yield* git(repo.cwd, ["push", "-u", "origin", "other"]);
+        const pushedOther = yield* repo.onRemote("other");
+        yield* repo.commit("leak.txt", `${madeUpToken()}\n`);
+        yield* git(repo.cwd, ["checkout", "topic"]);
+        yield* repo.commit("t.txt", "t\n");
+        yield* git(repo.cwd, ["config", key, value]);
+
+        // The upstream cannot be read back, so the destination is asked of Git's settings.
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) =>
+          delegate.spawn(
+            ChildProcess.isStandardCommand(command) &&
+              command.args.at(-1) === "topic@{upstream}" &&
+              command.args.includes("--symbolic-full-name")
+              ? ChildProcess.make(
+                  "git",
+                  ["rev-parse", "--verify", "refs/heads/none"],
+                  command.options,
+                )
+              : command,
+          ),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* driver.pushCurrentBranch(repo.cwd, null);
+
+        assert.equal(yield* repo.onRemote("topic"), yield* git(repo.cwd, ["rev-parse", "topic"]));
+        assert.equal(yield* repo.onRemote("other"), pushedOther);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("ties an approval to the push address, without its credentials", () =>
+    Effect.gen(function* () {
+      const repo = yield* scanRepo();
+      yield* repo.commit("a.ts", `${madeUpToken()}\n`);
+      const approvalAt = (url: string) =>
+        Effect.gen(function* () {
+          yield* git(repo.cwd, ["config", "remote.origin.pushurl", url]);
+          return (yield* repo.stopped()).scan.approval!;
+        });
+      const first = yield* approvalAt("https://someone:one@example.invalid/a.git");
+      assert.equal(yield* approvalAt("https://other:two@example.invalid/a.git"), first);
+      assert.notEqual(yield* approvalAt("https://example.invalid/b.git"), first);
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

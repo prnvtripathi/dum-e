@@ -172,6 +172,7 @@ function publishPushFailureDetail(input: {
     // The repository stays; the person pushes from the Git menu, where the finding can be allowed.
     case "push_secrets_found":
     case "push_scan_failed":
+    case "push_submodules_unpushed":
       return `${created}.\n${input.cause.detail}\nThen push from the Git menu.`;
     case "authentication_failed":
       return usesSsh

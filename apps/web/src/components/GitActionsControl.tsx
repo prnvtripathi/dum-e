@@ -1387,7 +1387,10 @@ function CheckoutGitActionsControl({
           type: "error",
           // Kept beside the dialog: the dialog goes with this row, the toast stays.
           title: scan ? gt`Push stopped: possible secret` : gt`Action failed`,
-          description: toBranchActionErrorMessage(error, messages),
+          // The dialog lists the matches.
+          description: scan
+            ? gt`Nothing was pushed. Push again to see the matches.`
+            : toBranchActionErrorMessage(error, messages),
           timeout: errorToastTiming.timeout,
           ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
         }),

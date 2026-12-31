@@ -173,6 +173,8 @@ export interface GitPreparedCommitContext {
 }
 
 export interface ExecuteGitProgress {
+  /** A push's secret scan passed, and Git is about to start. */
+  readonly onSecretsChecked?: (() => Effect.Effect<void, never>) | undefined;
   readonly onStdoutLine?: (line: string) => Effect.Effect<void, never>;
   readonly onStderrLine?: (line: string) => Effect.Effect<void, never>;
   readonly onHookStarted?: (hookName: string) => Effect.Effect<void, never>;
@@ -531,6 +533,8 @@ export class GitVcsDriver extends Context.Service<
         readonly expectedBranch?: string | undefined;
         /** A person's approval of what an earlier push's secret scan stopped on. */
         readonly approvedSecrets?: string | undefined;
+        /** Runs between the secret scan and the push itself. */
+        readonly onSecretsChecked?: Effect.Effect<void> | undefined;
       },
     ) => Effect.Effect<GitPushResult, GitCommandError>;
     /** The hooks a push from `cwd` would run now; null when it would run none. */

@@ -409,6 +409,7 @@ export const GitCommandFailureReason = Schema.Literals([
   "push_rejected_non_fast_forward",
   "push_scan_failed",
   "push_secrets_found",
+  "push_submodules_unpushed",
   "ref_name_conflict",
   "ref_not_found",
   "remote_unreachable",

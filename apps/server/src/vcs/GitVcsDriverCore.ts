@@ -890,8 +890,14 @@ const GIT_FAILURE_REASON_PATTERNS: ReadonlyArray<readonly [RegExp, GitCommandFai
   ],
 ];
 
+// What `--recurse-submodules=check` prints, on two lines with no diagnostic prefix.
+const UNPUSHED_SUBMODULES_PATTERN =
+  /^The following submodule paths contain changes that can\s+not be found on any remote:/m;
+
 // Reasons the user can act on get a sentence in place of the generic detail.
 const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string>> = {
+  push_submodules_unpushed:
+    "A submodule has commits that are not on its remote. Push the submodule first, then push again. Nothing was pushed.",
   push_rejected_by_remote:
     "The remote rejected the push. Push this branch from a terminal to see the server's message.",
   push_rejected_non_fast_forward:
@@ -938,6 +944,7 @@ const SSH_TRANSPORT_REFUSAL_PATTERN =
   /Permission denied \((?:publickey|password|keyboard-interactive)|Permission denied, please try again|Host key verification failed/i;
 
 function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
+  if (UNPUSHED_SUBMODULES_PATTERN.test(stderr)) return "push_submodules_unpushed";
   const diagnostics = stderr
     // `color.ui`/`color.push` set to always put color codes before Git's diagnostic prefixes.
     .replace(/\u001b\[[0-9;]*m/g, "")
@@ -2102,6 +2109,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ...serverGitConfigEnv(untracedEnv, hostPlatform),
             })
           : commandInput.args;
+        if (input.pushes) yield* input.progress?.onSecretsChecked?.() ?? Effect.void;
         const limits = yield* hookLimits(input);
         // Git reads these from the environment since 2.31, well before it had configured hooks.
         const env = { ...serverEnv };
@@ -7274,6 +7282,38 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  // For a branch whose upstream cannot be read back. A bare `git push` is never run: settings
+  // such as `push.default=matching` would send branches that were not scanned.
+  const readPlainPushDestination = Effect.fn("readPlainPushDestination")(function* (
+    cwd: string,
+    branch: string,
+  ) {
+    const [remoteName = "", remoteRef = ""] = (yield* runGitStdout(
+      "GitVcsDriver.pushCurrentBranch.pushDestination",
+      cwd,
+      ["for-each-ref", "--format=%(push:remotename)%00%(push:remoteref)", `refs/heads/${branch}`],
+    ))
+      .replace(/\n$/, "")
+      .split("\0");
+    if (!remoteName) return null;
+    if (remoteRef) return { remoteName, ref: remoteRef };
+    const mergeRef = yield* readConfigValue(cwd, `branch.${branch}.merge`);
+    const sameName = `refs/heads/${branch}`;
+    const triangular = remoteName !== (yield* readConfigValue(cwd, `branch.${branch}.remote`));
+    const mode = (yield* readConfigValue(cwd, "push.default")) ?? "simple";
+    const ref =
+      mode === "upstream" || mode === "tracking"
+        ? triangular
+          ? null
+          : mergeRef
+        : mode === "current" || mode === "matching"
+          ? sameName
+          : mode === "simple" && (triangular || mergeRef === sameName)
+            ? sameName
+            : null;
+    return ref ? { remoteName, ref } : null;
+  });
+
   const resolvePushTarget: GitVcsDriver.GitVcsDriver["Service"]["resolvePushTarget"] = Effect.fn(
     "resolvePushTarget",
   )(function* (cwd, current) {
@@ -7295,6 +7335,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       timeoutMs: null,
       pushes: true,
       approvedSecrets: options?.approvedSecrets,
+      ...(options?.onSecretsChecked
+        ? { progress: { onSecretsChecked: () => options.onSecretsChecked! } }
+        : {}),
     } as const;
     if (options?.expectedBranch !== undefined && details.branch !== options.expectedBranch) {
       return yield* new GitCommandError({
@@ -7481,21 +7524,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       };
     }
 
-    if (options?.expectedBranch !== undefined) {
-      // A plain push sends whatever is checked out now, which may no longer be the expected branch.
+    const plain = yield* readPlainPushDestination(cwd, branch);
+    if (!plain) {
       return yield* new GitCommandError({
         ...gitCommandContext({
           operation: "GitVcsDriver.pushCurrentBranch",
           cwd,
           args: ["push"],
         }),
-        detail: `Could not resolve where to push ${options.expectedBranch}. Nothing was pushed.`,
+        detail: `Could not tell where Git would push ${branch}. Set its upstream, then push again. Nothing was pushed.`,
       });
     }
     yield* executeGitWithStableDiagnostics(
-      "GitVcsDriver.pushCurrentBranch.push",
+      "GitVcsDriver.pushCurrentBranch.pushConfigured",
       cwd,
-      ["push"],
+      ["push", "--", plain.remoteName, `${source}:${plain.ref}`],
       pushing,
     );
     return {

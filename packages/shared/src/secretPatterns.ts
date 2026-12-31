@@ -113,6 +113,19 @@ export const KEY_SHAPES: ReadonlyArray<KeyShape> = [
     source: "(xox[bp]-)\\d{6,}-\\d{6,}(?:-\\d{6,})?-[A-Za-z0-9]{24,64}",
     body: null,
   },
+  // Slack's app and refresh tokens are looked for in pushes only.
+  {
+    label: "Slack token",
+    envName: null,
+    source: "(xapp-)\\d-[A-Z0-9]{8,}-\\d{6,}-[a-f0-9]{32,}",
+    body: null,
+  },
+  {
+    label: "Slack token",
+    envName: null,
+    source: "(xoxe(?:\\.xox[bp])?-)\\d-[A-Za-z0-9-]{40,}",
+    body: null,
+  },
   // An access key ID is no secret alone, but it only turns up beside one.
   { label: "AWS access key", envName: null, source: "((?:AKIA|ASIA))[A-Z0-9]{16}", body: null },
   {
@@ -120,14 +133,14 @@ export const KEY_SHAPES: ReadonlyArray<KeyShape> = [
     label: "Private key",
     envName: null,
     source:
-      "(-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----)(?=\\s*$|(?:\\\\r)?\\\\n[A-Za-z0-9+/]{16})",
+      "(-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----)(?=\\s*$|(?:(?:\\\\r)?\\\\n|[ \\t]+)[A-Za-z0-9+/]{16})",
     body: null,
   },
 ];
 
 // Cheap rejection for the many lines that hold no prefix at all.
 const ANY_PREFIX =
-  /sk-|sk_|rk_|gh[pousr]_|github_pat_|AIza|gsk_|xai-|hf_|pplx-|r8_|npm_|lin_api_|SG\.|xox[bp]-|AKIA|ASIA|PRIVATE KEY/;
+  /sk-|sk_|rk_|gh[pousr]_|github_pat_|AIza|gsk_|xai-|hf_|pplx-|r8_|npm_|lin_api_|SG\.|xapp-|xox[bpe]|AKIA|ASIA|PRIVATE KEY/;
 
 const SEARCHES = KEY_SHAPES.map((shape) => ({
   shape,
@@ -135,7 +148,8 @@ const SEARCHES = KEY_SHAPES.map((shape) => ({
   pattern: new RegExp(
     shape.label === "Private key"
       ? shape.source
-      : `(?<![A-Za-z0-9_-])${shape.source}(?![A-Za-z0-9_-])`,
+      : // An escaped newline or tab, as in JSON, also starts a token.
+        `(?:(?<![A-Za-z0-9_-])|(?<=\\\\[nrt]))${shape.source}(?![A-Za-z0-9_-])`,
     "g",
   ),
 }));
@@ -143,7 +157,9 @@ const SEARCHES = KEY_SHAPES.map((shape) => ({
 // Looser than paste detection: a missed key is worse here than one extra question. Placeholders
 // repeat a few characters, and names have neither digits nor runs of capitals.
 function plausible(shape: KeyShape, match: RegExpExecArray) {
-  if (shape.label === "AWS access key") return !match[0].endsWith("EXAMPLE");
+  if (shape.label === "AWS access key") {
+    return !match[0].endsWith("EXAMPLE") && new Set(match[0].slice(4)).size >= 5;
+  }
   if (shape.body === null) return true;
   const body = match[2] ?? match[0].slice((match[1] ?? "").length);
   return new Set(body).size >= 10 && /\d|[A-Z]{2}/.test(body);

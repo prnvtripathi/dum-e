@@ -101,6 +101,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@dume/shared/graphemes";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { pushSecretsMessage } from "../vcs/pushSecretScan.ts";
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@dume/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@dume/source-control-core/server/SourceControlRateLimit";
@@ -1094,10 +1095,12 @@ export const make = Effect.gen(function* () {
     branch: string | null,
     expectedBranch?: string,
     approvedSecrets?: string,
+    onSecretsChecked?: Effect.Effect<void>,
   ) {
     const result = yield* gitCore.pushCurrentBranch(cwd, branch, {
       expectedBranch,
       approvedSecrets,
+      onSecretsChecked,
     });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
@@ -3570,6 +3573,26 @@ export const make = Effect.gen(function* () {
           })
         : gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: previousPushRemote });
     }).pipe(Effect.ignore);
+    // The branch keeps pushing to the normal remote after a stop, so a secret scan's finding
+    // must not send the person to Push anyway.
+    const privatePushFailed = (cause: GitCommandError) => {
+      const stopped =
+        cause.secretScan === undefined
+          ? cause
+          : new GitCommandError({
+              ...cause,
+              detail: pushSecretsMessage(
+                cause.secretScan,
+                `Do not use the Git menu for this: it would push ${branch} to the normal remote, not the private one. Remove the match and open the private pull request again. For a false match, ask the user to push ${branch} to the remote ${remoteName} from a terminal first.`,
+              ),
+              secretScan: { ...cause.secretScan, approval: null },
+            });
+      return fail(
+        "push-failed",
+        `Could not push ${branch} to ${companion.repository}: ${stopped.detail}`,
+        stopped,
+      );
+    };
     yield* gitCore
       .execute({
         operation: "GitManager.openPrivatePullRequest.push",
@@ -3579,15 +3602,7 @@ export const make = Effect.gen(function* () {
         pushes: true,
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            pushHooksUnapproved(branch, cause) ??
-            fail(
-              "push-failed",
-              `Could not push ${branch} to ${companion.repository}: ${cause.detail}`,
-              cause,
-            ),
-        ),
+        Effect.mapError((cause) => pushHooksUnapproved(branch, cause) ?? privatePushFailed(cause)),
         // A push stopped before Git started leaves the branch pushing where it did.
         Effect.tapError((error) =>
           error._tag === "GitPushHooksUnapprovedError" ||
@@ -5241,7 +5256,7 @@ export const make = Effect.gen(function* () {
               .emit({
                 kind: "phase_started",
                 phase: "push",
-                label: "Pushing...",
+                label: "Checking for secrets...",
               })
               .pipe(
                 Effect.tap(() => Ref.set(currentPhase, Option.some("push"))),
@@ -5252,6 +5267,7 @@ export const make = Effect.gen(function* () {
                     // The request is opened for the pushed branch, so push it by name.
                     stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
                     input.approvedSecrets,
+                    progress.emit({ kind: "phase_started", phase: "push", label: "Pushing..." }),
                   ),
                 ),
               )

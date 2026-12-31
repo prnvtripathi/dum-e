@@ -4515,6 +4515,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(refused.message).toContain("Push stopped: possible secret");
         expect(refused.message).toContain("client.ts:1");
         expect(refused.message).not.toContain(madeUpToken());
+        // The Git menu pushes a private branch to the normal remote, so it is never offered.
+        expect(refused.message.includes("with Push anyway")).toBe(!isPrivate);
+        expect(refused.message.includes("normal remote")).toBe(isPrivate);
+        expect(globalThis.JSON.stringify(refused).includes("with Push anyway")).toBe(!isPrivate);
       }
       expect(yield* onOrigin).toBe("");
       expect(providerCalls.filter((call) => call.operation === "createChangeRequest")).toHaveLength(
@@ -4532,12 +4536,19 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         stopped._tag === "GitCommandError" ? (stopped.secretScan?.approval ?? "") : "";
       expect(approval).not.toBe("");
       expect(yield* onOrigin).toBe("");
-      yield* manager.runStackedAction({
-        cwd: repoDir,
-        action: "push",
-        actionId: "push-anyway",
-        approvedSecrets: approval,
-      });
+      const phases: Array<string> = [];
+      yield* manager.runStackedAction(
+        { cwd: repoDir, action: "push", actionId: "push-anyway", approvedSecrets: approval },
+        {
+          progressReporter: {
+            publish: (event) =>
+              Effect.sync(() => {
+                if (event.kind === "phase_started") phases.push(event.label);
+              }),
+          },
+        },
+      );
+      expect(phases).toEqual(["Checking for secrets...", "Pushing..."]);
       expect(yield* onOrigin).toContain(
         (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
       );

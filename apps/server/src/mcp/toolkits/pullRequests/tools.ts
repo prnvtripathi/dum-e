@@ -220,6 +220,7 @@ const LOCAL_FAILURE_CODES = {
   push_rejected_non_fast_forward: "PullRequestGitPushRejectedNonFastForward",
   push_scan_failed: "PullRequestGitPushScanFailed",
   push_secrets_found: "PullRequestGitPushSecretsFound",
+  push_submodules_unpushed: "PullRequestGitPushSubmodulesUnpushed",
   ref_name_conflict: "PullRequestGitRefNameConflict",
   ref_not_found: "PullRequestGitRefNotFound",
   remote_unreachable: "PullRequestGitRemoteUnreachable",

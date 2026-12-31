@@ -32,7 +32,9 @@ Before Dum-E pushes, it reads the added lines and messages of every commit the p
 
 Remove the key from the commit, not only from the latest version, and replace it if it is real. For a false match, choose **Push anyway**: it allows exactly the matches listed, for that push. Agents see the same list but cannot allow it. After publishing a new repository stops this way, push from Git actions.
 
-It does not catch passwords or keys with no fixed shape, and it skips uncommitted, binary and Git LFS files. Pushes from a terminal or an agent's own shell are not scanned, so also turn on [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection).
+It does not catch passwords or keys with no fixed shape. It skips uncommitted files, Git LFS files and binary files (those with NUL bytes, which includes UTF-16 text), and it does not read file names, author names or tag messages. Commits that a remote-tracking branch already has are not read again, even if that remote's address has changed. Over 100 matches cannot be allowed in the app: fix them, or push from a terminal.
+
+Dum-E pushes the commit it read, so a `pre-push` hook gets the commit ID, not the branch name, as the local ref. If Git is set to push submodules along (`submodule.recurse` or `push.recurseSubmodules=on-demand`), push the submodule's commits first. Pushes from a terminal or an agent's own shell are not scanned, so also turn on [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection).
 
 ## Start, clone, or publish a project
 
