@@ -95,6 +95,7 @@ import { expandHomeVariable } from "@dume/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
+import * as WorktreePorts from "../workspace/WorktreePorts.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import { terminalOutputStream } from "./OutputProtocol.ts";
 import * as PtyAdapter from "@dume/shared/PtyAdapter";
@@ -2232,6 +2233,8 @@ interface TerminalManagerOptions {
   managedBinaryToolsDir?: string;
   /** What integrated terminals get as BROWSER unless they already have one. */
   browserCommand?: string;
+  /** The port of the linked worktree a terminal starts in; see `WorktreePorts`. */
+  resolveWorktreePort?: WorktreePorts.WorktreePorts["Service"]["portFor"];
   subprocessInspector?: TerminalSubprocessInspector;
   processTable?: Effect.Effect<
     ReadonlyArray<ResourceMonitorProcessTableEntry>,
@@ -2357,6 +2360,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const worktreePorts = yield* WorktreePorts.WorktreePorts;
   const path = yield* Path.Path;
   const resolveProviderInstanceEnvironment = Effect.fn(
     "terminal.resolveProviderInstanceEnvironment",
@@ -2387,6 +2391,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
     managedBinaryCacheDir: providerStatusCacheDir,
     managedBinaryToolsDir: path.join(baseDir, "tools"),
     ...(browserCommand === undefined ? {} : { browserCommand }),
+    resolveWorktreePort: worktreePorts.portFor,
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,
     unregisterTerminal: portDiscovery.unregisterTerminal,
     resolveProviderInstanceEnvironment,
@@ -3762,6 +3767,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               session.threadId,
               options.browserCommand,
             );
+            // Added here and not to the session's runtimeEnv, where a change restarts the terminal.
+            const worktreePort = yield* (
+              options.resolveWorktreePort?.(session.worktreePath ?? session.cwd) ?? Effect.undefined
+            );
+            if (worktreePort !== undefined) {
+              terminalEnv[WorktreePorts.WORKTREE_PORT_ENV] ??= String(worktreePort);
+            }
             // Services and containers can start without a locale; shells in the C locale mismeasure non-ASCII prompts.
             if (!terminalEnv.LC_ALL && !terminalEnv.LC_CTYPE && !terminalEnv.LANG) {
               if (platform === "darwin") {

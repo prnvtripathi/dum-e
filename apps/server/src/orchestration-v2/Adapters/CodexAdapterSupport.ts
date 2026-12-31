@@ -140,6 +140,8 @@ export interface CodexAppServerClientOpenInput {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
+  /** Dum-E's deny list hook, to start the app-server with. */
+  readonly denyListHookCommand?: string;
 }
 
 export interface CodexAppServerClientFactoryShape {
@@ -148,6 +150,8 @@ export interface CodexAppServerClientFactoryShape {
       readonly windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>;
       /** Remembers the running program's file. The inner effect tells whether it is gone since. */
       readonly watchProgram?: Effect.Effect<Effect.Effect<boolean>>;
+      /** Dum-E's deny list hook was asked for and this app-server runs without it. */
+      readonly startedWithoutDenyListHook?: boolean;
     },
     ProviderAdapter.ProviderAdapterOpenSessionError,
     Scope.Scope

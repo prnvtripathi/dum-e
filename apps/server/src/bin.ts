@@ -53,6 +53,9 @@ if (import.meta.main) {
     } catch {}
   }
 
+  // A server started from a worktree's terminal must not pass that worktree's port to its agents.
+  delete process.env.DUME_WORKTREE_PORT;
+
   // Logs go to stdout and stderr, which may be a closed desktop launcher pipe or a log file on
   // a full disk. Node emits a failed write as an unhandled stream error that crashes the process
   // and skips shutdown, so drop the line instead.
