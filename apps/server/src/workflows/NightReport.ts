@@ -14,6 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import * as RunGate from "../orchestration-v2/RunGate.ts";
+import * as ProjectNotes from "../project/ProjectNotes.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -23,6 +24,8 @@ const TITLE_LENGTH = 200;
 const DETAIL_LENGTH = 500;
 /** A night has up to five tasks; a workflow of your own may have more. */
 const LISTED = 20;
+const NOTES_PER_TASK = 2;
+const NOTE_LENGTH = 200;
 const GIT_TIMEOUT_MS = 5_000;
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -92,6 +95,68 @@ const reviewFirst = (left: NightReportTask, right: NightReportTask) =>
     (right.size?.removed ?? 0) -
     ((left.size?.added ?? 0) + (left.size?.removed ?? 0)) ||
   (left.number ?? 0) - (right.number ?? 0);
+
+/** The result's numbers, or nothing when they are not all there. */
+const usedOf = (value: unknown): NightReport["used"] => {
+  const used = fields(value);
+  const models = list(used?.models)?.flatMap((value) => {
+    const of = fields(value);
+    const model = line(of?.model, TITLE_LENGTH);
+    const inputTokens = count(of?.inputTokens);
+    const cachedInputTokens = count(of?.cachedInputTokens);
+    const outputTokens = count(of?.outputTokens);
+    return model === undefined ||
+      inputTokens === undefined ||
+      cachedInputTokens === undefined ||
+      outputTokens === undefined
+      ? []
+      : [{ model, inputTokens, cachedInputTokens, outputTokens }];
+  });
+  if (used === undefined || models === undefined) return undefined;
+  const limits = (list(used.limits) ?? []).flatMap((value) => {
+    const of = fields(value);
+    const account = line(of?.account, TITLE_LENGTH);
+    const { before, after } = of ?? {};
+    return account === undefined || typeof before !== "number" || typeof after !== "number"
+      ? []
+      : [{ account, before, after }];
+  });
+  if (models.length === 0 && limits.length === 0) return undefined;
+  return {
+    atLeast: used.atLeast === true || models.length < (list(used.models)?.length ?? 0),
+    models: models.slice(0, LISTED),
+    ...(limits.length === 0 ? {} : { limits: limits.slice(0, LISTED) }),
+  };
+};
+
+/** The groups with each task's notes, read now. Notes that cannot be read are left out. */
+const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>) {
+  const threadIds = [
+    ...grouped.decisions.map((decision) => decision.task),
+    ...grouped.ready,
+    ...grouped.failed,
+    ...grouped.didNotRun,
+    ...grouped.unknown,
+  ].flatMap((task) => (task?.threadId === undefined ? [] : [task.threadId]));
+  const notes = yield* (yield* ProjectNotes.ProjectNotes)
+    .byThreads(threadIds, NOTES_PER_TASK)
+    .pipe(Effect.orElseSucceed(() => new Map<string, ReadonlyArray<string>>()));
+  const noted = (task: NightReportTask): NightReportTask => {
+    const lines = (notes.get(task.threadId ?? "") ?? []).flatMap(
+      (note) => line(note, NOTE_LENGTH) ?? [],
+    );
+    return lines.length === 0 ? task : { ...task, notes: lines };
+  };
+  return {
+    decisions: grouped.decisions.map((decision) =>
+      decision.task === undefined ? decision : { ...decision, task: noted(decision.task) },
+    ),
+    ready: grouped.ready.map(noted),
+    failed: grouped.failed.map(noted),
+    didNotRun: grouped.didNotRun.map(noted),
+    unknown: grouped.unknown.map(noted),
+  };
+});
 
 /** The tasks of a finished night, by what each asks of you. */
 function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>) {
@@ -253,7 +318,7 @@ const read = Effect.fnUntraced(function* () {
   const planned = list(night?.tasks) ?? [];
   const result = fields(run.result);
   const outcomes = list(result?.tasks);
-  const grouped = group(outcomes ?? [], planned);
+  const grouped = yield* withNotes(group(outcomes ?? [], planned));
   const ended = run.endedAt !== null;
   const starting = questions.some((question) => question.name.startsWith("start-"));
   // Stop everything holds every run that has not ended, whether or not it could record its pause.
@@ -302,7 +367,11 @@ const read = Effect.fnUntraced(function* () {
   const current = ended && state !== "stopped" ? undefined : currentTask(steps, planned);
   const branch = string(result?.branch);
   const commit = string(result?.commit);
+  const written = line(result?.written, 400);
+  const used = usedOf(result?.used);
   const report: NightReport = {
+    ...(written === undefined ? {} : { written }),
+    ...(used === undefined ? {} : { used }),
     runId: run.runId,
     state,
     ...(projectPath === undefined ? {} : { projectPath }),

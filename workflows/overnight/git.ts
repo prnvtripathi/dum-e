@@ -64,3 +64,28 @@ export async function worktreeOf(cwd: string, branch: string): Promise<string | 
   }
   return undefined;
 }
+
+/** What `commit` changes from `from`: files and lines, a binary file counting as no lines. */
+export async function changedSize(cwd: string, from: string, commit: string) {
+  const listed = await git(
+    cwd,
+    "diff",
+    "--numstat",
+    "-z",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--end-of-options",
+    from,
+    commit,
+  );
+  const size = { files: 0, added: 0, removed: 0 };
+  for (const entry of listed.split("\0")) {
+    const [added, removed] = entry.split("\t", 2);
+    if (removed === undefined) continue;
+    size.files++;
+    size.added += Number(added) || 0;
+    size.removed += Number(removed) || 0;
+  }
+  return size;
+}

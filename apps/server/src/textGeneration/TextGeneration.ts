@@ -30,6 +30,8 @@ export type {
   CommitMessageGenerationResult,
   PrContentGenerationInput,
   PrContentGenerationResult,
+  NightSummaryGenerationInput,
+  NightSummaryGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
   ThreadTitleGenerationInput,
@@ -45,7 +47,8 @@ type TextGenerationOp =
   | "generatePrContent"
   | "generateBranchName"
   | "generateThreadTitle"
-  | "generateReviewGuide";
+  | "generateReviewGuide"
+  | "generateNightSummary";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -178,6 +181,22 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    // The model asked for or none: its quota was checked, so no fallback stands in for it.
+    generateNightSummary: Effect.fn("TextGeneration.generateNightSummary")(function* (input) {
+      const operation = "generateNightSummary";
+      yield* runGate.check.pipe(
+        Effect.mapError(
+          (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
+        ),
+      );
+      const { instanceId } = input.modelSelection;
+      return yield* installationGate.execute(
+        instanceId,
+        resolveInstance(registry, operation, instanceId).pipe(
+          Effect.flatMap((service) => service.generateNightSummary(input)),
+        ),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

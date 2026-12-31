@@ -232,6 +232,10 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("generateThreadTitle"), (service) =>
           service.generateThreadTitle(input),
         ),
+      generateNightSummary: (input) =>
+        Effect.flatMap(resolve("generateNightSummary"), (service) =>
+          service.generateNightSummary(input),
+        ),
       generateReviewGuide: (input) =>
         Effect.flatMap(resolve("generateReviewGuide"), (service) =>
           service.generateReviewGuide(input),

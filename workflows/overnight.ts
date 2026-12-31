@@ -19,7 +19,7 @@ import {
   moveBranch,
   movedBySomeone,
 } from "./overnight/combine.ts";
-import { commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
+import { changedSize, commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
 import {
   buildBrief,
   cut,
@@ -33,7 +33,7 @@ import {
 import { protectedChanges } from "./overnight/protected.ts";
 import { runClean, scratchRepo } from "./overnight/run.ts";
 
-const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets } = Dume;
+const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets, nightData } = Dume;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -88,6 +88,8 @@ const Input = Schema.Struct({
   ),
   /** `false` leaves the build thread's line off the merge commits. */
   threadLinks: Schema.optional(Schema.Boolean),
+  /** `false` leaves out the reviewer model's line about the night. */
+  writtenSummary: Schema.optional(Schema.Boolean),
   /** A dev copy's free Replay agent may stand in for Claude or Codex. */
   trial: Schema.optional(Schema.Boolean),
 });
@@ -114,6 +116,8 @@ const Night = Schema.Struct({
   /** The night's own branch, `overnight/<date>`. */
   branch: Schema.String,
   threadLinks: Schema.Boolean,
+  /** Absent in a night approved before there was a line, which then writes none. */
+  writtenSummary: Schema.optional(Schema.Boolean),
 });
 
 const Built = Schema.Struct({
@@ -171,7 +175,33 @@ const Outcome = Schema.Struct({
   merge: Schema.optional(Schema.String),
   /** The builder could not go on without an answer: `reason` holds its question. */
   asked: Schema.optional(Schema.Boolean),
+  /** What the task's own branch changes, not the merge. */
+  size: Schema.optional(
+    Schema.Struct({ files: Schema.Number, added: Schema.Number, removed: Schema.Number }),
+  ),
 });
+
+/** What the night's threads used, and each account's weekly limit around it. No money. */
+const Used = Schema.Struct({
+  atLeast: Schema.Boolean,
+  models: Schema.Array(
+    Schema.Struct({
+      model: Schema.String,
+      inputTokens: Schema.Number,
+      cachedInputTokens: Schema.Number,
+      outputTokens: Schema.Number,
+    }),
+  ),
+  limits: Schema.optional(
+    Schema.Array(
+      Schema.Struct({ account: Schema.String, before: Schema.Number, after: Schema.Number }),
+    ),
+  ),
+});
+
+const Weekly = Schema.Array(
+  Schema.Struct({ account: Schema.String, window: Schema.String, percent: Schema.Number }),
+);
 
 const MainSchema = Schema.Struct({
   branch: Schema.String,
@@ -197,6 +227,76 @@ const quotaCheck = (night: Guarded, who: Role): ReturnType<typeof quota.check> =
     longer: night.limits.longer,
     allowUnmetered: night.trial,
   });
+
+/** How full each of the night's accounts is for the week. One that cannot be read is left out. */
+const weekly = (night: typeof Night.Type, name: string) =>
+  step.try(
+    name,
+    { returns: Weekly },
+    Effect.gen(function* () {
+      const read: Array<(typeof Weekly.Type)[number]> = [];
+      for (const who of [night.builder, night.reviewer]) {
+        if (read.some((each) => each.account === who.instanceId)) continue;
+        // No cap of the night's: a reading is wanted however full the account is.
+        const room = yield* quotaCheck(
+          { trial: night.trial, limits: { ...night.limits, session: 100, longer: 100 } },
+          who,
+        );
+        const window = room.ok ? room.windows.find((each) => each.kind === "weekly") : undefined;
+        if (window !== undefined) {
+          read.push({ account: who.instanceId, window: window.id, percent: window.usedPercent });
+        }
+      }
+      return read;
+    }),
+  );
+
+/** The night's use, and its line. Neither may keep the result from being saved. */
+const reportExtras = Effect.fnUntraced(function* (
+  night: typeof Night.Type,
+  input: {
+    readonly threads: ReadonlyArray<string>;
+    readonly builds: ReadonlyArray<string>;
+    readonly before: (typeof Weekly)["Type"];
+    readonly facts: string;
+  },
+) {
+  const after = yield* weekly(night, "limits-end");
+  const tokens = yield* step.try(
+    "used",
+    { returns: Schema.Struct({ atLeast: Used.fields.atLeast, models: Used.fields.models }) },
+    Effect.suspend(() => nightData.used(input.threads)),
+  );
+  const limits = (after.outcome === "done" ? after.value : []).flatMap((now) => {
+    const then = input.before.find(
+      (each) => each.account === now.account && each.window === now.window,
+    );
+    return then === undefined
+      ? []
+      : [{ account: now.account, before: then.percent, after: now.percent }];
+  });
+  const used =
+    tokens.outcome === "done"
+      ? { ...tokens.value, ...(limits.length === 0 ? {} : { limits }) }
+      : undefined;
+  if (night.writtenSummary !== true) return { used, written: undefined };
+  const wrote = yield* step.try(
+    "written",
+    { returns: Schema.Struct({ line: Schema.optional(Schema.String) }) },
+    Effect.gen(function* () {
+      const room = yield* quotaCheck(night, night.reviewer);
+      if (!room.ok) return {};
+      const line = yield* nightData.write({
+        instanceId: night.reviewer.instanceId,
+        model: night.reviewer.model,
+        facts: input.facts,
+        threadIds: input.builds,
+      });
+      return Option.isSome(line) ? { line: line.value } : {};
+    }),
+  );
+  return { used, written: wrote.outcome === "done" ? wrote.value.line : undefined };
+});
 
 // Only the Replay agent passes `quota.check` with no limit windows: a real account without any is
 // refused. That is how a trial knows it, and the one guard a trial gets past is `agents.check`.
@@ -296,6 +396,7 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       askedAt: now.getTime(),
       branch: combined,
       threadLinks: input.threadLinks ?? true,
+      writtenSummary: input.writtenSummary ?? true,
     };
     const scan = yield* secrets.scan({ cwd: project, commit: base, remote: night.remote });
     if (!scan.ok) return refuse(scan.reason);
@@ -647,6 +748,8 @@ const runTask = Effect.fnUntraced(function* (
   /** Why the last commit went back to the builder. */
   let sentBack = "";
   const failures = new Set<string>();
+  /** The threads this task's turns ran in, builder first. */
+  const threads = new Set<string>();
 
   const kept = () =>
     thread === undefined ? about : { ...about, branch, threadId: thread.threadId, rounds };
@@ -654,6 +757,7 @@ const runTask = Effect.fnUntraced(function* (
   let read = true;
   let moved: string | undefined;
   const parked = (reason: string, over?: string) => ({
+    threads,
     outcome: { ...kept(), status: "parked" as const, reason },
     over,
     moved,
@@ -671,6 +775,7 @@ const runTask = Effect.fnUntraced(function* (
     if (room.over !== undefined) {
       return thread === undefined
         ? {
+            threads,
             outcome: { ...about, status: "not_run" as const, reason: room.over },
             over: room.over,
             moved,
@@ -697,6 +802,7 @@ const runTask = Effect.fnUntraced(function* (
         : { brief: feedback!, thread }),
     });
     thread = built.thread ?? thread;
+    if (thread !== undefined) threads.add(thread.threadId);
     const turned = yield* step(
       `built-${suffix}`,
       { returns: Schema.Number },
@@ -769,6 +875,7 @@ const runTask = Effect.fnUntraced(function* (
       timeout: turnMs(reviewing.now!),
       limitWaits: 3,
     });
+    if (review.thread !== undefined) threads.add(review.thread.threadId);
     const judged = yield* step.try(
       `reviewed-${turn}`,
       { returns: Reviewed },
@@ -795,6 +902,7 @@ const runTask = Effect.fnUntraced(function* (
     const open = judged.value.findings.filter((finding) => !finding.blocking);
     if (blocking.length === 0) {
       return {
+        threads,
         outcome: {
           ...kept(),
           status: "reviewed" as const,
@@ -837,6 +945,9 @@ export default workflow(
       }),
       pushed: Schema.Literal(false),
       tasks: Schema.Array(Outcome),
+      used: Schema.optional(Used),
+      /** A model's line about the night. */
+      written: Schema.optional(Schema.String),
     }),
     // Two nights would take the same branch names and the same quota.
     concurrency: 1,
@@ -897,6 +1008,11 @@ export default workflow(
       promised(() => mainAt(project, night.remote)),
     );
 
+    const limitsAtStart = yield* weekly(night, "limits-start");
+    /** Every thread the night's turns ran in, and of those the builders'. */
+    const threads: Array<string> = [];
+    const builds: Array<string> = [];
+
     const tasks: Array<typeof Outcome.Type> = [];
     /** The tasks on the night's branch, in the order they got there. */
     const combined: Array<number> = [];
@@ -922,7 +1038,28 @@ export default workflow(
       const done = yield* runTask(night, run, number, from, nightEnd, found);
       over = done.over;
       moved = done.moved;
-      const outcome = done.outcome;
+      const [build] = done.threads;
+      if (build !== undefined) builds.push(build);
+      threads.push(...done.threads);
+      let outcome: typeof done.outcome & { readonly size?: (typeof Outcome.Type)["size"] } =
+        done.outcome;
+      if ("branch" in outcome) {
+        const reviewed = outcome.status === "reviewed" ? outcome.commit : undefined;
+        const measured = yield* step.try(
+          `size-${number}`,
+          { returns: Schema.Struct({ size: Outcome.fields.size }) },
+          promised(async () => {
+            const commit =
+              reviewed ?? (await commitOf(project, `refs/heads/${branchOf(night.date, number)}`));
+            const size =
+              commit === undefined ? undefined : await changedSize(project, from, commit);
+            return size === undefined || size.files === 0 ? {} : { size };
+          }),
+        );
+        if (measured.outcome === "done" && measured.value.size !== undefined) {
+          outcome = { ...outcome, size: measured.value.size };
+        }
+      }
       if (outcome.status !== "reviewed") {
         tasks.push(outcome);
         continue;
@@ -1005,8 +1142,22 @@ export default workflow(
               detail: `${found.branch} is unchanged here, but ${night.remote} could not be read, so it is not known there.`,
             }),
     };
+    const summary = summarize(night, tasks, tip, main.detail);
+    const open = tasks.flatMap((task) =>
+      task.findings?.length
+        ? [`Task ${task.task} has ${task.findings.length} open finding(s).`]
+        : [],
+    );
+    const extras = yield* reportExtras(night, {
+      threads,
+      builds,
+      before: limitsAtStart.outcome === "done" ? limitsAtStart.value : [],
+      facts: [summary, ...open].join("\n"),
+    });
     return {
-      summary: summarize(night, tasks, tip, main.detail),
+      ...(extras.used === undefined ? {} : { used: extras.used }),
+      ...(extras.written === undefined ? {} : { written: extras.written }),
+      summary,
       trial: night.trial,
       base: night.base,
       branch: night.branch,

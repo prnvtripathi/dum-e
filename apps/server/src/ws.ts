@@ -3845,6 +3845,7 @@ const layerWsRpc = (
               Effect.provideService(Workflows.Workflows, workflows),
               Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
               Effect.provideService(RunGate.RunGate, runGate),
+              Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
             ),
           [WS_METHODS.workflowsAnswer]: (input) =>
             workflows

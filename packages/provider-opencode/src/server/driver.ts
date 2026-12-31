@@ -237,6 +237,11 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateThreadTitle(input),
         v2: v2.generateThreadTitle(input),
       }),
+    generateNightSummary: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.generateNightSummary(input),
+        v2: v2.generateNightSummary(input),
+      }),
     generateReviewGuide: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateReviewGuide(input),

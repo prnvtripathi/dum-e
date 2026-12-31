@@ -12,6 +12,7 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildNightSummaryPrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
@@ -226,8 +227,21 @@ export function fromRunner(
     });
   });
 
+  const generateNightSummary: ProviderTextGeneration["generateNightSummary"] = Effect.fn(
+    `${name}.generateNightSummary`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateNightSummary",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      responseTimeout: "60 seconds",
+      ...buildNightSummaryPrompt(input.facts),
+    });
+  });
+
   return {
     generateCommitMessage,
+    generateNightSummary,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,

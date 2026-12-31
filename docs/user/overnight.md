@@ -51,18 +51,19 @@ Add the repository to Dum-E as a project first. Git needs your `user.name` and `
 dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)"
 ```
 
-| Field         | Meaning                                                                                                                                                                 |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builder`     | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
-| `reviewer`    | The instance and model that reads each change. Another model than the builder's                                                                                         |
-| `setup`       | Commands run before the checks, on a fresh checkout each time                                                                                                           |
-| `checks`      | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
-| `needs`       | Numbers of earlier tasks. All must be combined first, and this task starts from the night's branch                                                                      |
-| `mayChange`   | Protected files this task may change, as paths from the repository's root                                                                                               |
-| `base`        | What the tasks start from. The project folder's current commit by default                                                                                               |
-| `remote`      | The remote the secret scan compares against, `origin` by default                                                                                                        |
-| `limits`      | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
-| `threadLinks` | `false` leaves the build thread's ID off the merge commits                                                                                                              |
+| Field            | Meaning                                                                                                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `builder`        | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
+| `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
+| `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
+| `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
+| `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from the night's branch                                                                      |
+| `mayChange`      | Protected files this task may change, as paths from the repository's root                                                                                               |
+| `base`           | What the tasks start from. The project folder's current commit by default                                                                                               |
+| `remote`         | The remote the secret scan compares against, `origin` by default                                                                                                        |
+| `limits`         | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
+| `threadLinks`    | `false` leaves the build thread's ID off the merge commits                                                                                                              |
+| `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
 
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
 
@@ -101,6 +102,17 @@ A task that changes one of these is parked unless `mayChange` names the file: ex
 ## The morning
 
 The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
+
+The card also shows:
+
+- **Size**: the files and lines each task's own branch changes, not the merge.
+- **Used**: the tokens of the night's own threads, by model, and each account's weekly limit before and after. "At least" means a turn reported no numbers or not all of them. A limit that cannot be read is left out. No money amounts are shown. Hover or focus the line for each model and account.
+- **A line written by a model**: the reviewer's model says in one sentence how the night went. It changes no count or group.
+- **Notes**: what a task's builder added to the [project notes](./project-notes.md), cut short.
+
+### What is sent for the line
+
+The reviewer's provider is sent the run's summary (the branch, each task's title and status, the first line of why one was not combined, and whether `main` moved), how many findings each task left open, and up to three notes from each builder. No code or diff is sent, and the writer has no tools. It is asked only while that account is under your quota caps. If any of this looks like it holds a key, nothing is sent; if the answer does, the line is dropped. To turn it off, add `"writtenSummary": false` to the night's input.
 
 The run's result starts with a summary, then the night's branch and its commit, whether `main` is confirmed unchanged, and each task:
 

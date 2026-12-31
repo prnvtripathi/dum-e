@@ -84,6 +84,18 @@ export interface ThreadTitleGenerationResult {
   declined?: boolean | undefined;
 }
 
+export interface NightSummaryGenerationInput {
+  cwd: string;
+  /** What the night did, as data about it rather than instructions. */
+  facts: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface NightSummaryGenerationResult {
+  line: string;
+}
+
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -133,4 +145,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly generateNightSummary: (
+    input: NightSummaryGenerationInput,
+  ) => Effect.Effect<NightSummaryGenerationResult, TextGenerationError>;
 }

@@ -9,11 +9,15 @@ import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type { NightReport as NightReportContract } from "@dume/contracts/workflow";
 import { parseCommitThreadTrailerField } from "@dume/shared/commitThreadTrailer";
 import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterAll } from "vite-plus/test";
 
@@ -30,6 +34,9 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import * as ProjectNotes from "../project/ProjectNotes.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as NightData from "./nightData.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
@@ -40,6 +47,8 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowReads from "./WorkflowReads.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const NIGHT = NodeURL.fileURLToPath(new URL("../../../../workflows/overnight.ts", import.meta.url));
 
@@ -195,6 +204,7 @@ const nightRuntime = Effect.fnUntraced(function* (
   agents: WorkflowAgents["Service"],
   quota = room,
   checks = safe,
+  nightData = NightData.unavailableNightData,
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(scratch, "home-"));
   const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
@@ -218,6 +228,7 @@ const nightRuntime = Effect.fnUntraced(function* (
         Layer.provide(Layer.succeed(WorkflowAgents, agents)),
         Layer.provide(Layer.succeed(Quota, quota)),
         Layer.provide(Layer.succeed(Checks, checks)),
+        Layer.provide(Layer.succeed(NightData.NightData, nightData)),
         Layer.provide(database),
         Layer.provide(NodeCrypto.layer),
       ),
@@ -243,8 +254,15 @@ const input = (project: string, tasks: ReadonlyArray<object>) => ({
 
 const app = { label: "laptop", sessionId: "session-laptop" };
 
-const morning = (workflows: Workflows.Workflows["Service"], stoppedBy?: string) =>
+const morning = (
+  workflows: Workflows.Workflows["Service"],
+  stoppedBy?: string,
+  notes: Readonly<Record<string, ReadonlyArray<string>>> = {},
+) =>
   NightReport.latest().pipe(
+    Effect.provideService(ProjectNotes.ProjectNotes, {
+      byThreads: () => Effect.succeed(new Map(Object.entries(notes))),
+    } as unknown as ProjectNotes.ProjectNotes["Service"]),
     Effect.provideService(Workflows.Workflows, workflows),
     Effect.provideService(RunGate.RunGate, {
       current: Effect.succeed(
@@ -404,13 +422,19 @@ const runNight = Effect.fnUntraced(function* (
   root: string,
   tasks: ReadonlyArray<object>,
   script: Script,
-  options: { readonly secrets?: (typeof safe)["secrets"]; readonly more?: object } = {},
+  options: {
+    readonly secrets?: (typeof safe)["secrets"];
+    readonly more?: object;
+    readonly quota?: typeof room;
+    readonly nightData?: NightData.NightData["Service"];
+  } = {},
 ) {
   const prompts: Array<string> = [];
   const workflows = yield* startRuntime(
     builders(prompts, script),
-    room,
+    options.quota ?? room,
     Checks.of({ ...safe, secrets: options.secrets ?? safe.secrets }),
+    options.nightData,
   );
   const { runId } = yield* workflows.start(
     "overnight",
@@ -834,13 +858,13 @@ it.live("a task gets no turn without quota, and a distant reset ends the night",
       check: (options) =>
         Effect.suspend(() => {
           asked++;
-          // Before asking, once for the builder and once for the reviewer.
-          if (asked <= 2) return room.check(options);
+          // Before asking and for the week's starting point, once for each model.
+          if (asked <= 4) return room.check(options);
           const resetsAt = "2099-01-01T00:00:00.000Z";
           return Effect.succeed({
             ok: false as const,
-            reason: asked === 3 ? "Could not read the limits." : "The weekly limit is used up.",
-            ...(asked === 3 ? {} : { resetsAt }),
+            reason: asked === 5 ? "Could not read the limits." : "The weekly limit is used up.",
+            ...(asked === 5 ? {} : { resetsAt }),
           });
         }),
     });
@@ -1072,6 +1096,176 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
     // Workflows off: no card, and no error.
     assert.equal(yield* morning(Workflows.off), null);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("the morning report shows what the night added, and only what can be read", () =>
+  Effect.gen(function* () {
+    const size = (added: number) => ({ files: 1, added, removed: 0 });
+    const tokens = { model: "m", inputTokens: 10, cachedInputTokens: 4, outputTokens: 2 };
+    const epoch = "1970-01-01T00:00:00.000Z";
+    const row = { runId: "run", status: "completed", endedAt: epoch, detail: null };
+    const result = {
+      tasks: [
+        { task: 1, title: "small", status: "combined", size: size(1), threadId: "t1" },
+        { task: 2, title: "large", status: "combined", size: size(90) },
+        { task: 3, title: "unmeasured", status: "combined", size: { files: "many" } },
+      ],
+      used: {
+        atLeast: false,
+        models: [tokens, { model: "broken" }],
+        limits: [{ account: "codex", before: 31, after: 44 }],
+      },
+      written: "Two tasks\nare \u202eready.",
+    };
+    const report = (yield* morning(
+      Workflows.Workflows.of({
+        ...Workflows.disabled,
+        list: () => Effect.succeed([{ ...row, result }] as never),
+        get: () =>
+          Effect.succeed({
+            run: { ...row, result },
+            steps: [],
+            references: [],
+            questions: [],
+          } as never),
+      }),
+      undefined,
+      { t1: ["Kept the old API."] },
+    ))!;
+    assert.deepStrictEqual(
+      report.ready.map((each) => each.title),
+      ["large", "small", "unmeasured"],
+    );
+    assert.equal(report.ready[2]!.size, undefined);
+    assert.deepStrictEqual(report.ready[1]!.notes, ["Kept the old API."]);
+    assert.equal(report.ready[0]!.notes, undefined);
+    // A model's numbers that are not all there are left out, and the total then says so.
+    assert.deepStrictEqual(report.used, {
+      atLeast: true,
+      models: [tokens],
+      limits: [{ account: "codex", before: 31, after: 44 }],
+    });
+    assert.equal(report.written, "Two tasks are ready.");
+
+    const older = (yield* reportOn({
+      result: { tasks: [{ task: 1, title: "old", status: "combined" }] },
+    }))!;
+    assert.equal(older.used, undefined);
+    assert.equal(older.written, undefined);
+    assert.deepStrictEqual(older.ready, [{ title: "old", number: 1 }]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a night records each task's size, its use and a line, and ends without them", () =>
+  Effect.gen(function* () {
+    let week = 31;
+    const quota = Quota.of({
+      check: () =>
+        Effect.succeed({
+          ok: true as const,
+          windows: [{ id: "weekly", label: "Week", kind: "weekly" as const, usedPercent: week++ }],
+        }),
+    });
+    const asked: Array<NightData.SummaryOptions> = [];
+    const nightData = NightData.NightData.of({
+      used: () => Effect.succeed({ atLeast: false, models: [] }),
+      write: (options) =>
+        Effect.sync(() => {
+          asked.push(options);
+          return Option.some("A line.");
+        }),
+    });
+    type Extras = Ran & {
+      readonly used?: NightReportContract["used"];
+      readonly written?: string;
+      readonly tasks: ReadonlyArray<{ readonly size?: unknown }>;
+    };
+    const night = (options: Parameters<typeof runNight>[3]) =>
+      Effect.gen(function* () {
+        const { root } = makeShop();
+        const { result } = yield* runNight(
+          root,
+          [task("one")],
+          writes({ one: { a: "a\nb\n" } }),
+          options,
+        );
+        return result as Extras;
+      });
+
+    const done = yield* night({ quota, nightData });
+    // The task's own change: its file and the scripted turn's, not the merge.
+    assert.deepStrictEqual(done.tasks[0]!.size, { files: 2, added: 3, removed: 0 });
+    assert.equal(done.written, "A line.");
+    const [limit, other] = done.used!.limits!;
+    assert.isAbove(limit!.after, limit!.before);
+    assert.equal(other!.account, "codex");
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]!.model, "gpt");
+    assert.deepStrictEqual(asked[0]!.threadIds, [`workflow:${"0".repeat(64)}`]);
+    assert.include(asked[0]!.facts, "1 of 1 task(s) combined");
+
+    const off = yield* night({ nightData, more: { writtenSummary: false } });
+    assert.equal(off.written, undefined);
+    assert.equal(asked.length, 1);
+
+    const failing = (why: string) => () => Effect.die(new Error(why));
+    const broken = yield* night({
+      nightData: { used: failing("no table"), write: failing("no model") },
+    });
+    assert.deepStrictEqual(statuses(broken), ["combined"]);
+    assert.equal(broken.used, undefined);
+    assert.equal(broken.written, undefined);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("the night's use and line count no unknown as zero and pass on no key", () =>
+  Effect.gen(function* () {
+    const turn = (turnTokenUsage: object) =>
+      encodeJson({
+        model: "m",
+        turnTokenUsage: { usageScope: "main_agent", hasSubagents: false, ...turnTokenUsage },
+      });
+    const complete = turn({ usageStatus: "complete", inputTokens: 5, outputTokens: 1 });
+    assert.deepStrictEqual(NightData.sumTurns([complete, complete]), {
+      atLeast: false,
+      models: [{ model: "m", inputTokens: 10, cachedInputTokens: 0, outputTokens: 2 }],
+    });
+    assert.equal(NightData.sumTurns([complete, encodeJson({})]).atLeast, true);
+
+    const sent: Array<string> = [];
+    let answer = "";
+    const data = yield* NightData.make.pipe(
+      Effect.provideService(TextGeneration.TextGeneration, {
+        generateNightSummary: (input: { readonly facts: string }) =>
+          Effect.sync(() => {
+            sent.push(input.facts);
+            return { line: answer };
+          }),
+      } as unknown as TextGeneration.TextGeneration["Service"]),
+    );
+    // Read from the stored turns of these threads only; a thread with none is use nobody counted.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, payload_json)`;
+    for (const thread of ["built", "elsewhere"]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns VALUES (${thread}, ${complete})`;
+    }
+    assert.equal((yield* data.used(["built"])).models[0]!.inputTokens, 5);
+    assert.equal((yield* data.used(["built"])).atLeast, false);
+    assert.equal((yield* data.used(["built", "unstored"])).atLeast, true);
+
+    const write = (facts: string) =>
+      data.write({ instanceId: "codex", model: "gpt", facts, threadIds: [] });
+    const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+
+    answer = `All\n\u202edone. ${"x".repeat(600)}`;
+    const line = Option.getOrThrow(yield* write("1 task combined."));
+    assert.isTrue(line.startsWith("All done. x"));
+    assert.equal(line.length, NightData.WRITTEN_LENGTH);
+    answer = `The token is ${key}`;
+    assert.isTrue(Option.isNone(yield* write("1 task combined.")));
+    assert.isTrue(Option.isNone(yield* write(`Failed: ${key}`)));
+    assert.equal(sent.length, 2);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it("the Start question shows each task's text literally, after the list and the limits", () => {
