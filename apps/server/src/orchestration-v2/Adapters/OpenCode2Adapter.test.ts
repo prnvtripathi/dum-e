@@ -512,6 +512,8 @@ type ResumedOpts = ReplayOpts & {
   readonly pendingBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
   readonly goal?: OrchestrationV2ProviderThread["goal"];
   readonly supervised?: boolean;
+  /** The deny list's rules as a supervised session should write them. */
+  readonly deniedRules?: ReadonlyArray<ReturnType<typeof rule>>;
   readonly appThreadId?: ThreadId;
 };
 
@@ -559,7 +561,10 @@ const openResumed = Effect.fn("openResumed")(function* (
               ...req(
                 "session.update",
                 opts.appThreadId === undefined
-                  ? { sessionID: SESSION, permissions: supervisedRules }
+                  ? {
+                      sessionID: SESSION,
+                      permissions: [...supervisedRules, ...(opts.deniedRules ?? [])],
+                    }
                   : "<any>",
               ),
             ]
@@ -806,6 +811,24 @@ const setMcpSession = (
   });
 
 it.layer(testLayer)("OpenCode2 adapter", (it) => {
+  it.effect("puts the deny list last, its exceptions keeping the mode's effect", () =>
+    Effect.scoped(
+      openResumed([], {
+        supervised: true,
+        denyTextRules: [
+          { action: "shell", pattern: "git push*--force*", effect: "deny" },
+          { action: "read", pattern: "*.env.example", effect: "except" },
+          { action: "edit", pattern: "*/secrets/files/*", effect: "except" },
+        ],
+        deniedRules: [
+          rule("shell", "git push*--force*", "deny"),
+          rule("read", "*.env.example", "allow"),
+          rule("edit", "*/secrets/files/*", "ask"),
+        ],
+      }),
+    ),
+  );
+
   it.effect("switches model and variant when changed", () =>
     Effect.gen(function* () {
       const { thread } = yield* openResumed([

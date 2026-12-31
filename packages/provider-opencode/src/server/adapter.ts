@@ -65,6 +65,8 @@ import * as Stream from "effect/Stream";
 
 import { brokenVersionDetail } from "@dume/provider-core/server/compatibility";
 import * as ProviderHost from "@dume/provider-core/server/ProviderHost";
+import type { DenyTextRule } from "@dume/provider-core/server/ProviderHost";
+import { openCodeDenyRules } from "./denyRules.ts";
 import { mcpToolPresentation } from "@dume/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@dume/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@dume/provider-core/server/mcpSession";
@@ -811,6 +813,7 @@ const OPENCODE_RESTRICTED_PERMISSIONS = [
 export function openCodePermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   disabledSkills: ReadonlyArray<string> = [],
+  denyList: ReadonlyArray<DenyTextRule> = [],
 ): PermissionRuleset {
   // Skills the user switched off; the last matching rule wins, so
   // these follow every allow below.
@@ -819,7 +822,21 @@ export function openCodePermissionRules(
     pattern: name,
     action: "deny" as const,
   }));
-  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  const rules = [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  // Last, so no rule of the mode's outranks it. This OpenCode calls the shell `bash`.
+  const mode = rules.map((rule) => ({
+    action: rule.permission === "bash" ? "shell" : rule.permission,
+    resource: rule.pattern,
+    effect: rule.action,
+  }));
+  return [
+    ...rules,
+    ...openCodeDenyRules(denyList, mode).map((rule) => ({
+      permission: rule.action === "shell" ? "bash" : rule.action,
+      pattern: rule.resource,
+      action: rule.effect,
+    })),
+  ];
 }
 
 function openCodeRuntimePermissionRules(
@@ -1275,6 +1292,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const messageIdClock = yield* Ref.make({ epochMillis: -1, counter: 0 });
+  const denyTextRules = host.denyList?.textRules(options.instanceId) ?? Effect.succeed([]);
 
   // The user's skill switches ride along, or a turn would drop them. Subagents
   // get their root thread's.
@@ -1286,7 +1304,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
     while (root.parentSubagent !== null) root = root.parentSubagent.parentState;
     const appThreadId = root.providerThread.appThreadId;
     const tools = appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
-    return openCodePermissionRules(policy, tools?.disabledSkills);
+    return openCodePermissionRules(policy, tools?.disabledSkills, yield* denyTextRules);
   });
 
   return ProviderAdapter.ProviderAdapter.of({
@@ -4863,7 +4881,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               }
               const disabledSkills =
                 (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
+              const permission = openCodePermissionRules(
+                threadInput.runtimePolicy,
+                disabledSkills,
+                yield* denyTextRules,
+              );
               // OpenCode generates a title only when session.create leaves it unset.
               const response = yield* sdkCall("session.create", { permission }, () =>
                 client.session.create({ permission }),
@@ -5623,11 +5645,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   appThreadId === null
                     ? []
                     : ((yield* mcpSessions.read(appThreadId))?.tools?.disabledSkills ?? []);
+                const permission = openCodePermissionRules(
+                  input.runtimePolicy,
+                  disabledSkills,
+                  yield* denyTextRules,
+                );
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
-                  client.session.update({
-                    sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
-                  }),
+                  client.session.update({ sessionID: fork.id, permission }),
                 );
                 retainedThread = {
                   ...rollbackInput.providerThread,

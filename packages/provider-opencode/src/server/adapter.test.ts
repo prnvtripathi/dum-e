@@ -3370,6 +3370,27 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
   );
 
+  it("puts the deny list last, and its exceptions never widen the mode", () => {
+    const rules = [
+      { action: "shell", pattern: "git push*--force*", effect: "deny" },
+      { action: "read", pattern: "*.env.example", effect: "except" },
+      { action: "edit", pattern: "*/secrets/files/*", effect: "except" },
+    ] as const;
+    for (const [mode, edit] of [
+      ["full-access", "allow"],
+      ["approval-required", "ask"],
+    ] as const) {
+      const base = openCodePermissionRules(policyOf(mode), []);
+      assert.deepStrictEqual(openCodePermissionRules(policyOf(mode), [], rules), [
+        ...base,
+        { permission: "bash", pattern: "git push*--force*", action: "deny" },
+        // OpenCode's own rules already let this example through.
+        { permission: "read", pattern: "*.env.example", action: "allow" },
+        { permission: "edit", pattern: "*/secrets/files/*", action: edit },
+      ]);
+    }
+  });
+
   it("maps runtime modes, sandbox policies, child bounds, admission, and revert boundaries", () => {
     const rOf = (m: Policy["runtimeMode"], ov: Partial<Policy> = {}) =>
       openCodePermissionRules(policyOf(m, ov));
