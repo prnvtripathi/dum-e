@@ -26,6 +26,9 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
   return yield* sql<ProjectTurns>`
     WITH turns AS (
       SELECT thread_id,
+        provider_turn_id,
+        json_extract(payload_json, '$.turnTokenUsage.claudeCost') AS claude_cost,
+        json_extract(payload_json, '$.turnTokenUsage.models') AS root_models,
         COALESCE(
           json_extract(payload_json, '$.model'),
           json_extract(payload_json, '$.turnTokenUsage.models[0]')
@@ -53,6 +56,8 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
             'usageStatus', usage_status,
             'usageScope', 'main_agent',
             'hasSubagents', json(CASE WHEN subagents THEN 'true' ELSE 'false' END),
+            'claudeCost', json(claude_cost),
+            'models', CASE WHEN claude_cost IS NOT NULL THEN json(root_models) END,
             'inputTokens', SUM(input),
             'cachedInputTokens', SUM(cached),
             'cacheCreationTokens', SUM(written),
@@ -65,7 +70,9 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
         )) AS payload
       FROM turns
       GROUP BY thread_id, model, state, usage_status, subagents, has_other,
-        input IS NULL AND output IS NULL
+        input IS NULL AND output IS NULL,
+        -- A turn with Claude's figure stays on its own.
+        CASE WHEN claude_cost IS NOT NULL THEN provider_turn_id END
     )
     SELECT thread.project_id AS "projectId", sums.thread_id AS "threadId",
       project.title AS title, project.deleted_at IS NOT NULL AS deleted, sums.payload AS payload

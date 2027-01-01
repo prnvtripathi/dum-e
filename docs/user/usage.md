@@ -20,8 +20,10 @@ Usage aggregates history across Codex, Claude Code, OpenCode, and Antigravity fr
 Open a thread's details. **API price** shows what its turns would cost at public API prices. It is not a bill: on a subscription you do not pay it, and your [limits](#subscription-limits) are what matter. Select the row for the price and tokens of each model. Hide the row under **Settings → Appearance → Thread details**.
 
 - **about** is an estimate at today's prices, including for old turns. Fast speed and one-hour cache writes can make the real figure higher.
-- **at least** means something is missing: a turn reported no numbers or is still running, subagents or compaction ran inside a turn, a model has no price, or a model charges more for very long prompts. The details say which.
+- **at least** means something is missing: a turn reported no numbers or is still running, subagents or compaction ran inside a turn and have no price, a model has no price, or a model charges more for very long prompts. The details say which.
 - **Price unknown** means there is nothing to price with, such as a model with no price or no downloaded price list. It is never shown as $0. Your [own prices and **Map to** names](#custom-model-prices-and-filtering) apply.
+
+For a Claude turn with subagents or compaction, Dum-E uses Claude Code's own estimate for that turn, at its list prices. There is none right after a server restart, after `/clear` or a rollback, when Claude says its price is a guess, or for turns stored by an earlier version; those say **at least**. Your own price or **Map to** name for a model still wins, and then that model's subagent use stays unpriced.
 
 **Use Usage for totals, and this to find which thread it was.** They do not match: Usage reads each agent's own history, including work outside Dum-E, while a thread's price uses only what Dum-E stored for its turns and needs no permission to read that history. Agents a thread started in threads of their own count in their own rows. The environment needs to be up to date, and your connection needs permission to see diagnostics.
 
