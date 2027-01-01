@@ -46,6 +46,7 @@ import { priceTurns } from "../usage/turnCost.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as NightData from "./nightData.ts";
+import { digest, installShipped, shippedFiles } from "./shipped.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
@@ -116,6 +117,8 @@ const taskBranch = (tree: string) =>
 interface Turn {
   readonly files?: Record<string, string>;
   readonly output?: unknown;
+  /** The turn ends on a usage limit that has already reset. */
+  readonly limited?: boolean;
 }
 type Script = (turn: {
   /** The title in the first line of the thread's brief. */
@@ -184,12 +187,23 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
           turn.output === undefined
             ? { status: "done", ...(turn.files === undefined ? {} : { commit: head() }) }
             : { commit: head(), ...(turn.output as object) };
-        results.set(input.key, {
-          ending: "completed",
-          detail: "",
-          reply: "",
-          output: output as AgentResult["output"],
-        });
+        results.set(
+          input.key,
+          turn.limited
+            ? {
+                ending: "failed",
+                detail: "Usage limit reached.",
+                reply: "",
+                usageLimited: true,
+                resetAt: "2020-01-01T00:00:00.000Z",
+              }
+            : {
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output: output as AgentResult["output"],
+              },
+        );
         return { threadId, turnId: input.key };
       }),
     holdForLimit: () => Effect.void,
@@ -363,7 +377,7 @@ it.live(
       );
       assert.include(breaks!.reason, "failed (exit 1)");
       assert.include(cheats!.reason, "tests/cart.txt (an existing test)");
-      assert.include(asks!.reason, "Which currency?");
+      assert.equal(asks!.reason, "Which currency?");
       assert.equal(git(root, "rev-parse", good!.branch!), good!.commit);
       // Task 4 starts from the work it needs; nothing else moved.
       git(root, "merge-base", "--is-ancestor", good!.commit!, follows!.commit!);
@@ -779,11 +793,12 @@ it.live("a key is never passed on to an agent", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.live("nothing is asked when the unchanged code fails, or the project is Dum-E", () =>
+it.live("nothing is asked when the unchanged code fails, also for Dum-E's own repository", () =>
   Effect.gen(function* () {
     const shop = makeRepo("shop");
     git(shop.root, "remote", "add", "origin", "../nowhere");
     const dume = makeRepo("@dume/monorepo");
+    git(dume.root, "remote", "add", "origin", "../nowhere");
     const taken = makeRepo("shop");
     git(taken.root, "remote", "add", "origin", "../nowhere");
     git(taken.root, "branch", "overnight");
@@ -802,7 +817,7 @@ it.live("nothing is asked when the unchanged code fails, or the project is Dum-E
       return ended.detail ?? "";
     });
     assert.include(yield* refused(shop.root, "failing"), "unchanged code does not pass");
-    assert.include(yield* refused(dume.root, "own"), "Dum-E's own repository");
+    assert.include(yield* refused(dume.root, "own"), "unchanged code does not pass");
     const nameless = makeRepo("nameless");
     git(nameless.root, "config", "user.name", "");
     assert.include(yield* refused(nameless.root, "nameless"), "no name and email");
@@ -904,6 +919,123 @@ it.live("a task gets no turn without quota, and a distant reset ends the night",
     assert.deepStrictEqual(prompts, []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.live("after a usage limit the night's caps are read again before an agent goes on", () =>
+  Effect.gen(function* () {
+    // The build's first turn hits a limit, in a night whose week is then full, or is not.
+    let full = false;
+    let filled = false;
+    const quota = Quota.of({
+      check: (options) =>
+        full
+          ? Effect.succeed({ ok: false as const, reason: "The weekly limit is used up." })
+          : room.check(options),
+    });
+    const limitedOnce: Script = ({ review, round }) => {
+      if (review) return passes;
+      if (round > 0) return { files: { a: "a" } };
+      full = filled;
+      return { limited: true };
+    };
+    const first = makeShop();
+    const went = yield* runNight(first.root, [task("one")], limitedOnce, { quota });
+    assert.deepStrictEqual(statuses(went.result), ["combined"]);
+    assert.equal(went.prompts[1], "Continue where you left off.");
+
+    filled = true;
+    const second = makeShop();
+    const held = yield* runNight(second.root, [task("one")], limitedOnce, { quota });
+    assert.deepStrictEqual(statuses(held.result), ["parked"]);
+    assert.include(held.result.tasks[0]!.reason, "weekly limit");
+    assert.equal(held.prompts.length, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("Claude Haiku cannot build unattended", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const workflows = yield* startRuntime(builders([]));
+    const { runId } = yield* workflows.start(
+      "overnight",
+      {
+        ...input(root, [task("one")]),
+        builder: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
+      },
+      { idempotencyKey: "haiku" },
+    );
+    const done = yield* workflows.waitFor(runId, (run) => run.status === "stopped");
+    assert.include(done.detail, "Haiku");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a check ends the processes a crashed server left, and no one else's", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const folder = `/tmp/dume-night-${process.getuid?.()}`;
+    const left = (name: string, owner: number) => {
+      const child = NodeChildProcess.spawn("/bin/sh", ["-c", "sleep 30"], {
+        detached: true,
+        stdio: "ignore",
+      });
+      const started = NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", `${child.pid}`], {
+        encoding: "utf8",
+      }).stdout.trim();
+      NodeFS.mkdirSync(`${folder}/${name}`, { recursive: true });
+      NodeFS.writeFileSync(
+        `${folder}/${name}/running`,
+        JSON.stringify({ owner, group: child.pid, started }),
+      );
+      return child;
+    };
+    const dead = NodeChildProcess.spawnSync("true").pid;
+    const orphan = left("test-orphan", dead);
+    const owned = left("test-owned", process.pid);
+    const ended = new Promise<string | null>((resolve) =>
+      orphan.once("exit", (_code, signal) => resolve(signal)),
+    );
+    yield* Effect.promise(() =>
+      runClean({
+        repo: root,
+        commit: base,
+        key: `${root}/sweep`,
+        commands: ["true"],
+        commandMs: 10_000,
+        totalMs: 60_000,
+      }),
+    );
+    assert.equal(yield* Effect.promise(() => ended), "SIGKILL");
+    assert.equal(owned.signalCode, null);
+    assert.equal(owned.exitCode, null);
+    process.kill(-owned.pid!, "SIGKILL");
+    for (const name of ["test-orphan", "test-owned"]) {
+      NodeFS.rmSync(`${folder}/${name}`, { recursive: true, force: true });
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it("Dum-E writes its own workflows, and never over a file someone changed", () => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(scratch, "shipped-"));
+  const read = (file: string) => NodeFS.readFileSync(NodePath.join(folder, file), "utf8");
+  const release = (text: string) => ({ "night.ts": text, "night/run.ts": `${text} run` });
+  const old = digest("copied");
+  // A copy made by hand from a release, which has no record, is brought up to date.
+  write(folder, { "night.ts": "copied" });
+  assert.deepStrictEqual(installShipped(folder, release("one"), { "night.ts": old }), []);
+  assert.equal(read("night.ts"), "one");
+  assert.deepStrictEqual(installShipped(folder, release("two"), {}), []);
+  assert.equal(read("night/run.ts"), "two run");
+  // One file changed or linked elsewhere keeps the whole set as it is.
+  write(folder, { "night/run.ts": "mine" });
+  assert.deepStrictEqual(installShipped(folder, release("three"), {}), ["night/run.ts"]);
+  assert.equal(read("night.ts"), "two");
+  NodeFS.rmSync(NodePath.join(folder, "night/run.ts"));
+  NodeFS.symlinkSync(NodePath.join(folder, "night.ts"), NodePath.join(folder, "night/run.ts"));
+  assert.deepStrictEqual(installShipped(folder, release("three"), {}), ["night/run.ts"]);
+  // What is embedded is the repository's folder, without the type declarations.
+  const files = Object.keys(shippedFiles());
+  assert.include(files, "overnight/run.ts");
+  assert.notInclude(files, "overnight/globals.d.ts");
+});
 
 it.live("a check gets a bare environment and leaves no process or worktree behind", () =>
   Effect.gen(function* () {
@@ -1168,7 +1300,7 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
       { status: "paused", endedAt: null, detail: "Stopped by you." },
       [
         { name: "prepare", result: { outcome: "done", value: { ok: true, night: {} } } },
-        { name: "gate-2-1", startedAt: "b", result: null },
+        { name: "gate-2-1", startedAt: "b", result: { task: 2 } },
         { name: "main-1", startedAt: "a", result: { moved: "main moved.", read: true } },
       ],
     ))!;
@@ -1177,6 +1309,40 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
       ["paused", "main_moved"],
     );
     assert.equal(paused.current?.task.number, 2);
+
+    // Step names are the workflow file's own: the task and the thread come from what steps say.
+    const renamed = (yield* reportOn(
+      {
+        status: "running",
+        endedAt: null,
+        result: {
+          tasks: [
+            {
+              task: 1,
+              title: "typed",
+              status: "parked",
+              reason: "Why?",
+              asked: "tests_look_wrong",
+            },
+          ],
+        },
+      },
+      [
+        { name: "a", startedAt: "a", result: { task: 2, now: 1, ok: true } },
+        { name: "b", startedAt: "b", threadId: "builder", result: null },
+        { name: "c", startedAt: "c", threadId: "reviewer", result: null },
+        { name: "d", startedAt: "d", result: { outcome: "done", value: { moved: "main moved." } } },
+      ],
+    ))!;
+    assert.equal(renamed.current?.task.number, 2);
+    assert.equal(renamed.current?.task.threadId, "builder");
+    assert.deepStrictEqual(
+      renamed.needsDecision.map((each) => [each.kind, each.task?.detail]),
+      [
+        ["main_moved", undefined],
+        ["wrong_test", "Why?"],
+      ],
+    );
 
     const refused = (yield* reportOn(
       { status: "stopped", detail: "The unchanged code does not pass." },

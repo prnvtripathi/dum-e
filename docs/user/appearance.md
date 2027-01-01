@@ -28,6 +28,10 @@ Dum-E's mascot, next to its name at the top of the sidebar, sums up the agents o
 
 Snoozed, settled and archived threads do not count. The mascot moves only when its state changes, and not at all with reduced motion turned on in your system settings.
 
+## New thread wallpaper
+
+Put your own picture behind the new thread page with **Settings → Appearance → New thread wallpaper** (web and desktop). Use a JPEG, PNG or WebP image up to 16 MB; animations show as a still. It is saved on that device, shows in light and dark, and goes away once you send the first message. **Remove** brings back the theme's own background.
+
 ## Composer context
 
 Git-backed projects show branch and worktree controls below the composer before the first message. Turn on **Settings → Appearance → Composer context** (web and desktop) to keep those controls visible after the thread starts.

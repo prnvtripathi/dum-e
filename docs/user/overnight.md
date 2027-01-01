@@ -11,7 +11,7 @@ The agents and your checks run on the computer that runs the server, under your 
 It stays off until you do all three:
 
 1. Turn on **Settings → Labs → Workflows** ([Workflows](./workflows.md)). Also turn on every deny list group ([Deny list](./deny-list.md)).
-2. Copy [`workflows/overnight.ts` and `workflows/overnight/`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) from Dum-E's repository into `~/.dume/workflows/`.
+2. Nothing to copy: while Workflows is on, Dum-E writes `overnight.ts`, `overnight/`, `tasks.ts` and `rule.ts` into `~/.dume/workflows/` and keeps them up to date. If you change one of them, Dum-E leaves all of them as they are; delete the changed file to get Dum-E's again.
 3. Press **Start** on the question each night. Only an answer given in the app counts. Without one in 12 hours, nothing runs.
 
 It runs on macOS and Linux. On a Mac, keep the computer awake with `caffeinate -s` and keep it plugged in.
@@ -24,7 +24,7 @@ Copy [`skills/dume-overnight/SKILL.md`](https://github.com/prnvtripathi/dum-e/tr
 
 The `tasks` workflow lists GitHub issues with a label, and notes from a folder, and asks you which to take into tonight's plan. It starts no agent and no night.
 
-Copy [`workflows/tasks.ts`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) into `~/.dume/workflows/`, beside `overnight/`, and name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
+Name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
 
 ```json
 {
@@ -52,7 +52,7 @@ A label is not an approval: an issue form can add one by itself, and an author c
 
 ## Write the night's input
 
-Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
+Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add). Dum-E's own repository works too: tasks are built and checked apart from the app you are running, which is never restarted or updated.
 
 ```json
 {
@@ -85,7 +85,7 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 
 | Field            | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builder`        | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
+| `builder`        | The Claude or Codex instance, as named in Settings, and the model. Not Claude Haiku, which asks before each file edit                                                   |
 | `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
 | `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
 | `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
@@ -143,6 +143,8 @@ It runs your setup and checks on the unchanged code, confirms both agents may wo
 
 A check command ended by a signal from outside, as when the server is shutting down, is run once more before it counts against the task.
 
+If the server crashes during a check, what the check started keeps running until the next check on that computer, which ends it.
+
 The question lists the tasks, their checks and the night's limits, then each task's text in full, as written. A character you would not see, or that reorders text, shows as its code, such as `⟨U+202E⟩`.
 
 ## Review and fixes
@@ -193,7 +195,7 @@ The run's result starts with a summary, then the night's branch and its commit, 
 
 Each task that was built also says how many fix rounds it used.
 
-A 5-hour limit that resets before the night ends is waited out. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
+A 5-hour limit that resets before the night ends is waited out, and the quota caps are read again before the agent goes on. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
 
 ### Merge it
 

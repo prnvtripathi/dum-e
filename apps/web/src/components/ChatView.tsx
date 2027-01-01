@@ -377,6 +377,7 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { NewThreadWallpaper } from "./chat/NewThreadWallpaper";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -4312,6 +4313,7 @@ export default function ChatView(props: ChatViewProps) {
               }}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              {isDraftHeroState ? <NewThreadWallpaper /> : null}
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <PlanImplementContext value={planImplement.value}>
                   <ThreadTimeline
