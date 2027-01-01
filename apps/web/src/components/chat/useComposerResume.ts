@@ -12,7 +12,7 @@ import {
 import { useState } from "react";
 import { newMessageId } from "~/lib/utils";
 import type { ComposerHandleRef } from "../../composerHandleContext";
-import { DEFAULT_INTERACTION_MODE } from "../../types";
+import type { PlanFirstSender } from "./usePlanFirst";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import type { makeThreadErrorSetter } from "../ChatView.logic";
@@ -45,6 +45,7 @@ interface ComposerResumeInput {
   readonly clearUsageLimitsFor: ReturnType<typeof useUsageLimitsPanel>["clearFor"];
   readonly scrollToEnd: ReturnType<typeof useTimelineFollow>["scrollToEnd"];
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
+  readonly planFirst: PlanFirstSender;
 }
 
 /**
@@ -72,6 +73,7 @@ export function useComposerResume(input: ComposerResumeInput) {
     clearUsageLimitsFor,
     scrollToEnd,
     setThreadError,
+    planFirst,
   } = input;
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -99,6 +101,14 @@ export function useComposerResume(input: ComposerResumeInput) {
       return;
     }
     const threadId = activeThread.id;
+    // Held messages run in the thread's mode too, so releasing the queue waits as well.
+    const planBlock = planFirst.blockReason([
+      composerRef.current?.getSendContext().selectedModelSelection.instanceId,
+    ]);
+    if (planBlock !== null) {
+      setThreadError(threadId, planBlock);
+      return;
+    }
     sendInFlightRef.current = true;
     setResumingThreadKeys((current) => new Set(current).add(routeThreadKey));
     setThreadError(threadId, null);
@@ -118,7 +128,7 @@ export function useComposerResume(input: ComposerResumeInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: planFirst.interactionMode,
       });
       if (settingsResult._tag === "Failure") return settingsResult;
       const turnResult = await startThreadTurn({
@@ -134,7 +144,7 @@ export function useComposerResume(input: ComposerResumeInput) {
             attachments: [],
           },
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: planFirst.interactionMode,
           dispatchMode: "start",
         },
       });

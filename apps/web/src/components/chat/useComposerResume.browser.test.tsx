@@ -19,6 +19,7 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
 import { render } from "../../../test/render";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useComposerResume } from "./useComposerResume";
+import type { PlanFirstSender } from "./usePlanFirst";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -45,6 +46,8 @@ function composerShowing(selectedModelSelection: typeof threadAModel) {
 function ResumeButton(props: {
   readonly composerRef: ComposerHandleRef;
   readonly persistSettings: () => Promise<AtomCommandResult<void, unknown>>;
+  readonly planFirst?: PlanFirstSender;
+  readonly onThreadError?: (message: string | null) => void;
 }) {
   const { onResume } = useComposerResume({
     environmentId: EnvironmentId.make("environment:test"),
@@ -64,7 +67,8 @@ function ResumeButton(props: {
     persistThreadSettingsForNextTurn: props.persistSettings,
     clearUsageLimitsFor: () => undefined,
     scrollToEnd: () => undefined,
-    setThreadError: () => undefined,
+    setThreadError: (_threadId, message) => props.onThreadError?.(message),
+    planFirst: props.planFirst ?? { interactionMode: "default", blockReason: () => null },
   });
   return (
     <button type="button" onClick={() => void onResume()}>
@@ -91,4 +95,38 @@ it("continues on the resumed thread's model after the composer moves to another 
     manualContinuationOfRunId: "run:interrupted",
     modelSelection: threadAModel,
   });
+});
+
+it("continues a planning thread in plan mode", async () => {
+  const { startedTurn } = setup();
+  await using screen = await render(
+    <ResumeButton
+      composerRef={{ current: composerShowing(threadAModel) }}
+      persistSettings={async () => AsyncResult.success(undefined)}
+      planFirst={{ interactionMode: "plan", blockReason: () => null }}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Resume" }).click();
+
+  expect(await startedTurn.promise).toMatchObject({ interactionMode: "plan" });
+});
+
+it("starts nothing while the agent cannot plan first", async () => {
+  setup();
+  const errors: Array<string | null> = [];
+  const persistSettings = vi.fn(async () => AsyncResult.success(undefined));
+  await using screen = await render(
+    <ResumeButton
+      composerRef={{ current: composerShowing(threadAModel) }}
+      persistSettings={persistSettings}
+      planFirst={{ interactionMode: "plan", blockReason: () => "cannot plan first" }}
+      onThreadError={(message) => errors.push(message)}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Resume" }).click();
+
+  await vi.waitFor(() => expect(errors).toEqual(["cannot plan first"]));
+  expect(persistSettings).not.toHaveBeenCalled();
 });

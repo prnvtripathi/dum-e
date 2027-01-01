@@ -1,3 +1,4 @@
+import { useSearch } from "@tanstack/react-router";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@dume/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -218,7 +219,10 @@ export function UsagePage() {
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
   const modalActionsRef = useRef<DialogPrimitive.Root.Actions | null>(null);
-  const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
+  const linkedPrice = useSearch({ strict: false }).price;
+  const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(() =>
+    linkedPrice === undefined ? null : { model: linkedPrice },
+  );
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);

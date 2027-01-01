@@ -132,7 +132,10 @@ function RestoreBranchHarness(props: {
     composerRef: {
       current: {
         focusAtEnd: props.focusComposer,
-        getSendContext: () => ({ providerAvailable: true, selectedModelSelection: null }),
+        getSendContext: () => ({
+          providerAvailable: true,
+          selectedModelSelection: { instanceId: "codex", model: "gpt-5.5" },
+        }),
       },
     } as never,
     composerDraftTarget: { kind: "thread", ref: props.thread.activeThreadRef } as never,
@@ -144,6 +147,7 @@ function RestoreBranchHarness(props: {
     resetLocalDispatch: props.resetLocalDispatch ?? (() => undefined),
     scrollToEnd: () => undefined,
     persistThreadSettingsForNextTurn: async () => ({ _tag: "Success", value: undefined }) as never,
+    planFirst: { interactionMode: "default", blockReason: () => null },
   });
   props.onShortcuts?.(lifecycle.shortcuts);
   return (

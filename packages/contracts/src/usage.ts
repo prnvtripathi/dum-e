@@ -5,6 +5,7 @@ import {
   NonBlankString,
   NonNegativeInt,
   TrimmedNonEmptyString,
+  ThreadId,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
@@ -183,6 +184,46 @@ export const UsageSummary = Schema.Struct({
   notModified: Schema.optional(Schema.Literal(true)),
 });
 export type UsageSummary = typeof UsageSummary.Type;
+
+/** Why a price is lower than the real one, or unknown. */
+export const TurnCostReason = Schema.Literals([
+  "missingUsage",
+  "stillRunning",
+  "subagents",
+  "unpriced",
+  "noModel",
+  "noPrices",
+  "longPrompt",
+]);
+export type TurnCostReason = typeof TurnCostReason.Type;
+
+export const ThreadCostInput = Schema.Struct({ threadId: ThreadId });
+export type ThreadCostInput = typeof ThreadCostInput.Type;
+
+/** What stored turns would cost at public API prices. It is not a bill. */
+export const TurnCost = Schema.Struct({
+  atLeast: Schema.Boolean,
+  models: Schema.Array(
+    Schema.Struct({
+      model: Schema.NullOr(Schema.String),
+      /** Cached and written ones included. */
+      inputTokens: Schema.Number,
+      cachedInputTokens: Schema.Number,
+      cacheWriteTokens: Schema.Number,
+      outputTokens: Schema.Number,
+      /** Null where unknown, which is not 0. */
+      usd: Schema.NullOr(Schema.Number),
+    }),
+  ),
+  /** The sum of the known prices; null where none is known. */
+  usd: Schema.NullOr(Schema.Number),
+  reasons: ForwardCompatibleArray(TurnCostReason),
+  /** When the price list was fetched; null without one. */
+  pricesFrom: Schema.NullOr(Schema.String),
+  /** The list is more than a week old. */
+  pricesOld: Schema.Boolean,
+});
+export type TurnCost = typeof TurnCost.Type;
 
 export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageReadError", {
   reason: Schema.Literals(["scanFailed", "invalidWindow"]),
