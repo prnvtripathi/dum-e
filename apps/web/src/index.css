@@ -131,7 +131,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(dume-mob
    * Compact UI geometry. Keep these values semantic so sidebar, palette,
    * tooltip, and toolbar controls cannot quietly drift apart.
    */
-  --control-radius: 0.5rem;
+  --control-radius: 0.3rem;
   --sidebar-content-inset: 0.5rem;
   --sidebar-control-gap: 0.5rem;
   --sidebar-icon-color: color-mix(
@@ -1107,7 +1107,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(dume-mob
 
 :root {
   color-scheme: light;
-  --radius: 0.5rem;
+  --radius: 0.3rem;
   --background: #ffffff;
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);

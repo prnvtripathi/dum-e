@@ -487,6 +487,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("long lines code blocks diffs file previews")],
   },
   {
+    id: "new-thread-wallpaper",
+    title: msg("New thread wallpaper"),
+    to: "/settings/appearance",
+    searchTerms: [msg("background image picture photo custom home")],
+  },
+  {
     id: "composer-context",
     title: msg("Composer context"),
     to: "/settings/appearance",
@@ -1723,6 +1729,7 @@ const SETTINGS_SUBSECTIONS = {
       "setting-appearance-contrast",
       "setting-glass-opacity",
       "shared-panel-width",
+      "new-thread-wallpaper",
       "chat-width",
       "html-preview-width",
       "thread-details-items",
