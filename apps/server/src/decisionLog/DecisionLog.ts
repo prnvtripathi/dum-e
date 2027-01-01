@@ -42,7 +42,26 @@ export interface DecisionInput {
   readonly cwd?: string | undefined;
   readonly runId?: string | undefined;
   readonly requestId?: string | undefined;
+  /** When it was decided, if that was before now. */
+  readonly at?: DateTime.Utc | undefined;
 }
+
+/** Who is deciding here: the entry point's actor, or the agent whose tool call this is. */
+export const currentActor = Effect.gen(function* () {
+  const actor = yield* DecisionActor;
+  if (actor.kind !== "unknown") return actor;
+  const invocation = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (Option.isNone(invocation)) return actor;
+  const { thread, client } = invocation.value;
+  return {
+    kind: "agent",
+    ...(thread !== undefined
+      ? { threadId: thread.threadId }
+      : client === undefined
+        ? {}
+        : { name: client.label }),
+  } satisfies DecisionActor;
+});
 
 export class DecisionLog extends Context.Service<
   DecisionLog,
@@ -255,22 +274,8 @@ const make = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => worker.drain.pipe(Effect.timeoutOption("2 seconds")));
 
   const record: DecisionLog["Service"]["record"] = Effect.fnUntraced(function* (input) {
-    let actor = input.actor ?? (yield* DecisionActor);
-    if (actor.kind === "unknown") {
-      const invocation = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      if (Option.isSome(invocation)) {
-        const { thread, client } = invocation.value;
-        actor = {
-          kind: "agent",
-          ...(thread !== undefined
-            ? { threadId: thread.threadId }
-            : client === undefined
-              ? {}
-              : { name: client.label }),
-        };
-      }
-    }
-    yield* worker.enqueue({ input, actor, at: yield* DateTime.now });
+    const actor = input.actor ?? (yield* currentActor);
+    yield* worker.enqueue({ input, actor, at: input.at ?? (yield* DateTime.now) });
   });
 
   const list: DecisionLog["Service"]["list"] = Effect.fn("DecisionLog.list")(

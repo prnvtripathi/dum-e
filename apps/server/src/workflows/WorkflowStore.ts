@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 
+import type { DecisionActor } from "../decisionLog/DecisionActor.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { graphemePrefix } from "@dume/shared/graphemes";
 
@@ -38,6 +39,8 @@ export interface SignalSender {
   readonly answeredBy?: string | undefined;
   readonly answeredBySession?: string | undefined;
   readonly answeredAt: string;
+  /** For the decision log alone, if the signal is kept and answers a question later. */
+  readonly actor?: DecisionActor | undefined;
 }
 
 /** The run that invoked another, and the wait in it that hears how the other ended. */
@@ -218,6 +221,7 @@ const senderText = (sender: SignalSender) =>
       ? {}
       : { answeredBySession: sender.answeredBySession }),
     answeredAt: sender.answeredAt,
+    ...(sender.actor === undefined ? {} : { actor: sender.actor as unknown as Schema.JsonObject }),
   });
 const senderOf = (text: string) => jsonValue(text) as unknown as SignalSender;
 // A tuple, so no name or key can be read as part of the other.

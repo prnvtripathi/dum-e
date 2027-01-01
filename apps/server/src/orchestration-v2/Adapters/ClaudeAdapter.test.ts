@@ -584,6 +584,24 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
 );
 
 describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () => {
+  it.each(["command", "path", "input"])(
+    "leaves no part of a key at a request's cut: %s",
+    (field) => {
+      // Built here, so that no scanner takes this file for a leak.
+      const key = ["ghp", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].join("_");
+      for (const before of [365, 380, 395]) {
+        const text = ClaudeAdapter.summarizeClaudeToolRequest("Tool", {
+          type: "record",
+          value: { [field]: `${"word ".repeat(80).slice(0, before - 1)} ${key} after` },
+        });
+        for (let at = 0; at + 6 <= key.length; at++) {
+          assert.notInclude(text, key.slice(at, at + 6));
+        }
+        assert.isAtMost(text.length, 406);
+      }
+    },
+  );
+
   it.each([
     {
       name: "an interrupted reply",

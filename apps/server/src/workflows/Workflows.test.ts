@@ -42,6 +42,8 @@ import {
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
+import { DecisionActor } from "../decisionLog/DecisionActor.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
@@ -3668,22 +3670,37 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const { boot, agents } = yield* harness();
-      yield* boot(
+      const decisions: Array<DecisionLog.DecisionInput> = [];
+      const bootLogged: typeof boot = (use, registered) =>
+        boot(use, registered).pipe(
+          Effect.provideService(DecisionLog.DecisionLog, {
+            record: (input) => Effect.sync(() => void decisions.push(input)),
+            list: () => Effect.die("not read"),
+            prune: Effect.void,
+            drain: Effect.void,
+          }),
+        );
+      const sender = { kind: "agent", name: "dume workflow signal" } as const;
+      const runId = yield* bootLogged(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           const start = { project: "p1" };
           const named = yield* workflows.start("fix", start, { idempotencyKey: "named" });
           const nameless = yield* workflows.start("fix", start, { idempotencyKey: "nameless" });
+          const late = yield* workflows.start("fix", start, { idempotencyKey: "late" });
+          yield* agents.started(late.runId, "write/0");
           yield* agents.started(named.runId, "write/0");
           yield* agents.started(nameless.runId, "write/0");
           const before = yield* DateTime.now;
           assert.deepStrictEqual(
             [
-              yield* workflows.signal(
-                { runId: named.runId, wait: "merge" },
-                { choice: "Merge", ...claimed },
-                { id: "early-named", answeredBy: "dume workflow signal" },
-              ),
+              yield* workflows
+                .signal(
+                  { runId: named.runId, wait: "merge" },
+                  { choice: "Merge", ...claimed },
+                  { id: "early-named", answeredBy: "dume workflow signal" },
+                )
+                .pipe(Effect.provideService(DecisionActor, sender)),
               // A sender the server has no name for stays nameless, whatever it calls itself.
               yield* workflows.signal(
                 { runId: nameless.runId, wait: "merge" },
@@ -3694,8 +3711,19 @@ it.effect(
             ["buffered", "buffered"],
           );
           const after = yield* DateTime.now;
+          // Neither is a decision: one runs out before its question opens, one wakes a plain wait.
+          yield* workflows.signal(
+            { runId: late.runId, wait: "merge" },
+            { choice: "Merge" },
+            { id: "early-late", ttl: "1 minute" },
+          );
+          yield* workflows.signal({ workflow: "gate", channel: "early" }, "go", { id: "early-go" });
           // The questions open a good while after their answers were received.
           yield* TestClock.adjust("1 hour");
+          yield* agents.end(late.runId, "write/0", { output: { branch: "fix/1" } });
+          yield* workflows.waitFor(late.runId, status("waiting"));
+          const gated = yield* workflows.start("gate", { gate: "early" }, { idempotencyKey: "g" });
+          yield* workflows.waitFor(gated.runId, status("completed"));
           const answers: Array<Record<string, unknown>> = [];
           for (const { runId } of [named, nameless]) {
             yield* agents.end(runId, "write/0", { output: { branch: "fix/1" } });
@@ -3709,6 +3737,34 @@ it.effect(
             { choice: "Merge", answeredBy: "dume workflow signal" },
             { choice: "Merge" },
           ]);
+          // The decision log has each once, with who sent it and when it was sent.
+          assert.deepStrictEqual(
+            decisions.map(({ at, requestId, ...entry }) => {
+              assert.isString(requestId);
+              assert.isTrue(stampedBetween(DateTime.formatIso(at!), before, after));
+              return entry;
+            }),
+            [
+              { runId: named.runId, actor: sender },
+              { runId: nameless.runId, actor: { kind: "unknown" } as const },
+            ].map((each) => ({
+              ...each,
+              kind: "workflow" as const,
+              outcome: "answered" as const,
+              action: "Merge fix/1?",
+              answer: "Merge",
+            })),
+          );
+          return named.runId;
+        }),
+      );
+      // A replay of the run reads the answer again and logs nothing.
+      yield* bootLogged(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* agents.end(runId, "land/0", { reply: "landed" });
+          yield* workflows.waitFor(runId, status("completed"));
+          assert.lengthOf(decisions, 2);
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

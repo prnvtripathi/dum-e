@@ -218,6 +218,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { removeSecrets } from "../../decisionLog/redact.ts";
 import * as McpGateway from "../../mcp/McpGateway.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
@@ -5487,19 +5488,20 @@ function withoutTrailingHighSurrogate(text: string): string {
   return last >= 0xd800 && last <= 0xdbff ? text.slice(0, -1) : text;
 }
 
-function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInput): string {
-  const command = firstStringInputField(input, ["command", "cmd", "script"]);
-  if (command !== undefined) {
-    return `${toolName}: ${withoutTrailingHighSurrogate(command.slice(0, 400))}`;
-  }
-  const path = firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
-  if (path !== undefined) {
-    return `${toolName}: ${withoutTrailingHighSurrogate(path.slice(0, 400))}`;
-  }
-  const serialized = jsonStringifyForTool(claudeNativeToolInputValue(input));
-  return serialized.length <= 400
-    ? `${toolName}: ${serialized}`
-    : `${toolName}: ${withoutTrailingHighSurrogate(serialized.slice(0, 397))}...`;
+/** The text, or its start: cut only once its keys are out, as half a key is no longer seen as one. */
+function requestText(text: string, end = ""): string {
+  if (text.length <= 400) return text;
+  const clean = removeSecrets(text);
+  if (clean.length <= 400) return clean;
+  return withoutTrailingHighSurrogate(clean.slice(0, 400 - end.length)) + end;
+}
+
+export function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInput): string {
+  const named =
+    firstStringInputField(input, ["command", "cmd", "script"]) ??
+    firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
+  if (named !== undefined) return `${toolName}: ${requestText(named)}`;
+  return `${toolName}: ${requestText(jsonStringifyForTool(claudeNativeToolInputValue(input)), "...")}`;
 }
 
 function outputFromClaudeToolResult(
