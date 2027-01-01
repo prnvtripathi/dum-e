@@ -4,7 +4,8 @@ import { thrownErrorMessage } from "@dume/client-runtime/errors";
 import { CommandId, type ThreadId } from "@dume/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
 import type { ModelSelection } from "@dume/contracts/modelSelection";
-import type { RuntimeMode } from "@dume/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@dume/contracts/providerPolicy";
+import type { PlanFirstSender } from "./usePlanFirst";
 import { scopeThreadRef } from "@dume/client-runtime/environment";
 import type { StartThreadTurnInput } from "@dume/client-runtime/operations";
 import {
@@ -57,6 +58,8 @@ export function useSideChat(input: {
   readonly readSettings: () => {
     readonly runtimeMode: RuntimeMode;
     readonly modelSelection: ModelSelection | undefined;
+    readonly interactionMode: ProviderInteractionMode;
+    readonly planBlockReason: PlanFirstSender["blockReason"];
   };
   readonly onError: (message: string) => void;
 }) {
@@ -68,6 +71,9 @@ export function useSideChat(input: {
   const forkSideChat = useAtomCommand(threadEnvironment.forkSideChat, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
+    reportFailure: false,
+  });
+  const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
     reportFailure: false,
   });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -88,7 +94,7 @@ export function useSideChat(input: {
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
-    const { runtimeMode, modelSelection } = input.readSettings();
+    const { runtimeMode, modelSelection, interactionMode, planBlockReason } = input.readSettings();
     const readShell = (targetThreadId: ThreadId) =>
       readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId));
     const turnKey = message === undefined ? undefined : sideChatTurnKey(message);
@@ -127,6 +133,16 @@ export function useSideChat(input: {
       unconfirmedForks.clear(threadRef, commandId, turnKey);
       openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
       return true;
+    }
+    // Without a message this only opens the side chat, and its own composer holds the send.
+    if (message) {
+      const planBlock = planBlockReason([
+        modelSelection?.instanceId ?? readThreadShell(threadRef)?.modelSelection.instanceId,
+      ]);
+      if (planBlock !== null) {
+        input.onError(planBlock);
+        return false;
+      }
     }
     // Stored before sending so a reload while the fork is in flight still resends it.
     unconfirmedForks.write(threadRef, { targetThreadId, commandId });
@@ -178,6 +194,22 @@ export function useSideChat(input: {
         return false;
       }
     }
+    // The fork copies the source thread's mode as the server last saw it.
+    if (interactionMode !== sideChat.interactionMode) {
+      const mode = await setThreadInteractionMode({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: targetThreadId,
+          interactionMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+      if (mode._tag === "Failure") {
+        reportFailure(mode, m(msg("Could not set the side chat's Plan first switch.")));
+        discard();
+        return false;
+      }
+    }
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
     if (message) {
       const { titleSeed, draftAttachments: _draftAttachments, ...turnMessage } = message;
@@ -194,7 +226,7 @@ export function useSideChat(input: {
           ...(modelSelection === undefined ? {} : { modelSelection }),
           titleSeed,
           runtimeMode,
-          interactionMode: "default",
+          interactionMode,
           createdAt: new Date().toISOString(),
           resendAfterSocketLoss: false,
         },

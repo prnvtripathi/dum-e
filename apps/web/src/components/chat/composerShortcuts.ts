@@ -12,6 +12,7 @@ const COMPOSER_SHORTCUT_KEYS = [
   "composer.host",
   "composer.effort",
   "composer.mode",
+  "composer.planFirst",
   "composer.workspace",
   "composer.branch",
   "composer.previousWorktree",
@@ -48,6 +49,10 @@ export function composerShortcutCommands(
     "composer.effort": openControl(composerRef, "composer.effort"),
     "composer.mode": openControl(composerRef, "composer.mode"),
     "composer.workspace": openControl(composerRef, "composer.workspace"),
+    "composer.planFirst": ({ event }) => {
+      // Where the switch does not apply, the key is not claimed.
+      if (!event.repeat) return composerRef.current?.togglePlanFirst() === true;
+    },
     "composer.branch": ({ event }) => {
       if (!event.repeat) branchToolbarRef.current?.openBranchPicker();
     },

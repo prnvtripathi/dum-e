@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
+import { findPlanFirstBlocker, holdsSavingMode, resolveInteractionMode } from "./planFirst.ts";
 import { resumeThread } from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
@@ -79,5 +80,64 @@ describe("resumeThread", () => {
     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });
 
     expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
+  });
+});
+
+describe("plan first", () => {
+  it("follows the started thread over a leftover draft choice", () => {
+    const planning = { interactionMode: "plan" } as const;
+    const building = { interactionMode: "default" } as const;
+
+    expect(
+      resolveInteractionMode({ serverThread: planning, savingMode: null, draftMode: "default" }),
+    ).toBe("plan");
+    expect(
+      resolveInteractionMode({ serverThread: building, savingMode: null, draftMode: "plan" }),
+    ).toBe("default");
+    expect(
+      resolveInteractionMode({ serverThread: planning, savingMode: "default", draftMode: null }),
+    ).toBe("default");
+    expect(
+      resolveInteractionMode({ serverThread: null, savingMode: null, draftMode: "plan" }),
+    ).toBe("plan");
+    expect(
+      resolveInteractionMode({ serverThread: undefined, savingMode: null, draftMode: null }),
+    ).toBe("default");
+  });
+
+  it("keeps the switch's pick until the shell has the save, then follows the server", () => {
+    // No reply yet.
+    expect(holdsSavingMode({ savedSequence: null, shellSequence: 9 })).toBe(true);
+    // Replied, but the thread's update is still on its way.
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 9 })).toBe(true);
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: null })).toBe(true);
+    // Caught up, or past it after another client's change.
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 10 })).toBe(false);
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 11 })).toBe(false);
+  });
+
+  it("holds a planning send for any agent that cannot plan", () => {
+    const plans = { planFirst: "asks" } as const;
+    const cannot = {};
+
+    expect(findPlanFirstBlocker("default", [cannot, undefined])).toBeNull();
+    expect(findPlanFirstBlocker("plan", [plans, { planFirst: "requested" }])).toBeNull();
+    expect(findPlanFirstBlocker("plan", [plans, cannot])).toEqual({ provider: cannot });
+    // An agent this client has not heard about is not assumed to plan.
+    expect(findPlanFirstBlocker("plan", [undefined])).toEqual({ provider: undefined });
+  });
+
+  it("continues a planning thread without leaving plan mode", async () => {
+    const { calls, base } = setup();
+    await resumeThread({
+      ...base,
+      thread: { ...base.thread, interactionMode: "plan" },
+      interactionMode: "plan",
+      resumableRunId: runId,
+      queueHeld: false,
+    });
+
+    expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
+    expect(calls[0]?.input).toMatchObject({ interactionMode: "plan" });
   });
 });

@@ -154,6 +154,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
     when: "!terminalFocus && !previewFocus && (!editableFocus || composerFocus)",
   },
   { key: "mod+shift+a", command: "composer.mode", when: "!terminalFocus" },
+  { key: "mod+alt+p", command: "composer.planFirst", when: "!terminalFocus" },
   { key: "mod+shift+x", command: "composer.workspace", when: "!terminalFocus" },
   { key: "mod+shift+g", command: "composer.branch", when: "!terminalFocus" },
   { key: "mod+shift+l", command: "composer.previousWorktree", when: "!terminalFocus" },
