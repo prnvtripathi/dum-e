@@ -233,6 +233,7 @@ const CLEARED_TABLES: ReadonlyArray<string> = [
   "telegram_buttons",
   "telegram_alerts",
   "telegram_settings",
+  "telegram_starts",
 ];
 
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";

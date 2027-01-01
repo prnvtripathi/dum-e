@@ -1,7 +1,7 @@
 # Telegram remote control
 
-From your phone, see what a Dum-E server is doing, [stop everything](./stop-everything.md), get alerts and answer
-agents. The server asks Telegram for messages, so it needs no public address. One bot controls one server, for one
+From your phone, see what a Dum-E server is doing, [stop everything](./stop-everything.md), get alerts, answer
+agents and start tasks. The server asks Telegram for messages, so it needs no public address. One bot controls one server, for one
 Telegram account.
 
 ## Connect
@@ -35,6 +35,20 @@ with a button that works once, for 12 hours. Commands other than `/stop` are lim
 Messages from other accounts, groups and forwarded messages are ignored. `/stop` appears in the
 [decision log](./decision-log.md) as Telegram.
 
+## Starting a task
+
+Send `project: what to do`, for example `shop: fix the empty cart`. The project name is the one in the app, in any
+case, and it must be ticked in the allowed list. The bot shows the project, agent, model, mode and your text, with
+**Start now** and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
+
+- The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or asking
+  for approval when the agent has no Auto. A project without a Git repository runs in its folder.
+- Starting needs **Allow commands from Telegram**. A stop and [run limits](./run-limits.md) apply as usual.
+- At most 5 new tasks an hour. The buttons work for 12 hours.
+- The bot tells you when the task first finishes or fails, unless the alert level is Only when stuck.
+
+A name that is unknown, not allowed or used by two projects gets the same answer, which lists the allowed names.
+
 ## Alerts
 
 In **Settings → Telegram → Alerts**, tick the projects the phone may hear about. The list starts empty, and nothing
@@ -48,6 +62,9 @@ is sent about any other project. Times are the server machine's own.
 
 Alerts wait while you are using Dum-E and during quiet hours (23:00 to 07:00 to start with). What is still open is
 sent afterwards, and each alert is sent once.
+
+If Telegram refuses messages, for example because you blocked the bot, Dum-E waits longer between tries and goes on
+as soon as you write to the bot.
 
 ## Answering
 
