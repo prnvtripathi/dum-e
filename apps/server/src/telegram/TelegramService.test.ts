@@ -145,6 +145,8 @@ const makeWorld = () => ({
   } as PullRequestPreview,
   done: [] as Array<Array<string>>,
   canPlan: true,
+  /** Holds every answer to a request until it resolves, as a slow action would. */
+  hold: undefined as Deferred.Deferred<void> | undefined,
 });
 type World = ReturnType<typeof makeWorld>;
 
@@ -165,6 +167,7 @@ const fakeWorld = (world: World) =>
     request: (_threadId, requestId) => Effect.sync(() => world.requests.get(requestId)),
     respond: ({ requestId, commandId, decision, answers }) =>
       Effect.gen(function* () {
+        if (world.hold !== undefined) yield* Deferred.await(world.hold);
         const request = world.requests.get(requestId);
         if (request?.pending !== true) {
           return yield* new TelegramError({ message: "not pending" });
@@ -798,6 +801,64 @@ it.live("allows a command once, however often it is tapped, and logs it as Teleg
         [["accept", "Telegram"]],
       );
       assert.include(fake.edits.at(-1)!.text, "Allowed once from Telegram.");
+    }),
+  ),
+);
+
+it.live("hears /stop while a tap is still being carried out", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, calls } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      world.hold = yield* Deferred.make<void>();
+      fake.tap(ME, fake.sent[1]!.buttons[0]!.data);
+      const stop = fake.message(ME, "/stop");
+      yield* wait(() => fake.dealtWith(stop));
+      assert.equal(calls.stops, 1);
+      assert.lengthOf(world.responses, 0);
+      yield* Deferred.succeed(world.hold, undefined);
+      yield* service.drain;
+      assert.lengthOf(world.responses, 1);
+    }),
+  ),
+);
+
+it.live("acts and answers once when a button is tapped twice in a row", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      world.hold = yield* Deferred.make<void>();
+      fake.tap(ME, fake.sent[1]!.buttons[0]!.data);
+      const second = fake.tap(ME, fake.sent[1]!.buttons[0]!.data);
+      yield* wait(() => fake.dealtWith(second));
+      yield* Deferred.succeed(world.hold, undefined);
+      yield* service.drain;
+      assert.lengthOf(world.responses, 1);
+      assert.deepEqual(fake.answers, ["Allowed once from Telegram."]);
+    }),
+  ),
+);
+
+it.live("sends after a restart an alert that was claimed and never sent", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, boot, sql } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      // What a shutdown with the message still queued leaves behind.
+      yield* sql`UPDATE telegram_alerts SET message_id = NULL`;
+      const again = yield* boot;
+      yield* again.look;
+      yield* again.look;
+      assert.lengthOf(fake.sent, 3);
+      assert.include(fake.sent[2]!.text, "rm -rf build");
+      assert.equal((yield* sql`SELECT * FROM telegram_buttons`).length, 2);
     }),
   ),
 );
