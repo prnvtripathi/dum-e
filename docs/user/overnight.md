@@ -52,7 +52,7 @@ A label is not an approval: an issue form can add one by itself, and an author c
 
 ## Write the night's input
 
-Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
+Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add). Dum-E's own repository works too: tasks are built and checked apart from the app you are running, which is never restarted or updated.
 
 ```json
 {
