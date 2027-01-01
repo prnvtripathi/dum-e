@@ -43,6 +43,7 @@
     "./editor": "./src/editor.ts",
     "./shell": "./src/shell.ts",
     "./appImageRuntimeEnv": "./src/appImageRuntimeEnv.ts",
+    "./databaseBackup": "./src/databaseBackup.ts",
     "./windowsSystem": "./src/windowsSystem.ts",
     "./envTrampoline": "./src/envTrampoline.ts",
     "./semver": "./src/semver.ts",

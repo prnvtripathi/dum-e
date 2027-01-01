@@ -14,7 +14,7 @@ import * as HostProcess from "@dume/shared/HostProcess";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import type { DesktopWaylandOutputWorkerData } from "./DesktopWaylandOutputWorker.ts";
-import { trimmedString, xdgBaseDirectory } from "./DesktopConfig.ts";
+import { DesktopConfig, trimmedString, xdgBaseDirectory } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
 import {
   appImageUrlHandlerPath,
@@ -158,8 +158,13 @@ export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const linuxDesktopEntryConfig = yield* LinuxDesktopEntryConfig;
+  const { mockUpdates } = yield* DesktopConfig;
   return yield* Effect.sync((): DesktopPreReadyElectronOptions["Service"] => {
     Electron.app.on("child-process-gone", keepAliveAfterLastGpuFallback);
+    // An update test replaces its own bundle, and the Keychain would prompt for each new signature.
+    if (platform === "darwin" && mockUpdates) {
+      Electron.app.commandLine.appendSwitch("use-mock-keychain");
+    }
     const linuxPasswordStoreCommandLine =
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
