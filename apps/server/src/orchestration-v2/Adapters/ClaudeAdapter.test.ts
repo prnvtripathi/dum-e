@@ -2733,6 +2733,51 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("lets Claude write its own plan file while it plans, and only then", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const config = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-plan-file-" });
+      const h = yield* makeClaudeHarness({
+        environment: { CLAUDE_CONFIG_DIR: config },
+        runtimePolicy: { runtimeMode: "approval-required", interactionMode: "plan" },
+      });
+      const answered = new Set<string>();
+      const ask = (toolName: string, file_path: string) =>
+        Effect.gen(function* () {
+          const permission = yield* h.claude
+            .requestToolPermission({
+              toolName,
+              toolInput: { file_path },
+              toolUseID: `${toolName}-${file_path}`,
+            })
+            .pipe(Effect.forkScoped);
+          const answer = yield* Effect.raceFirst(
+            h.harness
+              .awaitRequest((request) => !answered.has(request.id))
+              .pipe(Effect.map((request) => ({ request }))),
+            Fiber.join(permission).pipe(Effect.map((result) => ({ result }))),
+          );
+          if ("result" in answer) return answer.result?.behavior;
+          answered.add(answer.request.id);
+          yield* h.runtime.respondToRuntimeRequest({
+            requestId: answer.request.id,
+            decision: "decline",
+          });
+          yield* Fiber.join(permission);
+          return "asked";
+        });
+      yield* h.startTurn("Plan it.");
+      assert.equal(yield* ask("Write", `${config}/plans/a.md`), "allow");
+      assert.equal(yield* ask("Edit", `${config}/plans/a.md`), "allow");
+      assert.equal(yield* ask("Bash", `${config}/plans/a.md`), "asked");
+      yield* h.finishTurn();
+      yield* h.startTurn("Build it.", {
+        runtimePolicy: { runtimeMode: "approval-required", interactionMode: "default" },
+      });
+      assert.equal(yield* ask("Write", `${config}/plans/b.md`), "asked");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "returns approval feedback to requesting tool (incl. subagent) without sending a parent prompt",
     () =>

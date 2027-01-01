@@ -22,6 +22,7 @@ import {
 } from "@dume/shared/toolActivity";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
+import { isClaudePlanFile } from "../claudePlanFile.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
   initialWorkflowAgentTranscriptCursor,
@@ -16700,6 +16701,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.",
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
+          }
+
+          if (
+            context.input.runtimePolicy.interactionMode === "plan" &&
+            (toolName === "Write" || toolName === "Edit") &&
+            typeof toolInput.file_path === "string"
+          ) {
+            const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim();
+            const configDir = configured
+              ? path.resolve(context.input.runtimePolicy.cwd ?? ".", configured)
+              : path.join(hostHome, ".claude");
+            if (isClaudePlanFile(toolInput.file_path, configDir)) {
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
           }
 
           if (

@@ -17,7 +17,7 @@ Permission modes never stop an agent from asking clarifying questions. Subagent 
 
 Turn on **Plan first** to get a plan before the agent changes anything. It is the chip beside the permissions chip, in the composer's overflow menu on narrow screens, in the command palette, and `mod+alt+p`. It is offered for agents that make plan cards: Claude and Codex.
 
-While a Claude or Codex thread is planning, the agent must ask before it changes a file, even in **Full access**. Tools from MCP servers are not held back. Commands that your own Codex rules allow still run without asking while planning.
+While a Claude or Codex thread is planning, the agent must ask before it changes a file, even in **Full access**. Claude writes its plan to a file in its own `plans` folder without asking. It also asks before it uses a tool from an MCP server, unless the server marks that tool as read-only.
 
 - The switch stays on while you refine the plan. Turn it off to let the agent build, or press **Implement** on the plan. On a started thread this saves at once and clears the thread's **Needs you** entry. New threads start with it off.
 - A message sent into a running turn joins that turn, so a change applies from the next one.
