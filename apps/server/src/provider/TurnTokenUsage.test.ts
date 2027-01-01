@@ -1,5 +1,8 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- reads recorded provider output.
+import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  addClaudeLedgerUsage,
   claudeLedgerDelta,
   claudeModelLedger,
   normalizeClaudeTurnTokenUsage,
@@ -156,6 +159,50 @@ describe("billable native turn usage", () => {
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
+  });
+
+  // The results one real session reported, by line of its recording.
+  const recorded = (fixture: string, line: number) =>
+    claudeModelLedger(
+      JSON.parse(
+        NodeFS.readFileSync(
+          new URL(`../../testkit/fixtures/${fixture}/claude_transcript.ndjson`, import.meta.url),
+          "utf8",
+        ).split("\n")[line - 1]!,
+      ).frame.modelUsage,
+    );
+
+  it("takes Claude's cost as the growth since the last result, subagents included", () => {
+    const fixture = "claude_background_subagent_after_root";
+    const growth = claudeLedgerDelta(recorded(fixture, 107), recorded(fixture, 136))!;
+    expect(growth.cost!.get("claude-sonnet-4-6")).toBeCloseTo(0.62662 - 0.40324, 4);
+    const nested = claudeLedgerDelta(new Map(), recorded("claude_nested_subagent_model", 104))!;
+    expect([...nested.cost!.keys()].toSorted()).toEqual([
+      "claude-haiku-4-5-20251001",
+      "claude-sonnet-4-6",
+    ]);
+  });
+
+  it("has no cost after a resume, a /clear or rollback, or for a guessed price", () => {
+    // Resumed with nothing to compare against.
+    expect(claudeLedgerDelta(undefined, recorded("thread_rollback", 13))).toBeUndefined();
+    // The totals start over, as they do on rollback and /clear.
+    expect(
+      claudeLedgerDelta(recorded("thread_rollback", 13), recorded("thread_rollback", 23)),
+    ).toBeUndefined();
+    const model = (costUSD: number, output: number, costBasis?: string) =>
+      claudeModelLedger({ m: { inputTokens: 1, outputTokens: output, costUSD, costBasis } });
+    // Only the money went back, or it is a guess: the tokens still count.
+    for (const now of [model(0.5, 9), model(2, 9, "unknown")]) {
+      const growth = claudeLedgerDelta(model(1, 3), now)!;
+      expect(growth.outputTokens).toBe(6);
+      expect(growth.cost).toBeUndefined();
+    }
+    // One segment without a figure leaves the whole turn without one.
+    const known = claudeLedgerDelta(model(1, 3), model(2, 9));
+    const guessed = claudeLedgerDelta(model(1, 3), model(2, 9, "unknown"));
+    expect(addClaudeLedgerUsage(known, guessed)!.cost).toBeUndefined();
+    expect(addClaudeLedgerUsage(known, known)!.cost!.get("m")).toBe(2);
   });
 
   it("adds Claude steering segments to the final measured result once", () => {

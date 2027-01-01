@@ -68,6 +68,11 @@ const TurnTokenUsageCommonFields = {
   otherUsage: Schema.optional(
     Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),
   ),
+  // What Claude reported per model for a turn that had `otherUsage`: growth of its own cost
+  // estimate at list prices. It covers the main agent too, so it replaces a price, never adds.
+  claudeCost: Schema.optional(
+    Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })),
+  ),
 };
 export const TurnTokenUsage = Schema.Union([
   Schema.Struct({

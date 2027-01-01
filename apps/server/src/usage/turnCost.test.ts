@@ -146,4 +146,49 @@ describe("what turns would cost", () => {
       })),
     );
   });
+
+  // A turn whose subagents Claude priced: 0.5 for the main model, 0.25 for another one.
+  const claude = turn({
+    ...full,
+    hasSubagents: true,
+    otherUsage: { inputTokens: 5000, outputTokens: 7 },
+    claudeCost: [
+      { model: "model-a", usd: 0.5 },
+      { model: "helper", usd: 0.25 },
+    ],
+  });
+  const own = { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 1 };
+
+  it("takes Claude's figure in place of the turn's list price, never beside it", () => {
+    expect(priceTurns([claude], prices)).toMatchObject({ usd: 0.75, atLeast: false });
+    expect(priceTurns([claude, turn(full)], prices).usd).toBeCloseTo(0.75 + FULL_USD, 12);
+    // A main model the figure does not name is priced from its tokens, without the figure.
+    const other = priceTurns(
+      [
+        turn({
+          ...full,
+          hasSubagents: true,
+          otherUsage: { inputTokens: 1, outputTokens: 1 },
+          claudeCost: [{ model: "helper", usd: 9 }],
+        }),
+      ],
+      prices,
+    );
+    expect(other.usd).toBeCloseTo(FULL_USD, 12);
+    expect(other.reasons).toEqual(["subagents"]);
+  });
+
+  it("lets your own price win for the model it covers", () => {
+    const main = priceTurns([claude], {
+      ...prices,
+      overrides: createOverrideRateTable({ "model-a": own }),
+    });
+    expect(main.usd).toBeCloseTo(1050e-6 + 0.25, 12);
+    expect(main.reasons).toEqual(["subagents"]);
+    const helper = priceTurns([claude], {
+      ...prices,
+      overrides: createOverrideRateTable({ helper: own }),
+    });
+    expect(helper).toMatchObject({ usd: 0.5, reasons: ["subagents"] });
+  });
 });
