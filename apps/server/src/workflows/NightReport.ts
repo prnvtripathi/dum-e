@@ -228,13 +228,9 @@ function currentTask(steps: ReadonlyArray<WorkflowStep>, planned: ReadonlyArray<
   return { task: about, ...(planned.length === 0 ? {} : { total: planned.length }) };
 }
 
+/** For an ended run only. */
 const stateOf = (status: WorkflowRunStatus): NightReport["state"] => {
   switch (status) {
-    case "running":
-    case "waiting":
-      return "running";
-    case "paused":
-      return "paused";
     case "stopped":
       return "stopped";
     case "cancelled":

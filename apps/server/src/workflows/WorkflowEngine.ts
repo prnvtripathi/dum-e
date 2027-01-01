@@ -56,11 +56,14 @@ import {
   type WorkflowDefinition,
 } from "./workflow.ts";
 import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
-import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
-import { Checks, unavailableChecks } from "./checks.ts";
-import { Quota, unavailableQuota } from "./quota.ts";
-import { NightData, unavailableNightData } from "./nightData.ts";
-import { Projects, unavailableProjects } from "./projects.ts";
+import {
+  forStep,
+  KeyValues,
+  layerKeyValues,
+  EngineLink,
+  layerEngineLink,
+  optionalStepServices,
+} from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
@@ -142,16 +145,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const forge = plainForge(
     Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
   );
-  const quota = Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota);
-  const checks = Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks);
-  const nightData = Option.getOrElse(
-    yield* Effect.serviceOption(NightData),
-    () => unavailableNightData,
-  );
-  const projects = Option.getOrElse(
-    yield* Effect.serviceOption(Projects),
-    () => unavailableProjects,
-  );
+  const optional = yield* optionalStepServices;
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const recordDecision = yield* DecisionLog.recorder;
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
@@ -940,18 +934,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           ),
         ),
         Effect.provideContext(
-          forStep(
-            store,
-            keyValues,
-            link,
-            forge,
-            quota,
-            checks,
-            nightData,
-            projects,
-            row.run_id,
-            END_STEP,
-          ),
+          forStep(store, keyValues, link, forge, optional, row.run_id, END_STEP),
         ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),

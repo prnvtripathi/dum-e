@@ -12,11 +12,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { Checks } from "./checks.ts";
-import { NightData } from "./nightData.ts";
-import { Projects } from "./projects.ts";
+import { Checks, unavailableChecks } from "./checks.ts";
+import { NightData, unavailableNightData } from "./nightData.ts";
+import { Projects, unavailableProjects } from "./projects.ts";
 import { checkOptions, durationOf } from "./options.ts";
-import { Quota } from "./quota.ts";
+import { Quota, unavailableQuota } from "./quota.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
@@ -229,6 +229,27 @@ const engineOf = (link: EngineLink["Service"]) =>
     ? Effect.die(new Error("The workflow engine is not up."))
     : Effect.succeed(link.current);
 
+/** The step services a server may go without, each standing in as unavailable when it does. */
+export const optionalStepServices = Effect.gen(function* () {
+  return Context.make(
+    Quota,
+    Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota),
+  ).pipe(
+    Context.add(
+      Checks,
+      Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks),
+    ),
+    Context.add(
+      NightData,
+      Option.getOrElse(yield* Effect.serviceOption(NightData), () => unavailableNightData),
+    ),
+    Context.add(
+      Projects,
+      Option.getOrElse(yield* Effect.serviceOption(Projects), () => unavailableProjects),
+    ),
+  );
+});
+
 /**
  * The services for the step `name` of `runId`. Each signal it sends is the two, where it goes,
  * and how many it sent there before, so a retry that sends the same again is not new. What it
@@ -239,10 +260,7 @@ export const forStep = (
   keyValues: KeyValues["Service"],
   link: EngineLink["Service"],
   forge: WorkflowForge["Service"],
-  quota: Quota["Service"],
-  checks: Checks["Service"],
-  nightData: NightData["Service"],
-  projects: Projects["Service"],
+  optional: Context.Context<Quota | Checks | NightData | Projects>,
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
@@ -250,10 +268,7 @@ export const forStep = (
   const sent = new Map<string, number>();
   return Context.make(KeyValues, keyValues).pipe(
     Context.add(WorkflowForge, forge),
-    Context.add(Quota, quota),
-    Context.add(Checks, checks),
-    Context.add(NightData, nightData),
-    Context.add(Projects, projects),
+    Context.merge(optional),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
