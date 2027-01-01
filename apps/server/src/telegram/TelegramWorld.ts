@@ -52,6 +52,7 @@ import {
   wholeCommand,
 } from "./alertContent.ts";
 import * as TelegramNotes from "./TelegramNotes.ts";
+import * as TelegramProof from "./TelegramProof.ts";
 import { startMode } from "./TelegramStarts.ts";
 
 export interface AlertProject {
@@ -99,7 +100,12 @@ export class TelegramWorld extends Context.Service<
     readonly newestNight: Effect.Effect<
       { readonly runId: string; readonly status: string; readonly ended: boolean } | undefined
     >;
-    readonly nightReport: Effect.Effect<NightReport | null>;
+    /** Of the newest night, or of this run. */
+    readonly nightReport: (runId?: string) => Effect.Effect<NightReport | null>;
+    /** Undefined unless it is a screenshot the night's browser saved. */
+    readonly photo: (
+      shot: TelegramProof.SavedShot,
+    ) => Effect.Effect<TelegramProof.Photo | undefined>;
     /** Open workflow questions that name a thread. */
     readonly workflowQuestions: Effect.Effect<ReadonlyArray<WorkflowAsk>>;
     /** One of its choices, as the app sends it. Carries no session, so it never passes for the app. */
@@ -535,12 +541,20 @@ export const layer = Layer.effect(
         ),
         Effect.orDie,
       ),
-      nightReport: NightReportReader.latest().pipe(
-        Effect.provideService(Workflows.Workflows, workflows),
-        Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
-        Effect.provideService(RunGate.RunGate, runGate),
-        Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      nightReport: Effect.fn("TelegramWorld.nightReport")((runId?: string) =>
+        NightReportReader.latest(runId).pipe(
+          Effect.provideService(Workflows.Workflows, workflows),
+          Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
+          Effect.provideService(RunGate.RunGate, runGate),
+          Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
+      ),
+      photo: Effect.fn("TelegramWorld.photo")((shot) =>
+        TelegramProof.readPhoto(config.browserArtifactsDir, shot).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
       ),
       workflowQuestions: workflows.questions.pipe(
         Effect.map((questions) =>

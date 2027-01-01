@@ -41,6 +41,7 @@ const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   quietHours: { enabled: true, start: "23:00", end: "07:00" },
   allowedProjectIds: [],
   allowCommands: true,
+  screenshots: false,
 };
 const SettingsJson = Schema.fromJsonString(TelegramSettings);
 const decodeSettings = Schema.decodeUnknownOption(SettingsJson);
@@ -196,9 +197,10 @@ export const makeStore = Effect.gen(function* () {
     settings: sql<{ json: string }>`
       SELECT settings_json AS "json" FROM telegram_settings WHERE id = 1
     `.pipe(
-      Effect.map(([row]) =>
-        Option.getOrElse(decodeSettings(row?.json), () => DEFAULT_TELEGRAM_SETTINGS),
-      ),
+      Effect.map(([row]) => ({
+        ...DEFAULT_TELEGRAM_SETTINGS,
+        ...Option.getOrUndefined(decodeSettings(row?.json)),
+      })),
     ),
     saveSettings: (settings: TelegramSettings) =>
       encodeSettings(settings).pipe(

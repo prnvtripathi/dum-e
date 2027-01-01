@@ -34,6 +34,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import type * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as TelegramAlerts from "./TelegramAlerts.ts";
 import * as TelegramApi from "./TelegramApi.ts";
+import * as TelegramProof from "./TelegramProof.ts";
 import * as TelegramStarts from "./TelegramStarts.ts";
 import * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramTaps from "./TelegramTaps.ts";
@@ -199,6 +200,8 @@ interface Outgoing {
   readonly silent?: boolean | undefined;
   /** Replaces this message and its buttons. */
   readonly editMessageId?: number | undefined;
+  /** Sent with `text` as its caption. */
+  readonly photo?: TelegramProof.Photo | undefined;
   /** The alerts this message tells of. */
   readonly alertKeys?: ReadonlyArray<string> | undefined;
 }
@@ -324,21 +327,28 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         const token = yield* readToken;
         if (token === undefined) return yield* unsent;
         const sent = yield* Effect.result(
-          outgoing.editMessageId === undefined
-            ? api.sendMessage(token, {
+          outgoing.photo !== undefined
+            ? api.sendPhoto(token, {
                 chatId: outgoing.chatId,
-                text: outgoing.text,
-                buttons: outgoing.buttons,
-                silent: outgoing.silent,
+                bytes: outgoing.photo.bytes,
+                type: outgoing.photo.type,
+                caption: outgoing.text,
               })
-            : api
-                .editMessageText(token, {
+            : outgoing.editMessageId === undefined
+              ? api.sendMessage(token, {
                   chatId: outgoing.chatId,
-                  messageId: outgoing.editMessageId,
                   text: outgoing.text,
                   buttons: outgoing.buttons,
+                  silent: outgoing.silent,
                 })
-                .pipe(Effect.as(undefined)),
+              : api
+                  .editMessageText(token, {
+                    chatId: outgoing.chatId,
+                    messageId: outgoing.editMessageId,
+                    text: outgoing.text,
+                    buttons: outgoing.buttons,
+                  })
+                  .pipe(Effect.as(undefined)),
         );
         yield* Effect.sleep(sendInterval);
         if (Result.isSuccess(sent)) {
@@ -354,6 +364,12 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         const wait = sent.failure.retryAfterSeconds;
         if (wait === null || attempt === SEND_ATTEMPTS) {
           const { code } = sent.failure;
+          if (outgoing.photo !== undefined) {
+            yield* Effect.logWarning(sent.failure.message);
+            // About this picture, not about the chat, so alerts go on.
+            const text = `A screenshot could not be sent: ${outgoing.text}. Open the app.`;
+            return yield* send({ ...outgoing, text, photo: undefined });
+          }
           if (outgoing.editMessageId === undefined && (code === 400 || code === 403)) {
             const now = yield* nowMs;
             // Said once, however long it lasts.
@@ -377,7 +393,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   );
 
   /** Every message leaves through here: secrets removed, then cut. */
-  const send = (outgoing: Outgoing) => {
+  const send = (outgoing: Outgoing): Effect.Effect<void> => {
     const clean = shorten(removeSecrets(outgoing.text), MESSAGE_MAX);
     return sender.enqueue({
       ...outgoing,
@@ -556,12 +572,14 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       "That did not go through. Check the app.",
     );
 
-  const taps = TelegramTaps.make(starts, threads, store, {
+  const taps = TelegramTaps.make(starts, threads, TelegramProof.make(world, store), store, {
     randomId,
     allowed,
     looking,
     addButtons: (buttons) => addButtons(buttons, undefined),
     send: say,
+    sendPhoto: (to, { caption, ...photo }) =>
+      send({ connectionId: to.connectionId, chatId: to.userId, text: caption, photo }),
     run: runChecked,
   });
 

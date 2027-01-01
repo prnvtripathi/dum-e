@@ -24,6 +24,7 @@ import {
   workflowFingerprint,
 } from "./alertContent.ts";
 import type * as TelegramStore from "./TelegramStore.ts";
+import { pickShots, PROOF_LABEL } from "./TelegramProof.ts";
 import * as TelegramThreads from "./TelegramThreads.ts";
 import type { ReadyPlan, TelegramThreadWorld } from "./TelegramThreadWorld.ts";
 import type { AlertProject, TelegramWorld } from "./TelegramWorld.ts";
@@ -217,14 +218,16 @@ export const make = (
             : morningKey;
       if (done === null || (yield* store.alert(done)) !== undefined) return [];
     }
-    const report = yield* world.nightReport;
+    const report = yield* world.nightReport();
     if (report === null || report.runId !== newest.runId) return [];
     const project = [...projects.values()].find((entry) => entry.root === report.projectPath);
     if (project === undefined) return [];
     const name = oneLine(project.title);
-    const candidate = (key: string, text: string, silent = false): ReadonlyArray<Candidate> => [
-      { key, message: { text, silent } },
-    ];
+    const candidate = (
+      key: string,
+      text: string,
+      more?: Partial<AlertMessage>,
+    ): ReadonlyArray<Candidate> => [{ key, message: { text, ...more } }];
     switch (report.state) {
       case "waiting_for_start":
         return candidate(
@@ -248,11 +251,13 @@ export const make = (
         const quota = (yield* world.quota)
           .filter((window) => window.usedPercent >= LOW_QUOTA_PERCENT)
           .map((window) => window.line);
-        return candidate(
-          morningKey,
-          renderMorning(report, project.title, quota),
-          settings.alertLevel === "balanced",
-        );
+        return candidate(morningKey, renderMorning(report, project.title, quota), {
+          silent: settings.alertLevel === "balanced",
+          buttons:
+            settings.screenshots === true && pickShots(report).shots.length > 0
+              ? [{ text: PROOF_LABEL, action: "night-proof", value: report.runId }]
+              : [],
+        });
       }
       default:
         return [];

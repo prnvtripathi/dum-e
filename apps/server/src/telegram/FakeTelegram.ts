@@ -19,6 +19,13 @@ export interface FakeEdit {
   readonly buttons: FakeSent["buttons"];
 }
 
+export interface FakePhoto {
+  readonly chatId: number;
+  readonly caption: string;
+  /** The file's bytes, read as text. */
+  readonly content: string;
+}
+
 /** What the next call to a method does instead of answering. */
 export type FakeFault =
   | { readonly kind: "refuse"; readonly code: number; readonly retryAfter?: number }
@@ -40,6 +47,7 @@ const buttonsOf = (body: Json): FakeSent["buttons"] => {
 export interface FakeTelegram {
   readonly url: string;
   readonly sent: ReadonlyArray<FakeSent>;
+  readonly photos: ReadonlyArray<FakePhoto>;
   readonly answers: ReadonlyArray<string>;
   readonly requests: ReadonlyArray<{ readonly method: string; readonly body: Json }>;
   webhookUrl: string;
@@ -67,6 +75,7 @@ export const startFakeTelegram = async (
   const sent: Array<FakeSent> = [];
   const answers: Array<string> = [];
   const edits: Array<FakeEdit> = [];
+  const photos: Array<FakePhoto> = [];
   const requests: Array<{ method: string; body: Json }> = [];
   const updates: Array<Json & { update_id: number }> = [];
   const faults = new Map<string, { fault: FakeFault; times: number }>();
@@ -128,11 +137,21 @@ export const startFakeTelegram = async (
   };
 
   const server = NodeHttp.createServer((request, response) => {
-    let raw = "";
-    request.on("data", (chunk) => (raw += String(chunk)));
-    request.on("end", () => {
+    const chunks: Array<Buffer> = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", async () => {
       const path = request.url ?? "";
-      const body = (raw === "" ? {} : JSON.parse(raw)) as Json;
+      const raw = Buffer.concat(chunks);
+      const type = request.headers["content-type"] ?? "";
+      const body = (
+        type.startsWith("multipart/")
+          ? Object.fromEntries(
+              await new Response(raw, { headers: { "content-type": type } }).formData(),
+            )
+          : raw.length === 0
+            ? {}
+            : JSON.parse(raw.toString("utf8"))
+      ) as Json;
       // Controls for whoever drives a dev server by hand.
       if (path === "/control/message") {
         return reply(response, 200, { id: message(Number(body.from), String(body.text)) });
@@ -206,6 +225,14 @@ export const startFakeTelegram = async (
           });
           wake();
           return ok({ message_id: sent.length });
+        case "sendPhoto":
+          photos.push({
+            chatId: Number(body.chat_id),
+            caption: String(body.caption),
+            content: await (body.photo as Blob).text(),
+          });
+          wake();
+          return ok({ message_id: 100_000 + photos.length });
         case "answerCallbackQuery":
           answers.push(String(body.text));
           wake();
@@ -242,6 +269,7 @@ export const startFakeTelegram = async (
     tap,
     reply: replyTo,
     edits,
+    photos,
     nextSent: (count) => until(() => sent.length >= count).then(() => sent[count - 1]!),
     dealtWith: (id) => until(() => confirmed > id),
     requested: (method) => {

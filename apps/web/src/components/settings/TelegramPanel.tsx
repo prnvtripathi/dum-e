@@ -244,6 +244,20 @@ function Alerts(props: {
           />
         }
       />
+      {settings.screenshots === undefined ? null : (
+        <SettingsRow
+          title={gt`Offer a night's screenshots`}
+          description={gt`Screenshots can show private data. Dum-E cannot check them for keys. The morning report gets a button, and nothing is sent until you tap it.`}
+          control={
+            <Switch
+              aria-label={gt`Offer a night's screenshots`}
+              disabled={busy}
+              checked={settings.screenshots}
+              onCheckedChange={(screenshots) => onChange({ screenshots })}
+            />
+          }
+        />
+      )}
       <SettingsRow
         title={gt`Alert level`}
         description={gt`Questions and a night that stops early are always told. Balanced adds a silent morning report. Everything also tells when a turn ends and when quota runs low. Balanced and Everything tell when a task you started from Telegram finishes.`}

@@ -242,7 +242,14 @@ const fakeWorld = (world: World) =>
         ? undefined
         : { runId: world.night.runId, status: "completed", ended: true },
     ),
-    nightReport: Effect.sync(() => world.night),
+    nightReport: (runId) =>
+      Effect.sync(() => (runId === undefined || runId === world.night?.runId ? world.night : null)),
+    photo: ({ path }) =>
+      Effect.sync(() =>
+        path.startsWith("/proof/")
+          ? { bytes: new TextEncoder().encode(path), type: "image/png" as const }
+          : undefined,
+      ),
     workflowQuestions: Effect.sync(() => [...world.workflowQuestions]),
     answerWorkflow: ({ runId, name, choice }) =>
       Effect.sync(() => {
@@ -1412,6 +1419,111 @@ it.live("sends the morning message once for a night, naming only an allowed proj
       assert.lengthOf(fake.sent, 2);
       assert.include(fake.sent[1]!.text, "Ready to review: 1");
       assert.isTrue(fake.sent[1]!.silent);
+    }),
+  ),
+);
+
+it.live("shows a night's screenshots only once that is turned on, five at most", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const shots = (task: string, count: number) => ({
+        threadId: task,
+        files: [
+          { kind: "recording" as const, path: `/proof/${task}.webm` },
+          ...Array.from({ length: count }, (_, index) => ({
+            kind: "screenshot" as const,
+            path: `/proof/${task}-${index + 1}.png`,
+          })),
+        ],
+      });
+      const night: NightReport = {
+        runId: "n1",
+        state: "finished",
+        projectPath: "/work/shop",
+        needsDecision: [],
+        ready: [
+          { title: "Empty cart", proof: shots("cart", 6) },
+          { title: "Search", proof: shots("search", 1) },
+        ],
+        failed: [
+          {
+            title: "Odd",
+            proof: { threadId: "odd", files: [{ kind: "screenshot", path: "/etc/x" }] },
+          },
+        ],
+        didNotRun: [],
+        unknown: [],
+      };
+      world.night = night;
+      yield* service.look;
+      assert.lengthOf(fake.sent[1]!.buttons, 0);
+
+      yield* service.updateSettings({ screenshots: true });
+      world.night = { ...night, runId: "n2" };
+      yield* service.look;
+      const message = fake.sent[2]!;
+      assert.deepEqual(
+        message.buttons.map((button) => button.text),
+        ["Show screenshots"],
+      );
+      // Turned off, or the project taken away, an old button sends nothing.
+      yield* service.updateSettings({ screenshots: false });
+      yield* deliver(context, () => fake.tap(ME, message.buttons[0]!.data));
+      assert.lengthOf(fake.photos, 0);
+      yield* service.updateSettings({ screenshots: true, allowedProjectIds: [] });
+      yield* deliver(context, () => fake.tap(ME, message.buttons[0]!.data));
+      assert.lengthOf(fake.photos, 0);
+
+      yield* service.updateSettings({ allowedProjectIds: [ProjectId.make("p1")] });
+      yield* deliver(context, () => fake.tap(ME, message.buttons[0]!.data));
+      // The newest of each task first, and no recording.
+      assert.deepEqual(
+        fake.photos.map(({ content, caption }) => [content, caption]),
+        [
+          ["/proof/cart-6.png", "Empty cart"],
+          ["/proof/search-1.png", "Search"],
+          ["/proof/cart-5.png", "Empty cart"],
+          ["/proof/cart-4.png", "Empty cart"],
+          ["/proof/cart-3.png", "Empty cart"],
+        ],
+      );
+      yield* deliver(context, () => fake.tap(ME, message.buttons[0]!.data));
+      assert.lengthOf(fake.photos, 5);
+    }),
+  ),
+);
+
+it.live("says so when Telegram refuses a screenshot, and goes on", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      yield* service.updateSettings({ screenshots: true });
+      world.night = {
+        runId: "n1",
+        state: "finished",
+        projectPath: "/work/shop",
+        needsDecision: [],
+        ready: [
+          {
+            title: "Cart",
+            proof: { threadId: "t", files: [{ kind: "screenshot", path: "/proof/1.png" }] },
+          },
+        ],
+        failed: [],
+        didNotRun: [],
+        unknown: [],
+      };
+      yield* service.look;
+      fake.fault("sendPhoto", { kind: "refuse", code: 400 }, 1);
+      yield* deliver(context, () => fake.tap(ME, fake.sent[1]!.buttons[0]!.data));
+      assert.include(fake.sent.at(-1)!.text, "could not be sent");
+      // Alerts are not held back for it.
+      world.requests.set("r1", command);
+      yield* service.look;
+      assert.include(fake.sent.at(-1)!.text, "rm -rf build");
     }),
   ),
 );

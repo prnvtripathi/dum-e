@@ -76,6 +76,10 @@ is sent about any other project. Times are the server machine's own.
 Alerts wait while you are using Dum-E and during quiet hours (23:00 to 07:00 to start with). What is still open is
 sent afterwards, and each alert is sent once.
 
+**Offer a night's screenshots** is off to start with. Turned on, the morning report has a **Show screenshots** button.
+A tap sends up to five of the pictures the night's agents saved, the newest of each task first. Screenshots can show
+private data, and Dum-E cannot check them for keys. Recordings stay in the app.
+
 If Telegram refuses messages, for example because you blocked the bot, Dum-E waits longer between tries and goes on
 as soon as you write to the bot.
 
@@ -120,7 +124,7 @@ scan finds something.
 Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command,
 file changes or tool input of a permission request with its folder, a night's task titles and summary, and the text of a
 plan. Before text leaves, Dum-E removes keys of common shapes. It cannot recognise a plain password, and a quoted line of
-code can get through.
+code can get through. Screenshots go only if you turned them on and tapped the button.
 
 ## Disconnect
 
