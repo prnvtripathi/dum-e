@@ -6,18 +6,28 @@ import {
 } from "@dume/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@dume/contracts/auth";
 import type { EnvironmentId } from "@dume/contracts/baseSchemas";
-import type { TelegramPairResult, TelegramState } from "@dume/contracts/telegram";
+import type {
+  TelegramAlertLevel,
+  TelegramPairResult,
+  TelegramSettings,
+  TelegramSettingsInput,
+  TelegramState,
+} from "@dume/contracts/telegram";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { telegramEnvironment } from "../../state/telegram";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { QRCodeSvg } from "../ui/qr-code";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
@@ -58,6 +68,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
   const confirm = useAtomCommand(telegramEnvironment.confirm);
   const cancelPairing = useAtomCommand(telegramEnvironment.cancelPairing);
   const reconnect = useAtomCommand(telegramEnvironment.reconnect);
+  const updateSettings = useAtomCommand(telegramEnvironment.settings);
   const [token, setToken] = useState("");
   const [link, setLink] = useState<TelegramPairResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,61 +91,193 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
   const state = query.data;
 
   return (
-    <SettingsSection
-      id="telegram"
-      title={gt`Telegram`}
-      description={gt`Send /status or /stop to your own bot from your phone. Telegram can read bot chats. Replies hold counts and quota only, with no project names or thread titles. Only common key shapes are removed from text before it leaves.`}
-    >
-      {state === null ? (
-        <p className="px-4 py-3 text-sm text-muted-foreground">
-          {query.error ?? gt`Waiting for the server.`}
-        </p>
-      ) : state.connection === null ? (
-        <SettingsRow
-          title={gt`Bot token`}
-          description={gt`Create a bot with @BotFather in Telegram, then paste its token. It is saved on this machine and never shown again.`}
-        >
-          <form
-            className="flex flex-col gap-2 pt-2 pb-3 sm:flex-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(
-                () => connect({ environmentId, input: { token } }),
-                () => setToken(""),
-              );
-            }}
+    <>
+      <SettingsSection
+        id="telegram"
+        title={gt`Telegram`}
+        description={gt`Use your own bot from your phone: /status, /stop, alerts and answers. Telegram can read bot chats. Nothing names a project you have not allowed. Only common key shapes are removed from text before it leaves, so a plain password or a line of code can get through.`}
+      >
+        {state === null ? (
+          <p className="px-4 py-3 text-sm text-muted-foreground">
+            {query.error ?? gt`Waiting for the server.`}
+          </p>
+        ) : state.connection === null ? (
+          <SettingsRow
+            title={gt`Bot token`}
+            description={gt`Create a bot with @BotFather in Telegram, then paste its token. It is saved on this machine and never shown again.`}
           >
-            <Input
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label={gt`Bot token`}
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-            />
-            <Button type="submit" size="sm" disabled={busy || token.trim() === ""}>
-              {busy ? gt`Connecting…` : gt`Connect`}
-            </Button>
-          </form>
-        </SettingsRow>
-      ) : (
-        <Connected
-          connection={state.connection}
-          pairing={state.pairing}
-          link={link !== null && link.expiresAt === state.pairing?.expiresAt ? link.link : null}
+            <form
+              className="flex flex-col gap-2 pt-2 pb-3 sm:flex-row"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void run(
+                  () => connect({ environmentId, input: { token } }),
+                  () => setToken(""),
+                );
+              }}
+            >
+              <Input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={gt`Bot token`}
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+              />
+              <Button type="submit" size="sm" disabled={busy || token.trim() === ""}>
+                {busy ? gt`Connecting…` : gt`Connect`}
+              </Button>
+            </form>
+          </SettingsRow>
+        ) : (
+          <Connected
+            connection={state.connection}
+            pairing={state.pairing}
+            link={link !== null && link.expiresAt === state.pairing?.expiresAt ? link.link : null}
+            busy={busy}
+            onPair={() => void run(() => pair(target), setLink)}
+            onConfirm={(userId) => void run(() => confirm({ environmentId, input: { userId } }))}
+            onCancelPairing={() => void run(() => cancelPairing(target))}
+            onReconnect={() => void run(() => reconnect(target))}
+            onDisconnect={() => void run(() => disconnect(target))}
+          />
+        )}
+        {error === null ? null : (
+          <p role="alert" className="px-4 py-3 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </SettingsSection>
+      {state?.connection == null || state.settings === undefined ? null : (
+        <Alerts
+          environmentId={environmentId}
+          settings={state.settings}
           busy={busy}
-          onPair={() => void run(() => pair(target), setLink)}
-          onConfirm={(userId) => void run(() => confirm({ environmentId, input: { userId } }))}
-          onCancelPairing={() => void run(() => cancelPairing(target))}
-          onReconnect={() => void run(() => reconnect(target))}
-          onDisconnect={() => void run(() => disconnect(target))}
+          onChange={(input) => void run(() => updateSettings({ environmentId, input }))}
         />
       )}
-      {error === null ? null : (
-        <p role="alert" className="px-4 py-3 text-sm text-destructive">
-          {error}
-        </p>
-      )}
+    </>
+  );
+}
+
+function Alerts(props: {
+  environmentId: EnvironmentId;
+  settings: TelegramSettings;
+  busy: boolean;
+  onChange: (input: TelegramSettingsInput) => void;
+}) {
+  const gt = useGT();
+  const { settings, busy, onChange } = props;
+  const quiet = settings.quietHours;
+  const projects = useProjects().filter((project) => project.environmentId === props.environmentId);
+  const levels: Record<TelegramAlertLevel, string> = {
+    stuck: gt`Only when stuck`,
+    balanced: gt`Balanced`,
+    everything: gt`Everything`,
+  };
+  return (
+    <SettingsSection id="telegram-alerts" title={gt`Alerts`}>
+      <SettingsRow
+        title={gt`Projects allowed`}
+        description={gt`Alerts, answers and names in /status are for these projects only. Alerts pause while you are using Dum-E.`}
+      >
+        <div className="flex flex-col gap-2 pt-2 pb-3">
+          {projects.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              <T>No projects on this server.</T>
+            </p>
+          ) : (
+            projects.map((project) => (
+              <label key={project.id} className="flex min-w-0 items-center gap-2 text-sm">
+                <Checkbox
+                  disabled={busy}
+                  checked={settings.allowedProjectIds.includes(project.id)}
+                  onCheckedChange={(checked) =>
+                    onChange({
+                      allowedProjectIds: checked
+                        ? [...settings.allowedProjectIds, project.id]
+                        : settings.allowedProjectIds.filter((id) => id !== project.id),
+                    })
+                  }
+                />
+                <span className="truncate">{project.title}</span>
+              </label>
+            ))
+          )}
+        </div>
+      </SettingsRow>
+      <SettingsRow
+        title={gt`Allow commands from Telegram`}
+        description={gt`Off, a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
+        control={
+          <Switch
+            aria-label={gt`Allow commands from Telegram`}
+            disabled={busy}
+            checked={settings.allowCommands}
+            onCheckedChange={(allowCommands) => onChange({ allowCommands })}
+          />
+        }
+      />
+      <SettingsRow
+        title={gt`Alert level`}
+        description={gt`Questions and a night that stops early are always told. Balanced adds a silent morning report. Everything also tells when a turn ends and when quota runs low.`}
+        control={
+          <Select
+            value={settings.alertLevel}
+            onValueChange={(alertLevel) =>
+              onChange({ alertLevel: alertLevel as TelegramAlertLevel })
+            }
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-44"
+              aria-label={gt`Alert level`}
+              disabled={busy}
+            >
+              <SelectValue>{levels[settings.alertLevel]}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {(["stuck", "balanced", "everything"] as const).map((level) => (
+                <SelectItem hideIndicator key={level} value={level}>
+                  {levels[level]}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        title={gt`Quiet hours`}
+        description={gt`Alerts wait until they end. Your commands and replies still work. Times are the server's own.`}
+        control={
+          <Switch
+            aria-label={gt`Quiet hours`}
+            disabled={busy}
+            checked={quiet.enabled}
+            onCheckedChange={(enabled) => onChange({ quietHours: { ...quiet, enabled } })}
+          />
+        }
+      >
+        {quiet.enabled ? (
+          <div className="flex flex-wrap items-center gap-2 pb-3">
+            {(["start", "end"] as const).map((edge) => (
+              <Input
+                key={edge}
+                type="time"
+                className="w-32"
+                disabled={busy}
+                aria-label={edge === "start" ? gt`Quiet from` : gt`Quiet until`}
+                value={quiet[edge]}
+                onChange={(event) => {
+                  // A half-typed time reads as empty.
+                  if (event.target.value === "") return;
+                  onChange({ quietHours: { ...quiet, [edge]: event.target.value } });
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
+      </SettingsRow>
     </SettingsSection>
   );
 }

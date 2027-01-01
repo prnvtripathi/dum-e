@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime } from "./baseSchemas.ts";
+import { IsoDateTime, ProjectId } from "./baseSchemas.ts";
 
 /** A Telegram account. The name is whatever that account calls itself, so show it as text only. */
 export const TelegramAccount = Schema.Struct({
@@ -9,8 +9,41 @@ export const TelegramAccount = Schema.Struct({
 });
 export type TelegramAccount = typeof TelegramAccount.Type;
 
+export const TelegramAlertLevel = Schema.Literals(["stuck", "balanced", "everything"]);
+export type TelegramAlertLevel = typeof TelegramAlertLevel.Type;
+
+const TimeOfDay = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):[0-5]\d$/));
+
+/** In the server's own time zone. `end` before `start` runs across midnight. */
+export const TelegramQuietHours = Schema.Struct({
+  enabled: Schema.Boolean,
+  start: TimeOfDay,
+  end: TimeOfDay,
+});
+export type TelegramQuietHours = typeof TelegramQuietHours.Type;
+
+export const TelegramSettings = Schema.Struct({
+  alertLevel: TelegramAlertLevel,
+  quietHours: TelegramQuietHours,
+  /** Nothing about any other project leaves the machine. */
+  allowedProjectIds: Schema.Array(ProjectId),
+  /** Off, a permission request offers only Deny. */
+  allowCommands: Schema.Boolean,
+});
+export type TelegramSettings = typeof TelegramSettings.Type;
+
+export const TelegramSettingsInput = Schema.Struct({
+  alertLevel: Schema.optionalKey(TelegramAlertLevel),
+  quietHours: Schema.optionalKey(TelegramQuietHours),
+  allowedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  allowCommands: Schema.optionalKey(Schema.Boolean),
+});
+export type TelegramSettingsInput = typeof TelegramSettingsInput.Type;
+
 /** What Settings shows. It never holds the token or the pairing code. */
 export const TelegramState = Schema.Struct({
+  /** Absent from a server without alerts. */
+  settings: Schema.optionalKey(TelegramSettings),
   connection: Schema.NullOr(
     Schema.Struct({
       botUsername: Schema.String,
