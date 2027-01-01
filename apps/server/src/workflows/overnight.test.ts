@@ -41,6 +41,8 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ProjectNotes from "../project/ProjectNotes.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import { priceTurns } from "../usage/turnCost.ts";
@@ -125,6 +127,9 @@ type Script = (turn: {
   /** The title in the first line of the thread's brief. */
   readonly task: string;
   readonly review: boolean;
+  /** A turn of the agent that runs the app and captures it. */
+  readonly proof: boolean;
+  readonly threadId: string;
   /** 0 for the thread's first turn, then 1 for each follow-up. */
   readonly round: number;
   readonly tree: string;
@@ -157,7 +162,10 @@ const byTitle: Script = ({ task, review }) => {
 /** Scripted agents, each thread in a worktree made as the server would. */
 const builders = (prompts: Array<string>, script: Script = byTitle) => {
   const results = new Map<string, AgentResult>();
-  const threads = new Map<string, { tree: string; task: string; review: boolean; round: number }>();
+  const threads = new Map<
+    string,
+    { tree: string; task: string; review: boolean; proof: boolean; round: number }
+  >();
   return WorkflowAgents.of({
     start: (input) =>
       Effect.sync(() => {
@@ -170,13 +178,14 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
           const first = input.prompt.split("\n")[0]!;
           const review = first.startsWith("Review: ");
           threadId = `workflow:${String(threads.size).padStart(64, "0")}`;
-          const task = first.replace("Review: ", "");
-          threads.set(threadId, { tree, task, review, round: 0 });
+          const proof = first.startsWith("Proof: ");
+          const task = first.replace(/^(Review|Proof): /, "");
+          threads.set(threadId, { tree, task, review, proof, round: 0 });
         }
         const thread = threads.get(threadId)!;
         prompts.push(input.prompt);
         const head = () => git(thread.tree, "rev-parse", "HEAD");
-        const turn = script({ ...thread, head: head() });
+        const turn = script({ ...thread, threadId, head: head() });
         thread.round++;
         if (turn.files !== undefined) {
           // Every turn that writes makes a commit of its own, even with the same files.
@@ -224,6 +233,10 @@ const safe = Checks.of({
   agent: () => Effect.succeed({ ok: true as const }),
   secrets: () => Effect.succeed({ ok: true as const }),
 });
+
+const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "dume-night-config-" }).pipe(
+  Layer.provide(NodeServices.layer),
+);
 
 const nightRuntime = Effect.fnUntraced(function* (
   agents: WorkflowAgents["Service"],
@@ -437,6 +450,10 @@ interface Ran {
     readonly rounds: number;
     readonly findings?: ReadonlyArray<{ readonly problem: string }>;
     readonly pr?: { readonly url: string; readonly ci: string };
+    readonly proof?: {
+      readonly threadId: string;
+      readonly files: ReadonlyArray<{ readonly kind: string; readonly path: string }>;
+    };
   }>;
 }
 
@@ -550,6 +567,52 @@ it.live("each task gets a pull request, and a failing CI goes back to its builde
     git(root, "merge-base", "--is-ancestor", one!.commit!, result.commit!);
     git(root, "merge-base", "--is-ancestor", one!.commit!, two!.commit!);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a task that needs proof is ready only with files the reviewer accepts", () =>
+  Effect.gen(function* () {
+    const { root } = makeRepo("shop");
+    git(root, "remote", "add", "origin", "../nowhere");
+    const config = yield* ServerConfig.ServerConfig;
+    NodeFS.mkdirSync(config.browserArtifactsDir, { recursive: true });
+    const data = yield* NightData.make.pipe(
+      Effect.provideService(TextGeneration.TextGeneration, {} as never),
+      Effect.provideService(UsageService.UsageService, {} as never),
+      Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+    );
+    const shot = (threadId: string) =>
+      NodePath.join(
+        config.browserArtifactsDir,
+        `browser-screenshot-app-1--${toSafeThreadAttachmentSegment(threadId)}.png`,
+      );
+    const script: Script = ({ task: title, review, proof, round, threadId }) => {
+      if (proof) {
+        // "unseen" says it is proved and saves nothing.
+        if (title !== "unseen") NodeFS.writeFileSync(shot(threadId), "png");
+        return { output: { status: "proved", note: "The page shows it." } };
+      }
+      // The reviewer's second turn is its look at the proof.
+      if (review) {
+        return round > 0 && title === "wrong"
+          ? { output: { status: "reviewed", findings: [finding(true, "empty page")] } }
+          : passes;
+      }
+      return { files: { [`${title}.txt`]: title } };
+    };
+    const { result, prompts } = yield* runNight(
+      root,
+      ["seen", "unseen", "wrong"].map((title) => task(title, { proof: "screenshot" })),
+      script,
+      { nightData: data, more: { writtenSummary: false } },
+    );
+    assert.deepStrictEqual(statuses(result), ["combined", "parked", "parked"]);
+    const [seen, unseen, wrong] = result.tasks;
+    assert.equal(seen!.proof!.files.length, 1);
+    assert.equal(seen!.proof!.files[0]!.path, shot(seen!.proof!.threadId));
+    assert.include(unseen!.reason, "saved no screenshot");
+    assert.include(wrong!.reason, "does not show it done");
+    assert.isTrue(prompts.some((prompt) => prompt.includes(seen!.proof!.files[0]!.path)));
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(testConfig, NodeServices.layer))),
 );
 
 /** One task through a whole night. */
@@ -1534,6 +1597,7 @@ it.live("a night records each task's size, its use and a line, and ends without 
     });
     const asked: Array<NightData.SummaryOptions> = [];
     const nightData = NightData.NightData.of({
+      proof: () => Effect.succeed([]),
       used: () => Effect.succeed({ atLeast: false, models: [] }),
       write: (options) =>
         Effect.sync(() => {
@@ -1576,7 +1640,11 @@ it.live("a night records each task's size, its use and a line, and ends without 
 
     const failing = (why: string) => () => Effect.die(new Error(why));
     const broken = yield* night({
-      nightData: { used: failing("no table"), write: failing("no model") },
+      nightData: {
+        used: failing("no table"),
+        write: failing("no model"),
+        proof: () => Effect.succeed([]),
+      },
     });
     assert.deepStrictEqual(statuses(broken), ["combined"]);
     assert.equal(broken.used, undefined);
@@ -1656,7 +1724,15 @@ it.effect("the night's use and line count no unknown as zero and pass on no key"
     assert.isTrue(Option.isNone(yield* write("1 task combined.")));
     assert.isTrue(Option.isNone(yield* write(`Failed: ${key}`)));
     assert.equal(sent.length, 2);
-  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeSqliteClient.layer({ filename: ":memory:" }),
+        testConfig,
+        NodeServices.layer,
+      ),
+    ),
+  ),
 );
 
 it("the Start question shows each task's text literally, after the list and the limits", () => {
