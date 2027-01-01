@@ -2,6 +2,56 @@
 
 What changed in each Dum-E release, newest first. Numbers link to pull requests.
 
+## 1.2.0 (2027-01-01)
+
+Nights that build several tasks at once, open pull requests and show proof, and nearly every gap left in 1.1.0 closed.
+
+### Before you update
+
+- Overnight runs now push each combined task's branch and open a pull request for it. To push nothing, set `"pullRequests": false`.
+- Finish or cancel any unfinished night first.
+- Dum-E now writes its own workflow files into `~/.dume/workflows`. If you changed one of them, it leaves them all as they are.
+- A night now uses at most 10 points of a weekly or monthly limit. Change it with `limits.points`.
+- A workflow step's `timeout` now includes the time it waits for a usage limit.
+- Disconnecting Telegram now clears its settings and allowed projects.
+
+### Overnight work
+
+- **More at once:** up to twelve tasks a night, and up to three at a time. ([#60])
+- **[Pull requests](docs/user/overnight.md#pull-requests):** one for each combined task. A failing CI goes back to the builder. ([#59])
+- **[Proof](docs/user/overnight.md#proof):** a task can require screenshots or a recording of the running app. ([#61])
+- **[Test tasks](docs/user/overnight.md#test-tasks):** an agent tries what you list and reports bugs, and changes no code. ([#64])
+- **Night report:** charts, findings and proof from the Overview card, which can also start a waiting night. Earlier nights from the last three days stay on the page. ([#52], [#62], [#65])
+- **Less setup:** no workflow files to copy, and a night can work on Dum-E itself. ([#56], [#57])
+- **Safer waits:** quota is read again after a usage limit, Claude Haiku is refused as a builder, and checks left running by a crash are ended. ([#55])
+- **Squash merges:** a night's branch that was squash merged counts as merged. ([#65])
+- **Task sources:** every labelled issue is read, oldest first, with its comments. ([#65])
+
+### Telegram
+
+- Answer file changes, MCP requests, longer questions and workflow questions. ([#65])
+- Send a test message, try a task again, skip it, add a note for **Tonight**, and see a night's screenshots, which are off until you turn them on. ([#65])
+- Permission alerts show only the buttons that fit, and say when Claude asks to run a command without its sandbox. So do the approval cards in the app. ([#63], [#65])
+- A tap in progress survives a crash, and `/stop` is never repeated. ([#65])
+
+### Everyday use
+
+- **[New thread wallpaper](docs/user/appearance.md#new-thread-wallpaper):** your own picture behind the new thread page, and tighter corners. ([#53])
+- **[Run limits](docs/user/run-limits.md):** lift the time and turn limits on one thread for 24 hours. ([#65])
+- **OpenCode 2:** agents get their worktree's port and their thread ID. ([#65])
+
+### Fixed
+
+- Codex can no longer change files or use MCP tools without asking while it plans, through an allow rule or a reused subagent either. ([#65])
+- Claude no longer asks before it writes its own plan file. ([#65])
+- A workflows folder set with `DUME_WORKFLOWS` is protected like the usual one. ([#65])
+- A turn that used several models is priced by each of them, and your own price covers subagents where the agent reports the split. ([#65])
+- Adding up project prices no longer holds up the server. ([#65])
+- The decision log records answers that came before their question, and never part of a key. ([#65])
+- Approved rules go to `AGENTS.override.md`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` where they are used. ([#65])
+
+Known gaps are in [PLAN.md](PLAN.md#known-gaps-to-fill).
+
 ## 1.1.0 (2027-01-01)
 
 Agents you can limit, stop and leave alone overnight, and a way to follow them from your phone.
@@ -116,3 +166,15 @@ The first release of Dum-E, a personal fork of [T3 Code](https://github.com/ping
 [#48]: https://github.com/prnvtripathi/dum-e/pull/48
 [#49]: https://github.com/prnvtripathi/dum-e/pull/49
 [#51]: https://github.com/prnvtripathi/dum-e/pull/51
+[#52]: https://github.com/prnvtripathi/dum-e/pull/52
+[#53]: https://github.com/prnvtripathi/dum-e/pull/53
+[#55]: https://github.com/prnvtripathi/dum-e/pull/55
+[#56]: https://github.com/prnvtripathi/dum-e/pull/56
+[#57]: https://github.com/prnvtripathi/dum-e/pull/57
+[#59]: https://github.com/prnvtripathi/dum-e/pull/59
+[#60]: https://github.com/prnvtripathi/dum-e/pull/60
+[#61]: https://github.com/prnvtripathi/dum-e/pull/61
+[#62]: https://github.com/prnvtripathi/dum-e/pull/62
+[#63]: https://github.com/prnvtripathi/dum-e/pull/63
+[#64]: https://github.com/prnvtripathi/dum-e/pull/64
+[#65]: https://github.com/prnvtripathi/dum-e/pull/65
