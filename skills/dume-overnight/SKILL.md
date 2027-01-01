@@ -40,11 +40,15 @@ Five to ten questions in all, two or three at a time, each answerable in a sente
 
 ## 3. Agree on one page
 
-Show the goal, the non-goals and at most twelve small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange` and `needs`. Correct it until the user agrees.
+Show the goal, the non-goals and at most twelve small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange`, `needs` and `proof`. Correct it until the user agrees.
 
 ### Write each task's `text`
 
 The builder gets the title, `text`, checks and `mayChange`; the reviewer gets only the title and `text`. Neither sees this conversation. Put in each `text` its part of the goal, how it is accepted (including the tests to add), and the non-goals that apply to it.
+
+### Pick proof
+
+For a task whose result shows in a running app, set `proof` to `"screenshot"`, or to `"recording"` when it is about movement or a flow of several steps. An agent then runs the app and captures it, the reviewer judges the screenshots against `text`, and a task without them is parked. So say in `text` what should be on screen and how to start the app. Leave `proof` out when there is nothing to see: the checks are its proof.
 
 ### Pick checks
 
@@ -80,6 +84,7 @@ Instance names are the ones in Settings. The reviewer must be a different model 
       "title": "Export button",
       "text": "Add a \"Download CSV\" button to the cart page, using the total from task 1.\nAccepted when: a new test reads the file's header row.\nDo not change: the checkout flow.",
       "checks": ["pnpm test"],
+      "proof": "screenshot",
       "needs": [1],
       "mayChange": ["package.json"]
     }

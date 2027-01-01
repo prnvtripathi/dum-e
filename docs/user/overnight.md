@@ -70,6 +70,7 @@ Add the repository to Dum-E as a project first. Git needs your `user.name` and `
       "title": "Export button",
       "text": "Add a CSV export button to the cart page.",
       "checks": ["pnpm test"],
+      "proof": "screenshot",
       "needs": [1],
       "mayChange": ["package.json"]
     }
@@ -89,6 +90,7 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 | `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
 | `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
 | `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
+| `proof`          | `screenshot` or `recording`: [proof](#proof) the task must have before it is ready                                                                                      |
 | `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from their work and nothing else                                                             |
 | `mayChange`      | Protected files this task may change, as paths from the repository's root                                                                                               |
 | `base`           | What the tasks start from. The project folder's current commit by default                                                                                               |
@@ -167,6 +169,12 @@ Each merge commit ends with `Dume-Thread: workflow:<id>`, which opens the build 
 ## Tasks at once
 
 Tasks that need nothing of each other are built together, in groups. The next group starts when the whole group is done. How many start depends on the fuller of the two accounts' 5-hour limits: three under 70%, two from 70%. They are merged into the night's branch one at a time, in order.
+
+## Proof
+
+A task with `proof` is not ready on its checks and review alone. After the review passes, an agent of the builder's model runs the app in a fresh worktree and saves screenshots with Dum-E's browser tools, and a recording if asked. The reviewer opens the screenshots and says whether they show the task done. Only files those tools saved in that agent's thread count. A task with none, or with ones the reviewer rejects, is parked.
+
+It shows that something was captured; whether it is right is the reviewer's judgement. The reviewer does not watch the recording, which is for you.
 
 ## Pull requests
 

@@ -29,6 +29,8 @@ import {
   describeFindings,
   FIX_ROUNDS,
   fixBrief,
+  judgeBrief,
+  proofBrief,
   question,
   reviewBrief,
   trimFindings,
@@ -73,6 +75,8 @@ const Task = Schema.Struct({
   needs: Schema.optional(Schema.Array(Schema.Int)),
   /** Protected files this task may change, as paths from the repository's root. */
   mayChange: Schema.optional(Schema.Array(Text)),
+  /** What must be captured from the running app before the task can be ready. */
+  proof: Schema.optional(Schema.Literals(["screenshot", "recording"])),
 });
 
 const Input = Schema.Struct({
@@ -164,6 +168,25 @@ const Review = Schema.Struct({
   note: Schema.optional(Schema.String),
 });
 
+const Proved = Schema.Struct({
+  status: Schema.Literals(["proved", "blocked"]),
+  commit: Schema.optional(Schema.String),
+  note: Schema.optional(Schema.String),
+});
+
+/** What was captured of a task, and the thread that captured it. */
+const Proof = Schema.Struct({
+  threadId: Schema.String,
+  files: Schema.Array(nightData.ProofFile),
+  note: Schema.optional(Schema.String),
+});
+
+const Captured = Schema.Struct({
+  now: Schema.Number,
+  reason: Schema.optional(Schema.String),
+  proof: Schema.optional(Proof),
+});
+
 const Checked = Schema.Struct({
   ok: Schema.Boolean,
   /** The branch's commit, when it has one. */
@@ -204,6 +227,7 @@ const Outcome = Schema.Struct({
       ci: Schema.Literals(["passing", "failing", "pending", "none"]),
     }),
   ),
+  proof: Schema.optional(Proof),
   /** Why there is no pull request, or why CI was left failing. */
   prNote: Schema.optional(Schema.String),
   /** What the task's own branch changes, not the merge. */
@@ -820,6 +844,49 @@ const turnFor = <
     }
   });
 
+/**
+ * Whether a finished turn of the prover left proof to go by: what its browser tools saved, not what
+ * it says it did.
+ */
+const judgeProof = (
+  night: typeof Night.Type,
+  input: {
+    readonly key: string;
+    readonly number: number;
+    readonly commit: string;
+    readonly since: number;
+    readonly cwd: string;
+    readonly threadId: string | undefined;
+    readonly failed: string | undefined;
+    readonly proved: (typeof Proved)["Type"] | undefined;
+  },
+) =>
+  Effect.gen(function* () {
+    const { proved, threadId } = input;
+    const none = (reason: string) => ({ now: Date.now(), reason });
+    const task = night.tasks[input.number - 1]!;
+    if (proved === undefined || threadId === undefined) {
+      return none(cut(input.failed ?? "The agent gave nothing.", 2_000));
+    }
+    const note = proved.note === undefined ? undefined : cut(proved.note);
+    const held = note === undefined ? undefined : yield* keyIn(input.key, note);
+    if (held !== undefined) return none(`Its note was withheld. ${held}`);
+    if (proved.status === "blocked") return none(note ?? "It could not show the task working.");
+    const head = yield* promised(() => commitOf(input.cwd, "HEAD"));
+    if (head !== input.commit) {
+      return none(`What it ran was at ${head ?? "no commit"}, not at ${input.commit}.`);
+    }
+    const files = yield* nightData.proof({ threadId, since: input.since });
+    const missing = (["screenshot", ...(task.proof === "recording" ? ["recording"] : [])] as const)
+      .filter((kind) => !files.some((file) => file.kind === kind))
+      .join(" or ");
+    if (missing !== "") return none(`It saved no ${missing}.`);
+    return {
+      now: Date.now(),
+      proof: { threadId, files, ...(note === undefined ? {} : { note }) },
+    };
+  });
+
 /** Compares the default branch, here and on the remote, with where the night found it. */
 const look = (night: typeof Night.Type, name: string, found: MainAt) =>
   step(
@@ -1268,6 +1335,124 @@ const runTask = Effect.fnUntraced(function* (
     const blocking = judged.value.findings.filter((finding) => finding.blocking);
     const open = judged.value.findings.filter((finding) => !finding.blocking);
     if (blocking.length === 0) {
+      let proof: (typeof Proof)["Type"] | undefined;
+      if (task.proof !== undefined) {
+        const showing = `overnight-proof/${night.date}-${turn}-${run.id.slice(0, 8)}`;
+        const proving = yield* turnFor({
+          night,
+          who: night.builder,
+          task: number,
+          gate: `proof-gate-${turn}`,
+          name: `proof-${turn}`,
+          nightEnd,
+          turnMs: (now, earlier) => turnMs(now) - earlier,
+          thread: undefined,
+          ask: (name, continued, timeout) =>
+            agent.try(name, {
+              returns: Proved,
+              timeout,
+              deadline: nightEnd,
+              limitWaits: 0,
+              ...(continued === undefined
+                ? {
+                    brief: proofBrief(task, commit),
+                    model: night.builder,
+                    project,
+                    title: `Overnight ${number} proof: ${task.title}`,
+                    workspace: { type: "worktree" as const, baseRef: commit, branch: showing },
+                    runtimeMode: "auto" as const,
+                  }
+                : { brief: GO_ON, thread: continued }),
+            }),
+        });
+        spent += proving.earlier;
+        if (proving.thread !== undefined) threads.add(proving.thread.threadId);
+        if (proving.over !== undefined) return parked(`No proof. ${proving.over}`, proving.over);
+        if (proving.parked !== undefined) return parked(`No proof. ${proving.parked}`);
+        if (proving.timedOut) return parked(`No proof. ${outOfTime}`);
+        const answer = proving.answer!;
+        const captured = yield* step.try(
+          `proved-${turn}`,
+          { returns: Captured },
+          Effect.gen(function* () {
+            const cwd = yield* promised(() => worktreeOf(project, showing));
+            return yield* judgeProof(night, {
+              key: `${run.id}/proved-${turn}`,
+              number,
+              commit,
+              since: proving.now!,
+              cwd: cwd ?? project,
+              threadId: proving.thread?.threadId,
+              failed: answer.outcome === "failed" ? answer.reason : undefined,
+              proved: answer.outcome === "done" ? answer.value : undefined,
+            });
+          }),
+        );
+        if (captured.outcome === "failed") return parked(`No proof. ${captured.reason}`);
+        spent += Math.max(0, captured.value.now - proving.now!);
+        proof = captured.value.proof;
+        if (proof === undefined) return parked(`No proof. ${captured.value.reason}`);
+        // The reviewer says whether it shows the task done, in the thread that read the change.
+        const shots = proof.files.filter((file) => file.kind === "screenshot");
+        const looking = yield* turnFor({
+          night,
+          who: night.reviewer,
+          task: number,
+          gate: `judge-gate-${turn}`,
+          name: `judge-${turn}`,
+          nightEnd,
+          turnMs: (now, earlier) => turnMs(now) - earlier,
+          thread: reviewing.thread,
+          ask: (name, continued, timeout) =>
+            agent.try(name, {
+              returns: Review,
+              timeout,
+              deadline: nightEnd,
+              limitWaits: 0,
+              brief: name.includes("-after-")
+                ? GO_ON
+                : judgeBrief(
+                    commit,
+                    shots.map((file) => file.path),
+                  ),
+              thread: continued!,
+            }),
+        });
+        spent += looking.earlier;
+        if (looking.over !== undefined) {
+          return parked(`Proof not judged. ${looking.over}`, looking.over);
+        }
+        if (looking.parked !== undefined) return parked(`Proof not judged. ${looking.parked}`);
+        if (looking.timedOut) return parked(`Proof not judged. ${outOfTime}`);
+        const verdict = looking.answer!;
+        const ruled = yield* step.try(
+          `ruled-${turn}`,
+          { returns: Reviewed },
+          judgeReview(night, {
+            key: `${run.id}/ruled-${turn}`,
+            number,
+            commit,
+            dirt: reviewing.dirt!,
+            cwd: project,
+            failed: verdict.outcome === "failed" ? verdict.reason : undefined,
+            review: verdict.outcome === "done" ? verdict.value : undefined,
+          }),
+        );
+        if (ruled.outcome === "failed") return parked(ruled.reason);
+        spent += Math.max(0, ruled.value.now - looking.now!);
+        ({ moved, read } = yield* look(night, `main-proof-${turn}`, found));
+        if (moved !== undefined) return stopped();
+        if (ruled.value.reason !== undefined) {
+          return parked(`Proof not judged. ${ruled.value.reason}`);
+        }
+        const short = ruled.value.findings.filter((finding) => finding.blocking);
+        if (short.length > 0) {
+          const done = parked(
+            `The proof does not show it done.\n${cut(describeFindings(short), 2_000)}`,
+          );
+          return { ...done, outcome: { ...done.outcome, findings: open, proof } };
+        }
+      }
       return {
         threads,
         state: { thread, rounds, spent, before, failures: [...failures] },
@@ -1277,6 +1462,7 @@ const runTask = Effect.fnUntraced(function* (
           commit,
           threadId: thread!.threadId,
           findings: open,
+          ...(proof === undefined ? {} : { proof }),
         },
         over: undefined,
         moved,
