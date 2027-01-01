@@ -208,7 +208,7 @@ A task that changes a path under your `never` is parked whatever `mayChange` say
 
 ## The morning
 
-The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
+The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge counts as merged. If `main` has changed the same lines since, Git cannot tell, and the card does not say.
 
 A night waiting for **Start** can be read and started from its card. **Open report** shows the pull requests in the order to merge them, charts of outcomes, timing, change size and the 5-hour limit, and each task's checks, review findings and [proof](#proof). If Dum-E's Telegram alerts are on, the morning message lists the pull requests too.
 

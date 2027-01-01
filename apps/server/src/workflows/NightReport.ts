@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ProjectNotes from "../project/ProjectNotes.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { readBranch } from "./nightBranch.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** How long an ended night stays on the card. */
@@ -29,7 +29,6 @@ const NOTE_LENGTH = 200;
 const FILES = 16;
 const PATH_LENGTH = 1_000;
 const READINGS = 200;
-const GIT_TIMEOUT_MS = 5_000;
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -352,74 +351,6 @@ const stateOf = (status: WorkflowRunStatus): NightReport["state"] => {
   }
 };
 
-/**
- * Where the night's branch is and whether its commit reached the default branch, here or in what
- * was last fetched. It only reads: nothing is fetched and no ref moves, and a folder that is gone
- * or is no repository answers `unknown`.
- */
-const readBranch = Effect.fnUntraced(function* (input: {
-  readonly cwd: string | undefined;
-  readonly branch: string;
-  readonly commit: string;
-  readonly main: string | undefined;
-  readonly remote: string;
-}) {
-  const name = line(input.branch, TITLE_LENGTH) ?? "";
-  const { cwd, commit } = input;
-  if (cwd === undefined || !/^[0-9a-f]{40,64}$/.test(commit)) {
-    return { name, at: "unknown" as const };
-  }
-  const process = yield* VcsProcess.VcsProcess;
-  const git = (...args: ReadonlyArray<string>) =>
-    process
-      .run({
-        operation: "NightReport.readBranch",
-        command: "git",
-        args: [
-          "--no-replace-objects",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "core.fsmonitor=false",
-          ...args,
-        ],
-        cwd,
-        // A partial clone would otherwise fetch a commit it does not hold.
-        env: { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-        allowNonZeroExit: true,
-        timeoutMs: GIT_TIMEOUT_MS,
-        maxOutputBytes: 1_024,
-      })
-      .pipe(Effect.orElseSucceed(() => undefined));
-  const tip = yield* git(
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    "--end-of-options",
-    `refs/heads/${input.branch}^{commit}`,
-  );
-  const at =
-    tip?.exitCode === 0
-      ? tip.stdout.trim() === commit
-        ? ("there" as const)
-        : ("changed" as const)
-      : tip?.exitCode === 1
-        ? ("gone" as const)
-        : ("unknown" as const);
-  let merged: boolean | undefined;
-  const refs =
-    tip === undefined || input.main === undefined
-      ? []
-      : [`refs/heads/${input.main}`, `refs/remotes/${input.remote}/${input.main}`];
-  for (const ref of refs) {
-    // 0 is yes and 1 is no; anything else is a ref or commit that is not there.
-    const found = yield* git("merge-base", "--is-ancestor", commit, ref);
-    if (found?.exitCode === 0) merged = true;
-    else if (found?.exitCode === 1) merged ??= false;
-  }
-  return { name, at, ...(merged === undefined ? {} : { merged }) };
-});
-
 const read = Effect.fnUntraced(function* () {
   const workflows = yield* Workflows.Workflows;
   const [newest] = yield* workflows.list({ workflow: "overnight", limit: 1 });
@@ -507,6 +438,7 @@ const read = Effect.fnUntraced(function* () {
       : {
           branch: yield* readBranch({
             cwd: projectPath,
+            name: line(branch, TITLE_LENGTH) ?? "",
             branch,
             commit,
             main: string(main?.branch),

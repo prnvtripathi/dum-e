@@ -53,6 +53,7 @@ import { digest, installShipped, shippedFiles } from "./shipped.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
+import { readBranch } from "./nightBranch.ts";
 import * as NightReport from "./NightReport.ts";
 import { Quota, type QuotaOptions } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -1696,6 +1697,50 @@ const reportOn = (run: object, steps: ReadonlyArray<object> = []) => {
     }),
   );
 };
+
+it.live("a night branch counts as merged however it was merged, and is not guessed at", () =>
+  Effect.gen(function* () {
+    const { root } = makeRepo("shop");
+    git(root, "checkout", "--quiet", "-b", "overnight/2027-01-01");
+    commit(root, { "cart.txt": "one" });
+    const tip = commit(root, { "cart.txt": "two", "new.txt": "new" });
+    git(root, "checkout", "--quiet", "main");
+    const merged = () =>
+      Effect.map(
+        readBranch({
+          cwd: root,
+          name: "n",
+          branch: "overnight/2027-01-01",
+          commit: tip,
+          main: "main",
+          remote: "origin",
+        }),
+        (branch) => ("merged" in branch ? branch.merged : "not said"),
+      );
+    const objects = () =>
+      NodeFS.readdirSync(NodePath.join(root, ".git/objects"), { recursive: true }).length;
+
+    commit(root, { "other.txt": "1" });
+    const before = objects();
+    assert.equal(yield* merged(), false);
+    git(root, "merge", "--quiet", "--squash", "overnight/2027-01-01");
+    git(root, "commit", "--quiet", "-m", "Night (#1)");
+    assert.equal(yield* merged(), true);
+    commit(root, { "other.txt": "2" });
+    const after = objects();
+    assert.equal(yield* merged(), true);
+    // Looking adds nothing to the repository.
+    assert.equal(objects(), after);
+    assert.isAbove(after, before);
+
+    // Main went on from the same line, so Git cannot tell any more.
+    commit(root, { "cart.txt": "three" });
+    assert.equal(yield* merged(), "not said");
+    // That holds over what an older copy of main says.
+    git(root, "update-ref", "refs/remotes/origin/main", "main~3");
+    assert.equal(yield* merged(), "not said");
+  }).pipe(Effect.provide(Layer.provideMerge(VcsProcess.layer, NodeServices.layer))),
+);
 
 it.effect("the morning report groups, orders, and guesses nothing", () =>
   Effect.gen(function* () {
