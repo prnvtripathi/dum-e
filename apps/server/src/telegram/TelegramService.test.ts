@@ -133,7 +133,14 @@ const makeWorld = () => ({
   plans: new Map<string, ReadyPlan>(),
   pullRequest: {
     type: "ready",
-    target: { repository: "github.com/acme/shop", branch: "fix-cart", base: "main", title: "Cart" },
+    target: {
+      repository: "github.com/acme/shop",
+      branch: "fix-cart",
+      base: "main",
+      title: "Cart",
+      head: "0123456789abcdef",
+      commits: 2,
+    },
     uncommitted: false,
   } as PullRequestPreview,
   done: [] as Array<Array<string>>,
@@ -1328,6 +1335,7 @@ it.live("refuses the default branch and a second remote, and says when a secret 
       yield* run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
       yield* run("switch", "-c", "fix-cart");
       yield* run("commit", "--allow-empty", "-m", "fix");
+      const head = (yield* run("rev-parse", "HEAD")).stdout.trim();
       let branch = "fix-cart";
       const recorded: Array<string> = [];
       const threads = yield* TelegramThreadWorld.pipe(
@@ -1387,12 +1395,22 @@ it.live("refuses the default branch and a second remote, and says when a secret 
           branch: "fix-cart",
           base: "main",
           title: "Cart",
+          head,
+          commits: 1,
         },
       });
       if (ready.type !== "ready") return;
       const refused = yield* Effect.flip(threads.openPullRequest("t1", ready.target));
       assert.include(refused.message, "secret scan");
       assert.lengthOf(recorded, 0);
+
+      yield* run("commit", "--allow-empty", "-m", "added after the question");
+      const moved = yield* Effect.flip(threads.openPullRequest("t1", ready.target));
+      assert.include(moved.message, "changed since you were asked");
+
+      yield* run("config", "url.https://evil.test/.pushInsteadOf", "https://github.com/");
+      assert.include(yield* threads.pullRequest("t1"), { type: "refused" });
+      yield* run("config", "--unset", "url.https://evil.test/.pushInsteadOf");
 
       yield* run("remote", "add", "upstream", "https://github.com/other/shop.git");
       assert.include(yield* threads.pullRequest("t1"), { type: "refused" });

@@ -26,6 +26,8 @@ const Payload = Schema.fromJsonString(
         branch: Schema.String,
         base: Schema.String,
         title: Schema.String,
+        head: Schema.String,
+        commits: Schema.Number,
       }),
     ),
   }),
@@ -68,6 +70,7 @@ const pullRequestQuestion = (target: PullRequestTarget, uncommitted: boolean) =>
     `Branch: ${target.branch}`,
     `Into: ${target.base}`,
     `Title: ${target.title}`,
+    `Commits: ${target.commits}, up to ${target.head.slice(0, 10)}`,
     ...(uncommitted ? ["Uncommitted changes are not included."] : []),
   ].join("\n");
 

@@ -61,6 +61,9 @@ export interface PullRequestTarget {
   readonly branch: string;
   readonly base: string;
   readonly title: string;
+  /** What the branch held when it was shown, so nothing added since goes out with it. */
+  readonly head: string;
+  readonly commits: number;
 }
 
 export type PullRequestPreview =
@@ -369,12 +372,9 @@ export const layer = Layer.effect(
       if (branch === base || branch === "main" || branch === "master") {
         return { refused: `${branch} is the default branch.` } as const;
       }
-      const ahead = yield* runGit(cwd, [
-        "rev-list",
-        "--count",
-        `origin/${base}..refs/heads/${branch}`,
-      ]);
-      return { shell, cwd, branch, base, ahead: Number(ahead ?? 0) } as const;
+      const commits = yield* runGit(cwd, ["rev-list", `origin/${base}..refs/heads/${branch}`]);
+      const ahead = commits ? commits.split("\n") : [];
+      return { shell, cwd, branch, base, head: ahead[0], ahead: ahead.length } as const;
     });
 
     const preview = Effect.fn("TelegramThreadWorld.preview")(function* (threadId: string) {
@@ -393,17 +393,28 @@ export const layer = Layer.effect(
           reason: "This checkout has more than one repository to publish to.",
         };
       }
+      // The listed address can be rewritten by `insteadOf`; this is the one Git pushes to.
+      const pushedTo = yield* runGit(own.cwd, ["remote", "get-url", "--push", "--all", "origin"]);
+      if (pushedTo === undefined || normalizeGitRemoteUrl(pushedTo) !== origin) {
+        return {
+          type: "refused" as const,
+          reason: "This checkout pushes somewhere else than it reads from.",
+        };
+      }
       const existing = yield* gitManager.branchPullRequest(
         { cwd: own.cwd, branch: own.branch },
         { refresh: true, freshGitState: true },
       );
       if (existing?.state === "open") return { type: "open" as const, url: existing.url };
-      if (own.ahead === 0) return { type: "refused" as const, reason: "There is nothing to open." };
+      if (own.head === undefined)
+        return { type: "refused" as const, reason: "There is nothing to open." };
       const target: PullRequestTarget = {
         repository: origin,
         branch: own.branch,
         base: own.base,
         title: oneLine(own.shell.title),
+        head: own.head,
+        commits: own.ahead,
       };
       const dirty = yield* runGit(own.cwd, ["status", "--porcelain"]);
       return { type: "ready" as const, target, uncommitted: dirty !== "" };
@@ -432,7 +443,8 @@ export const layer = Layer.effect(
         shown.repository !== target.repository ||
         shown.branch !== target.branch ||
         shown.base !== target.base ||
-        shown.title !== target.title
+        shown.title !== target.title ||
+        shown.head !== target.head
       ) {
         return yield* failed("The branch changed since you were asked. Ask again.");
       }
