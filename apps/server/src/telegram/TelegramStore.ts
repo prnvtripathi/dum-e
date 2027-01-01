@@ -237,6 +237,11 @@ export const makeStore = Effect.gen(function* () {
         SELECT COUNT(*) AS "count" FROM telegram_starts
         WHERE started_at >= ${since} AND start_id <> ${excluding}
       `.pipe(Effect.map(([row]) => row?.count ?? 0)),
+    /** The newest tasks that began. */
+    recentStarts: startsWhere(
+      sql`started_at IS NOT NULL
+        AND start_id IN (SELECT start_id FROM telegram_starts ORDER BY created_at DESC LIMIT 100)`,
+    ),
     /** Started, and its end not told yet. */
     untoldStarts: startsWhere(sql`started_at IS NOT NULL AND told = 0`),
     startUntold: (threadId: string) =>

@@ -56,6 +56,8 @@ export interface StartPlan {
   readonly agent: string;
   readonly model: string;
   readonly mode: RuntimeMode;
+  /** The agent asks before it changes a file while planning. */
+  readonly canPlan: boolean;
   /** The project has no repository to make a worktree from. */
   readonly inFolder: boolean;
 }
@@ -113,6 +115,7 @@ export class TelegramWorld extends Context.Service<
       readonly prompt: string;
       readonly modelSelection: ModelSelection;
       readonly runtimeMode: RuntimeMode;
+      readonly interactionMode: "default" | "plan";
     }) => Effect.Effect<void, TelegramError>;
     /** How the thread's last turn ended. Undefined while it has not. */
     readonly outcome: (
@@ -335,6 +338,7 @@ export const layer = Layer.effect(
             !limited.some((limit) => limit.mode === mode) &&
             (ceiling === undefined || !isRuntimeModeAbove(mode, ceiling)),
         ),
+        canPlan: provider.planFirst === "asks",
         inFolder:
           (yield* managedFolders.isScratchProject(id)) || (yield* launches.isNonGitProject(id)),
       };
@@ -387,7 +391,7 @@ export const layer = Layer.effect(
           generateTitle: true,
           modelSelection: input.modelSelection,
           runtimeMode: input.runtimeMode,
-          interactionMode: "default",
+          interactionMode: input.interactionMode,
           workspaceStrategy,
           initialMessage: { text: input.prompt, attachments: [] },
           createdBy: "user",

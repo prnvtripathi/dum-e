@@ -95,7 +95,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
       <SettingsSection
         id="telegram"
         title={gt`Telegram`}
-        description={gt`Use your own bot from your phone: /status, /stop, alerts, answers and new tasks. Telegram can read bot chats. Nothing names a project you have not allowed. Only common key shapes are removed from text before it leaves, so a plain password or a line of code can get through.`}
+        description={gt`Use your own bot from your phone: /status, /stop, alerts, answers, new tasks and follow-ups. Telegram can read bot chats. Nothing names a project you have not allowed. Only common key shapes are removed from text before it leaves, so a plain password or a line of code can get through.`}
       >
         {state === null ? (
           <p className="px-4 py-3 text-sm text-muted-foreground">
@@ -208,7 +208,7 @@ function Alerts(props: {
       </SettingsRow>
       <SettingsRow
         title={gt`Allow commands from Telegram`}
-        description={gt`Off, no task can be started and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
+        description={gt`Off, no task can be started or followed up, and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
         control={
           <Switch
             aria-label={gt`Allow commands from Telegram`}

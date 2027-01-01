@@ -35,6 +35,9 @@ import * as TelegramAlerts from "./TelegramAlerts.ts";
 import * as TelegramApi from "./TelegramApi.ts";
 import * as TelegramStarts from "./TelegramStarts.ts";
 import * as TelegramStore from "./TelegramStore.ts";
+import * as TelegramTaps from "./TelegramTaps.ts";
+import * as TelegramThreads from "./TelegramThreads.ts";
+import { TelegramThreadWorld } from "./TelegramThreadWorld.ts";
 import { TelegramWorld } from "./TelegramWorld.ts";
 
 const PAIRING_LASTS = Duration.minutes(5);
@@ -78,9 +81,6 @@ const decodeAction = Schema.decodeUnknownOption(Action);
 
 const Answer = Schema.Literals(["accept", "decline", "option", "send-reply"]);
 const decodeAnswer = Schema.decodeUnknownOption(Answer);
-
-const Start = Schema.Literals(["start", "cancel"]);
-const decodeStart = Schema.decodeUnknownOption(Start);
 
 const CONFIRM: Record<typeof Answer.Type, string> = {
   accept: "Allow once",
@@ -195,6 +195,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   const digest = yield* Digest.Digest;
   const activation = yield* ServerActivation.ServerActivation;
   const world = yield* TelegramWorld;
+  const threadWorld = yield* TelegramThreadWorld;
   const store = yield* TelegramStore.makeStore;
   const sql = yield* SqlClient.SqlClient;
   const forget = TelegramStore.forgetConnection.pipe(
@@ -376,12 +377,9 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     );
 
   const starts = TelegramStarts.make(world, store);
-  const startButtons = (startId: string) => [
-    { text: "Start now", action: "start", value: startId },
-    { text: "Cancel", action: "cancel", value: startId },
-  ];
+  const threads = TelegramThreads.make(world, threadWorld, store);
 
-  const alerts = TelegramAlerts.make(world, store, {
+  const alerts = TelegramAlerts.make(world, threadWorld, threads, store, {
     deliver: (message, alertKeys) =>
       toPaired((connectionId, chatId) =>
         addButtons(message.buttons ?? [], alertKeys[0]).pipe(
@@ -507,25 +505,15 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       "That did not go through. Check the app.",
     );
 
-  /** `project: what to do`. Only shows what would start. */
-  const runPropose = Effect.fnUntraced(function* (
-    input: { readonly name: string; readonly prompt: string; readonly old: boolean },
-    connectionId: string,
-    userId: number,
-  ) {
-    const startId = yield* randomId;
-    const proposed = yield* runChecked<{ text: string; startId?: string }, unknown>(
-      starts.propose({ startId, ...input }),
-      connectionId,
-      userId,
-      { text: "That did not go through. Check the app." },
-    );
-    if (Option.isNone(proposed)) return;
-    const buttons =
-      proposed.value.startId === undefined
-        ? undefined
-        : yield* addButtons(startButtons(proposed.value.startId), undefined);
-    yield* send({ connectionId, chatId: userId, text: proposed.value.text, buttons });
+  const taps = TelegramTaps.make(starts, threads, store, {
+    randomId,
+    allowed,
+    looking,
+    addButtons: (buttons) => addButtons(buttons, undefined),
+    send: ({ connectionId, userId }, text, buttons) =>
+      send({ connectionId, chatId: userId, text, buttons }),
+    run: (effect, { connectionId, userId }, failed) =>
+      runChecked(effect, connectionId, userId, failed),
   });
 
   /** An old request acts only after a tap on a new button. */
@@ -569,42 +557,6 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     yield* send({ connectionId, chatId: userId, text: question, buttons });
   });
 
-  const handleStartTap = Effect.fnUntraced(function* (
-    tap: {
-      readonly action: typeof Start.Type;
-      readonly startId: string;
-      readonly groupId: string;
-      readonly stale: boolean;
-    },
-    connectionId: string,
-    userId: number,
-    answer: (text: string) => Effect.Effect<void>,
-  ) {
-    if (!(yield* allowed)) return yield* answer("Too many requests. Wait a minute.");
-    if (tap.action === "start" && tap.stale) {
-      yield* store.endButtons(tap.groupId);
-      const buttons = yield* addButtons(startButtons(tap.startId), undefined);
-      const text = "That tap is old. Tap again to start the task above.";
-      yield* send({ connectionId, chatId: userId, text, buttons });
-      return yield* answer("That tap is old. Tap again.");
-    }
-    const result = yield* runChecked(
-      // Not during a look, which would take a thread not made yet for a deleted one.
-      looking.withPermit(
-        tap.action === "start" ? starts.confirm(tap.startId) : starts.cancel(tap.startId),
-      ),
-      connectionId,
-      userId,
-      { text: "That did not go through. Check the app.", started: false, done: false },
-    );
-    if (Option.isNone(result)) return;
-    const { text, started, done } = result.value;
-    yield* send({ connectionId, chatId: userId, text });
-    yield* answer(started ? "Started" : "Nothing started");
-    // Only after the action: a crash before this finds the button still there.
-    if (done) yield* store.endButtons(tap.groupId);
-  });
-
   const handleCallback = Effect.fnUntraced(function* (
     query: typeof CallbackQuery.Type,
     row: TelegramStore.TelegramConnectionRow,
@@ -624,15 +576,8 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     refused = null;
     const button =
       query.data === undefined ? undefined : yield* store.button(query.data, yield* nowIso);
-    const start = Option.getOrUndefined(decodeStart(button?.action));
-    if (button !== undefined && start !== undefined && button.value !== null) {
-      return yield* handleStartTap(
-        { action: start, startId: button.value, groupId: button.groupId, stale },
-        row.connectionId,
-        row.userId,
-        answer,
-      );
-    }
+    const sender = { connectionId: row.connectionId, userId: row.userId };
+    if (button !== undefined && (yield* taps.tap(button, stale, sender, answer))) return;
     const action = Option.getOrUndefined(decodeAction(button?.action));
     const reply = Option.getOrUndefined(decodeAnswer(button?.action));
     if (button !== undefined && reply !== undefined && button.alertKey !== null) {
@@ -723,9 +668,25 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       action !== undefined || message.reply_to_message === undefined
         ? undefined
         : yield* store.alertByMessage(message.reply_to_message.message_id);
-    if (alert !== undefined) {
+    if (alert !== undefined && alert.threadId !== null) {
       const text = message.text?.trim();
       if (text === undefined || text === "" || text.startsWith("/")) return;
+      // Only a reply to a question's own message answers it.
+      const asked =
+        alert.requestId === null
+          ? undefined
+          : yield* world.request(alert.threadId, alert.requestId);
+      if (alert.requestId === null || asked?.kind === "approval") {
+        return yield* taps.instruct(
+          {
+            threadId: alert.threadId,
+            text,
+            old,
+            commandId: `telegram:${row.connectionId}:${updateId}`,
+          },
+          { connectionId: row.connectionId, userId: row.userId },
+        );
+      }
       const input = { alertKey: alert.key, action: "send-reply" as const, value: text };
       if (old) {
         return yield* askAgain(
@@ -748,7 +709,10 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     if (action === undefined) {
       const start = TelegramStarts.parseStart(message.text ?? "");
       if (start !== undefined) {
-        return yield* runPropose({ ...start, old }, row.connectionId, row.userId);
+        return yield* taps.propose(
+          { ...start, old },
+          { connectionId: row.connectionId, userId: row.userId },
+        );
       }
       return yield* send({ connectionId: row.connectionId, chatId: row.userId, text: HELP });
     }
