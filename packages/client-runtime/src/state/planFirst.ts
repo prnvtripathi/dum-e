@@ -18,6 +18,25 @@ export function resolveInteractionMode(input: {
 }
 
 /**
+ * Whether a started thread still shows the switch's pick instead of the server's mode. The save's
+ * reply and the thread's update arrive separately, so the reply alone proves nothing: the pick
+ * holds until the client's shell has reached the save's event. From then on the server wins,
+ * including over this pick when someone else changed the mode since. A failed save drops the pick.
+ */
+export function holdsSavingMode(input: {
+  /** The event sequence the save's reply reported; null until it arrives. */
+  readonly savedSequence: number | null;
+  /** The last event sequence the client's shell has applied. */
+  readonly shellSequence: number | null;
+}): boolean {
+  return (
+    input.savedSequence === null ||
+    input.shellSequence === null ||
+    input.shellSequence < input.savedSequence
+  );
+}
+
+/**
  * The first agent that would get a turn without being able to plan first while the switch is on.
  * Sending waits for it: an agent without `planFirst` would run a normal turn, or only be asked.
  * Returns null when nothing is in the way.

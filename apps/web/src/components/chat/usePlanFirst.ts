@@ -4,6 +4,7 @@ import type { ProviderInteractionMode } from "@dume/contracts/providerPolicy";
 import { thrownErrorMessage } from "@dume/client-runtime/errors";
 import {
   findPlanFirstBlocker,
+  holdsSavingMode,
   resolveInteractionMode,
 } from "@dume/client-runtime/state/plan-first";
 import type { AtomCommandResult } from "@dume/client-runtime/state/runtime";
@@ -12,6 +13,8 @@ import {
   squashAtomCommandFailure,
 } from "@dume/client-runtime/state/runtime";
 import type { SetThreadInteractionModeInput } from "@dume/client-runtime/operations";
+import { useAtomValue } from "@effect/atom-react";
+import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
@@ -19,6 +22,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 
 import { composerTargetKey, type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { environmentShell } from "../../state/shell";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { cancelHeldComposerSend } from "./preparingComposerImages";
@@ -62,7 +66,7 @@ export function usePlanFirst<E>(input: {
   readonly setThreadInteractionMode: (request: {
     readonly environmentId: EnvironmentId;
     readonly input: SetThreadInteractionModeInput;
-  }) => Promise<AtomCommandResult<unknown, E>>;
+  }) => Promise<AtomCommandResult<{ readonly sequence: number }, E>>;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -75,11 +79,23 @@ export function usePlanFirst<E>(input: {
     readonly threadKey: string;
     readonly mode: ProviderInteractionMode;
     readonly id: number;
+    readonly savedSequence: number | null;
   } | null>(null);
   const saveIdRef = useRef(0);
+  const savedSequence = saving?.savedSequence ?? null;
+  // Selects a boolean, so shell events do not re-render the chat.
+  const holds = useAtomValue(environmentShell.stateValueAtom(input.environmentId), (state) =>
+    holdsSavingMode({
+      savedSequence,
+      shellSequence: Option.getOrNull(state.snapshot)?.snapshotSequence ?? null,
+    }),
+  );
+  const savingMode = holds && saving?.threadKey === input.routeThreadKey ? saving.mode : null;
+  // Dropped for good, so nothing later can bring a spent pick back.
+  if (saving !== null && savingMode === null) setSaving(null);
   const interactionMode = resolveInteractionMode({
     serverThread: input.serverThread,
-    savingMode: saving?.threadKey === input.routeThreadKey ? saving.mode : null,
+    savingMode,
     draftMode: composerDraftMode ?? input.draftThreadMode,
   });
 
@@ -116,14 +132,19 @@ export function usePlanFirst<E>(input: {
     }
     // The client runs a thread's commands in order, so the last of two quick presses wins.
     const id = ++saveIdRef.current;
-    setSaving({ threadKey: input.routeThreadKey, mode, id });
+    setSaving({ threadKey: input.routeThreadKey, mode, id, savedSequence: null });
     void input
       .setThreadInteractionMode({
         environmentId: input.environmentId,
         input: { threadId: thread.id, interactionMode: mode, createdAt: new Date().toISOString() },
       })
       .then((result) => {
-        setSaving((current) => (current?.id === id ? null : current));
+        setSaving((current) => {
+          if (current?.id !== id) return current;
+          return result._tag === "Success"
+            ? { ...current, savedSequence: result.value.sequence }
+            : null;
+        });
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           toastManager.add(
             stackedThreadToast({

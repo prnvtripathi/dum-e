@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { findPlanFirstBlocker, resolveInteractionMode } from "./planFirst.ts";
+import { findPlanFirstBlocker, holdsSavingMode, resolveInteractionMode } from "./planFirst.ts";
 import { resumeThread } from "./resumeThread.ts";
 
 const runId = RunId.make("run-limited");
@@ -103,6 +103,17 @@ describe("plan first", () => {
     expect(
       resolveInteractionMode({ serverThread: undefined, savingMode: null, draftMode: null }),
     ).toBe("default");
+  });
+
+  it("keeps the switch's pick until the shell has the save, then follows the server", () => {
+    // No reply yet.
+    expect(holdsSavingMode({ savedSequence: null, shellSequence: 9 })).toBe(true);
+    // Replied, but the thread's update is still on its way.
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 9 })).toBe(true);
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: null })).toBe(true);
+    // Caught up, or past it after another client's change.
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 10 })).toBe(false);
+    expect(holdsSavingMode({ savedSequence: 10, shellSequence: 11 })).toBe(false);
   });
 
   it("holds a planning send for any agent that cannot plan", () => {
