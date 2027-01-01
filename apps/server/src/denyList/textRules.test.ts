@@ -103,7 +103,7 @@ describe("denyTextRules", () => {
     ["edit", "../../../workflows/overnight/a.ts", "deny"],
     ["edit", "../.dume/workflows/rule.ts", "deny"],
     ["edit", "../.dume/workflows/tasks.ts", "deny"],
-    ["edit", "../.dume/workflows/mine.ts", "allow"],
+    ["edit", "../.dume/workflows/mine.ts", "deny"],
     ["edit", "src/workflows/overnight.ts", "allow"],
   ])("in OpenCode 1.x, %s %s", (action, resource, expected) => {
     expect(decide(ALL, action, resource, folders, "1.x")).toBe(expected);
