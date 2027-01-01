@@ -134,7 +134,6 @@ const Night = Schema.Struct({
   mayAssume: Schema.optional(Commands),
   builderNote: Schema.optional(Schema.String),
   reviewerNote: Schema.optional(Schema.String),
-  caps: Schema.optional(Schema.Struct({ session: Schema.Number, longer: Schema.Number })),
 });
 
 const Built = Schema.Struct({
@@ -482,7 +481,6 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       ...(settings.mayAssume?.length ? { mayAssume: settings.mayAssume } : {}),
       ...(builder.note === undefined ? {} : { builderNote: builder.note }),
       ...(reviewer.note === undefined ? {} : { reviewerNote: reviewer.note }),
-      caps: { session: limits.session, longer: limits.longer },
     };
     const failed = yield* Effect.interruptible(
       promised((signal) =>
