@@ -4836,6 +4836,37 @@ it.effect("no turn, wait or place outlasts an agent step's deadline", () =>
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a retry on a named branch continues the thread, which a failure keeps", () =>
+  Effect.gen(function* () {
+    const { boot, agents } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const named = yield* reported("named", { branch: "work/one" });
+        const first = yield* agents.started(named.runId, "work/0");
+        assert.isDefined(first.launch);
+        yield* agents.end(named.runId, "work/0", { ending: "failed", detail: "failed" });
+        const again = yield* agents.started(named.runId, "work/1");
+        assert.deepStrictEqual(
+          [again.thread, again.launch, again.prompt],
+          ["thread-1", undefined, "Do it."],
+        );
+        assert.equal(agents.interrupted.length, 1);
+        yield* agents.end(named.runId, "work/1", { ending: "failed", detail: "failed" });
+        assert.include((yield* named.ended).result, "[thread-1]");
+
+        // A retry that cannot start still hands back the thread that did.
+        const lost = yield* reported("lost");
+        agents.unstartable(lost.runId, "work/1");
+        yield* agents.started(lost.runId, "work/0");
+        yield* agents.end(lost.runId, "work/0", { ending: "failed", detail: "failed: crashed" });
+        const { result } = yield* lost.ended;
+        assert.include(result, "[thread-2]");
+        assert.include(result, "failed: crashed");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a run cancelled while it waits out a limit sends nothing", () =>
   Effect.gen(function* () {
     const { boot, agents, clock } = yield* harness();

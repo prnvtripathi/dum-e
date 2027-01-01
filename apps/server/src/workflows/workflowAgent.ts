@@ -523,8 +523,18 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   let waits = 0;
   let waitedMs = 0;
   const waited = () => (waitedMs === 0 ? {} : { waitedMs });
+  // A named branch is made once, so another try goes on in the thread that has it.
+  const namesBranch =
+    options.workspace?.type === "worktree" && options.workspace.branch !== undefined;
+  /** The last thread a turn of this step started in, and why the try before ended. */
+  let last: AgentThread | undefined;
+  let earlier: string | undefined;
   for (let round = 0; ; round++) {
-    const first = start(`${round}`, options.brief, options.thread);
+    const first = start(
+      `${round}`,
+      options.brief,
+      (namesBranch ? last : undefined) ?? options.thread,
+    );
     const begun = yield* startWhenFree(
       `agent/${name}/${round}/start`,
       Effect.andThen(
@@ -538,7 +548,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // Counted from the step's first turn, so corrections do not buy more time.
     let startedAt = turn.startedAt;
     let limit: { readonly usageLimited?: boolean; readonly resetAt?: string } = {};
-    let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
+    if (turn.failed === undefined) last = threadOf(turn);
+    let problem =
+      turn.failed === undefined
+        ? ""
+        : earlier === undefined
+          ? `the agent could not be started: ${turn.failed}`
+          : `${earlier}, and it could not be tried again: ${turn.failed}`;
     let stopped = false;
     let died = false;
     let conclusive = false;
@@ -682,11 +698,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       ));
       if (lingers) problem = `${problem}; its turn could not be stopped`;
     }
-    // A turn that died is not the job's fault the first time: once more, on a thread of its own,
-    // or on the same thread for a step that continues one, since only that thread has its project.
-    // Anything else is not tried again behind a person's back: one they stopped, one that never
-    // started, one a usage limit or a refusal ended, or one that did its work but gave no result.
-    if (round % 2 === 0 && died && !lingers && !conclusive) continue;
+    // A turn that died is tried once more: on the thread that has the project or the named branch,
+    // where it is queued until this one is over. Nothing a person, a usage limit or a refusal
+    // ended is tried again, nor what never started or gave no result.
+    earlier = round % 2 === 0 && died && !lingers && !conclusive ? problem : undefined;
+    if (earlier !== undefined) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,
@@ -701,7 +717,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
-        ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
+        ...(last === undefined ? {} : { thread: last }),
         ...limit,
         ...waited(),
       };
