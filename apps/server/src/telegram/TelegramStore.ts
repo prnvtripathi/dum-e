@@ -211,7 +211,12 @@ export const makeStore = Effect.gen(function* () {
       sql`UPDATE telegram_alerts SET message_id = ${messageId} WHERE alert_key = ${key}`,
     /** No answer in time, so it may have arrived. 0 keeps it from being sent again. */
     alertMaybeSent: (key: string) =>
-      sql`UPDATE telegram_alerts SET message_id = 0 WHERE alert_key = ${key}`,
+      sql`UPDATE telegram_alerts SET message_id = 0 WHERE alert_key = ${key}`.pipe(
+        // The end of a task counts as told, or it would hold back later news of its thread.
+        Effect.andThen(
+          sql`UPDATE telegram_starts SET told = 1 WHERE 'start:' || start_id = ${key}`,
+        ),
+      ),
     /** Alerts still queued when the server ended. Only for before the first look. */
     dropUnsentAlerts: sql`
       DELETE FROM telegram_buttons
