@@ -188,7 +188,7 @@ it.live("an approved rule goes into the project's AGENTS.md and nowhere else", (
     assert.include(question.data.body, "```text\nUse pnpm, never npm, in this repository.\n```");
     assert.include(question.data.body.replaceAll("\\", ""), at(root, "AGENTS.md"));
     assert.include(question.data.body, "The agent says you wrote");
-    assert.include(question.data.body.replaceAll("\\", ""), "CLAUDE.md (new, imports AGENTS.md)");
+    assert.include(question.data.body, "/CLAUDE.md (new, imports AGENTS.md)");
     assert.include(question.data.body, "no, we use pnpm here");
     assert.isFalse(NodeFS.existsSync(at(root, "AGENTS.md")));
 

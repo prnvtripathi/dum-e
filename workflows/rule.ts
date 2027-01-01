@@ -258,14 +258,16 @@ const Written = Schema.Struct({
 
 const plain = (text: string) => visible(text).replace(/[!-/:-@[-`{-~]/g, "\\$&");
 
+/** In a block, because the app shortens a path in running text to its file name. */
 const goesInto = (choice: string, files: ReadonlyArray<typeof Target.Type>) =>
-  [
-    `**${choice}** goes into:`,
-    ...files.map(
-      (file) =>
-        `- ${plain(file.path)} (${file.imports ? "new, imports AGENTS.md" : `${file.rules} of ${MAX_RULES} rules`})`,
-    ),
-  ].join("\n");
+  `**${choice}** goes into:\n\n${block(
+    files
+      .map(
+        (file) =>
+          `${file.path} (${file.imports ? "new, imports AGENTS.md" : `${file.rules} of ${MAX_RULES} rules`})`,
+      )
+      .join("\n"),
+  )}`;
 
 export default workflow(
   "rule",
