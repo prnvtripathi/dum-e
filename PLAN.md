@@ -2,7 +2,9 @@
 
 What we want to do next, in order. Each item gets its own detailed plan when we start it.
 
-## 1. Rename to Dum-E (next)
+## 1. Rename to Dum-E
+
+**Status:** done in 1.0.0.
 
 Rename the app, CLI, background service, packages, data folder, GitHub repo and local folder.
 Detailed plan: [rename to Dum-E](docs/superpowers/plans/2026-12-30-rename-to-dum-e.md).
@@ -16,8 +18,8 @@ present, but no build with Xcode has run yet. Look at it in the Dock in light, d
 
 ## 3. Agent controls, overnight work and orchestration
 
-**Status:** 3.1 to 3.14 are built and tested in isolated copies, on 2027-01-01. 3.15 to 3.17 are not started. No real
-night has run yet, and the real Telegram service has not been used.
+**Status:** 3.1 to 3.14 are done and ship in 1.1.0. What is missing is in [Known gaps to fill](#known-gaps-to-fill).
+3.15 to 3.17 are not started. No real night has run yet, and the real Telegram service has not been used.
 
 **Goal:** approve a short list of tasks in the evening and wake up to checked, reviewable changes, with agents
 you can limit, stop and explain. Expect several small changes per night, or a rough first version of a new
@@ -35,9 +37,6 @@ recovery, inline diff comments, review guides, and pull request watching that wa
 Work from top to bottom. Safety comes first, then what overnight runs need, then daily comfort. Within a
 stage, short items that unblock others come first. Finish a stage's check before starting the next.
 
-Times are rough estimates of an agent's working time to build and test each item. They are not measured, and
-leave out your review and the trial nights.
-
 **Stage 0: today, no code (you)**
 
 - Change the default permission mode from Full access to Auto. OpenCode has no Auto and asks instead.
@@ -46,63 +45,111 @@ leave out your review and the trial nights.
 
 **Stage 1: make agents safe to leave**
 
-| #   | Feature                         | Importance | Build and test |
-| --- | ------------------------------- | ---------- | -------------- |
-| 3.1 | Supervised mode fix for Codex   | High       | 15-30 min      |
-| 3.2 | Deny list and enforcement panel | High       | 1-2 hours      |
-| 3.3 | Run limits and Stop everything  | High       | 1-2 hours      |
+| #   | Feature                         | Importance | Status |
+| --- | ------------------------------- | ---------- | ------ |
+| 3.1 | Supervised mode fix for Codex   | High       | Done   |
+| 3.2 | Deny list and enforcement panel | High       | Done   |
+| 3.3 | Run limits and Stop everything  | High       | Done   |
 
 Move on when: a blocked command stays blocked for each agent through Dum-E, and Stop everything works from a
 remote client.
 
 **Stage 2: make a night work**
 
-| #   | Feature                                | Importance | Build and test |
-| --- | -------------------------------------- | ---------- | -------------- |
-| 3.4 | Usage-limit recovery and quota gates   | High       | 1-2 hours      |
-| 3.5 | Worktree ports                         | High       | 15-30 min      |
-| 3.6 | Secret scan and commit links           | High       | 30-60 min      |
-| 3.7 | Overnight build, check and review loop | High       | 1-2 hours      |
+| #   | Feature                                | Importance | Status |
+| --- | -------------------------------------- | ---------- | ------ |
+| 3.4 | Usage-limit recovery and quota gates   | High       | Done   |
+| 3.5 | Worktree ports                         | High       | Done   |
+| 3.6 | Secret scan and commit links           | High       | Done   |
+| 3.7 | Overnight build, check and review loop | High       | Done   |
 
 Move on when: two or three trial nights on low-risk tasks finish without help, and nothing reaches `main`.
 
 **Stage 3: see and steer the night**
 
-| #    | Feature                             | Importance | Build and test |
-| ---- | ----------------------------------- | ---------- | -------------- |
-| 3.8  | Evening planning and morning report | High       | 1-2 hours      |
-| 3.9  | Decision log                        | Medium     | 45-90 min      |
-| 3.10 | Telegram remote control             | High       | 3-5.5 hours    |
+| #    | Feature                             | Importance | Status |
+| ---- | ----------------------------------- | ---------- | ------ |
+| 3.8  | Evening planning and morning report | High       | Done   |
+| 3.9  | Decision log                        | Medium     | Done   |
+| 3.10 | Telegram remote control             | High       | Done   |
 
 Move on when: for a week, you can decide what to merge from the report and answer questions from your phone.
 
 **Stage 4: better days**
 
-| #    | Feature                              | Importance | Build and test |
-| ---- | ------------------------------------ | ---------- | -------------- |
-| 3.11 | Plan mode in the web app             | Medium     | 45-90 min      |
-| 3.12 | Cost per thread and project          | Medium     | 30-60 min      |
-| 3.13 | Approved rules and personal settings | Medium     | 30-90 min      |
-| 3.14 | More task sources                    | Low        | 30-90 min      |
+| #    | Feature                              | Importance | Status |
+| ---- | ------------------------------------ | ---------- | ------ |
+| 3.11 | Plan mode in the web app             | Medium     | Done   |
+| 3.12 | Cost per thread and project          | Medium     | Done   |
+| 3.13 | Approved rules and personal settings | Medium     | Done   |
+| 3.14 | More task sources                    | Low        | Done   |
 
 Move on when: each item is used in normal work before the next starts.
 
 **Stage 5: only if still missed**
 
-| #    | Feature          | Importance | Build and test |
-| ---- | ---------------- | ---------- | -------------- |
-| 3.15 | Compare attempts | Low        | 1-2 hours      |
-| 3.16 | Overlap warnings | Low        | 45-90 min      |
-| 3.17 | Attention board  | Low        | 1-2 hours      |
-
-Plan mode (3.11) depends on nothing else, so it can move up if you want a quick visible gain.
+| #    | Feature          | Importance | Status      |
+| ---- | ---------------- | ---------- | ----------- |
+| 3.15 | Compare attempts | Low        | Not started |
+| 3.16 | Overlap warnings | Low        | Not started |
+| 3.17 | Attention board  | Low        | Not started |
 
 For overnight features (3.4, 3.7, 3.8), prototype in `~/.dume/workflows/` first, and change the app only where
 a workflow file is not enough. Server paths below are relative to `apps/server/src`.
 
+### Known gaps to fill
+
+Found while building and testing 3.1 to 3.14. **First** means before you rely on a real night.
+
+| Area           | Gap                                                                                                    | When  |
+| -------------- | ------------------------------------------------------------------------------------------------------ | ----- |
+| Not tried yet  | A real night, and the real Telegram service, including a pull request and Resume from it               | First |
+| Not tried yet  | The desktop window, a second machine, and a new client with an older server                            | First |
+| Overnight      | A server crash can leave check processes running                                                       | First |
+| Overnight      | Quota is not checked again after an agent waits for a reset                                            | First |
+| Overnight      | Haiku in Auto asks before file edits, which stalls a night. Refuse or warn when it is the builder      | First |
+| Limits         | A usage-limit wait that starts mid-turn can overrun by up to 6 hours outside nights                    | First |
+| Limits         | The default limits (4 hours, 50 turns) stop long orchestrator threads                                  | Next  |
+| Limits         | The "10 points a night" quota rule is not built                                                        | Next  |
+| Overnight      | Squash merges are not noticed, and a newer night hides the previous report                             | Next  |
+| Evals          | None were run for the skills, the workflow authoring text or the Codex block message (needs API keys)  | Next  |
+| Plan first     | Planning with one agent and building with another was not tried                                        | Next  |
+| Plan first     | MCP tools and your own Codex allow rules are not held back                                             | Next  |
+| Plan first     | A reused Codex subagent may keep its old sandbox                                                       | Next  |
+| Plan first     | A second plan in one Claude thread may ask to write Claude's own plan file                             | Next  |
+| Deny list      | A folder set with `DUME_WORKFLOWS` is not protected                                                    | Next  |
+| Telegram       | The alert does not show that Claude asks to run without its sandbox                                    | Next  |
+| Telegram       | No **Tonight**, retry, skip, screenshots or test message                                               | Later |
+| Telegram       | File changes, MCP requests, and multi-part or workflow questions can only be answered in the app       | Later |
+| Telegram       | After a crash, a tap in progress may be lost and a repeated `/stop` stops again                        | Later |
+| Telegram       | Settings stay after you disconnect                                                                     | Later |
+| Costs          | A turn that used two models is priced as one                                                           | Later |
+| Costs          | Your own price for a model leaves its subagents unpriced                                               | Later |
+| Costs          | 54,000 turns block the server for about 0.3 to 0.4 seconds                                             | Later |
+| Worktree ports | OpenCode agents do not get the port or thread variables                                                | Later |
+| Decision log   | Workflow answers sent before the question opens are missing. A shortened prompt may keep part of a key | Later |
+| Rules          | `AGENTS.override.md`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are ignored                                 | Later |
+| Task sources   | Only the newest 200 labelled issues, without comments. Sentry is not built                             | Later |
+
+### Left from the code review
+
+The review of the whole branch before [#50](https://github.com/prnvtripathi/dum-e/pull/50) left these. None is a known
+bug.
+
+1. **Night report depends on wording.** It reads step names and reason text from `overnight.ts`, so renaming a step
+   empties part of the card. Return typed results instead. Do this first.
+2. **`Orchestrator.ts` is about 22,900 lines.** Move the run limit and stop logic out of it, and build `RunLimits` once
+   instead of twice.
+3. **`overnight.ts` is about 1,250 lines.** Split it, and share its "only an answer from the app counts" loop with
+   `rule.ts` and `tasks.ts`.
+4. **`/status` has its own copy of the count queries.** Use the shared ones.
+5. **Services that are optional only for tests.** Make them required. The night report also takes four services by hand.
+6. **Plan first words its blocker in two places.** Keep one.
+7. **`GitActionsControl.tsx` is 2,505 lines.** Move the stopped-push dialog to its own file.
+
 ### 3.1 Supervised mode fix for Codex
 
-**Status:** checked on 2026-12-31 with Codex 0.180.0. No fix needed.
+**Status:** done. Checked on 2026-12-31 with Codex 0.180.0, and no fix was needed.
 
 Codex 0.149.0 [retired `untrusted`](https://github.com/openai/codex/pull/39630) as a config and command line
 setting, which now stops Codex with an error. Dum-E sends it per thread and turn
@@ -117,8 +164,7 @@ and asks after each Codex upgrade.
 
 ### 3.2 Deny list and enforcement panel
 
-**Status:** built. [Guide](docs/user/deny-list.md). Agents can still write new workflow files, which run inside the
-server; only the shipped ones are protected.
+**Status:** done. [Guide](docs/user/deny-list.md). Agents cannot add or change workflow files either.
 
 **Problem:** new threads default to Full access, where Claude, Codex and OpenCode normally act without
 asking Dum-E.
@@ -149,7 +195,7 @@ a subagent, or the panel says it is not enforced.
 
 ### 3.3 Run limits and Stop everything
 
-**Status:** built. [Guide](docs/user/run-limits.md).
+**Status:** done. [Guide](docs/user/run-limits.md).
 
 **What it does:** caps time, turns, tokens and agents running at once. Reaching a cap stops the run and
 records why. One button and one `dume` command stop all turns, pause schedules, workflows and queued
@@ -167,7 +213,7 @@ restart.
 
 ### 3.4 Usage-limit recovery and quota gates
 
-**Status:** built, without the "10 points a night" rule. A wait that starts mid-turn can overrun its time limit by up
+**Status:** done, without the "10 points a night" rule. A wait that starts mid-turn can overrun its time limit by up
 to six hours.
 
 **Problem:** when a workflow's agent hits a usage limit, the run pauses until a person resumes it.
@@ -195,7 +241,7 @@ sleeping inside `within` keeps its place in the pool and can block other tasks.
 
 ### 3.5 Worktree ports
 
-**Status:** built. OpenCode agents do not get the port variable yet.
+**Status:** done. OpenCode agents do not get the port variable yet.
 
 **What it does:** gives each worktree a stable port, so parallel tasks do not clash.
 
@@ -208,7 +254,7 @@ and pass it to agents too.
 
 ### 3.6 Secret scan and commit links
 
-**Status:** built.
+**Status:** done.
 
 **What it does:** scans changes for secrets before Dum-E pushes, and stops on a match. Optionally adds a
 commit line with the thread ID, agent and model, so you can go from a commit to its conversation.
@@ -223,7 +269,7 @@ shell skip this, so turn on GitHub push protection as well.
 
 ### 3.7 Overnight build, check and review loop
 
-**Status:** built. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one. Squash merges are
+**Status:** done. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one. Squash merges are
 not noticed, and a server crash can leave check processes running.
 
 **What it does:** takes approved tasks one at a time and leaves tested work on a branch other than `main`.
@@ -251,7 +297,7 @@ question, and nothing reaches `main` without a person.
 
 ### 3.8 Evening planning and morning report
 
-**Status:** built. [Guide](docs/user/overnight.md). The report reads step names and reason text from `overnight.ts`, so
+**Status:** done. [Guide](docs/user/overnight.md). The report reads step names and reason text from `overnight.ts`, so
 renaming a step there can empty part of the card. No screenshots are attached.
 
 **What it does:** turns a rough idea into approved tasks, then reports what happened.
@@ -270,7 +316,7 @@ used, and what to review first. Attach a screenshot or recording for interface w
 
 ### 3.9 Decision log
 
-**Status:** built.
+**Status:** done.
 
 **What it does:** keeps a lasting record of approvals, denials, automatic approvals, mode changes, limits
 reached and stops, with the exact action, the rule, the thread, and who or what decided. Exports as JSONL.
@@ -286,7 +332,7 @@ screen. Decide how long to keep entries.
 
 ### 3.10 Telegram remote control
 
-**Status:** built. [Guide](docs/user/telegram.md). Tested only against a fake Telegram server. Left out: **Tonight**,
+**Status:** done. [Guide](docs/user/telegram.md). Tested only against a fake Telegram server. Left out: **Tonight**,
 retry, skip, screenshots and a test message.
 
 **What it does:** lets you start tasks, check and steer overnight runs, and answer agents from your phone. The
@@ -373,7 +419,7 @@ from a phone, and a message from another account does nothing.
 
 ### 3.11 Plan mode in the web app
 
-**Status:** built. Planning with one agent and building with another has not been tried live.
+**Status:** done. Planning with one agent and building with another has not been tried live.
 
 **What it does:** a "plan first" switch in the composer, then **Implement**, optionally in a new thread or
 with another model. In one vendor study, people approved 97% of permission prompts but rejected 39% of
@@ -390,7 +436,7 @@ while planning, and label it "requested" where it does not.
 
 ### 3.12 Cost per thread and project
 
-**Status:** built. [Guide](docs/user/usage.md).
+**Status:** done. [Guide](docs/user/usage.md).
 
 **What it does:** shows estimated cost beside the thread's context meter, with totals by project.
 
@@ -401,7 +447,7 @@ Calculate it on the server.
 
 ### 3.13 Approved rules and personal settings
 
-**Status:** built. [Guide](docs/user/rules.md). No evals were run for the new skill texts.
+**Status:** done. [Guide](docs/user/rules.md). No evals were run for the new skill texts.
 
 **What it does:** learns your preferences one rule at a time, with your approval. Research found that
 automatic memory often does not help coding agents.
@@ -421,7 +467,7 @@ Overnight agents must not edit their own rules. Changing instructions Dum-E send
 
 ### 3.14 More task sources
 
-**Status:** GitHub labels and a notes folder are built. Sentry is not.
+**Status:** done for GitHub labels and a notes folder. Sentry is not built.
 
 - **GitHub Issues:** approved tasks by label. Works today through `issues.list`, so 3.7 uses it first.
 - **Markdown or Obsidian folder:** a `step` reads quick ideas from a folder. They still need approval.
