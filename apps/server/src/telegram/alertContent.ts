@@ -70,6 +70,8 @@ export interface AlertRequest {
   readonly command?: string | undefined;
   /** Set only for a question from an agent. */
   readonly questions?: ReadonlyArray<AlertQuestion> | undefined;
+  /** It asks to push a branch and run the hooks of its repository. */
+  readonly pushesWithHooks?: boolean | undefined;
 }
 
 /**
@@ -119,7 +121,12 @@ export const renderRequest = (request: AlertRequest, allowCommands: boolean): Re
       // Nothing of what is shown would be changed or cut on the way out.
       text.length <= MESSAGE_MAX &&
       removeSecrets(text) === text;
-    if (!whole) return { ...none, text: appOnly(request, "An agent asks for permission.") };
+    if (!whole) {
+      const what = request.pushesWithHooks
+        ? "An agent asks to push a branch and run the repository's hooks."
+        : "An agent asks for permission.";
+      return { ...none, text: appOnly(request, what) };
+    }
     return {
       text,
       replyable: false,

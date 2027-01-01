@@ -225,6 +225,7 @@ export const layer = Layer.effect(
           approval?.fullAccessOverride !== undefined,
         kind: found.kind === "user_input" ? "question" : "approval",
         command: approval === undefined ? undefined : wholeCommand(approval.prompt, tool?.input),
+        pushesWithHooks: approval?.pushHooks !== undefined,
         questions: item?.type === "user_input_request" ? item.questions : undefined,
       };
       return alert;
