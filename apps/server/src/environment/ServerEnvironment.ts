@@ -242,6 +242,7 @@ export const make = Effect.gen(function* () {
       nightReport: true,
       projectNotes: true,
       decisionLog: true,
+      turnCost: true,
       vcsBranchStatus: true,
       inlineMessageContext: true,
       requiredWorktreeBootstrap: true,

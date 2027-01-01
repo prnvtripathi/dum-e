@@ -36,6 +36,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
+import { ThreadId } from "@dume/contracts/baseSchemas";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -3315,5 +3316,73 @@ describe("UsageService", () => {
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
         );
       }),
+  );
+});
+
+describe("the price of one thread", () => {
+  const seedTurn = (threadId: string, id: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns ${sql.insert({
+        provider_turn_id: id,
+        thread_id: threadId,
+        provider_thread_id: id,
+        node_id: id,
+        run_attempt_id: null,
+        ordinal: 1,
+        status: "completed",
+        payload_json: encodeUnknownJsonString({
+          model: "claude-fable-5",
+          status: "completed",
+          turnTokenUsage: {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 100,
+            outputTokens: 10,
+          },
+        }),
+      })}`;
+    });
+
+  it.effect("counts only that thread, dates the prices and says when there are none", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      let online = false;
+      const layer = layerService({
+        prefix: "thread-cost",
+        home,
+        settings,
+        ratesResponse: () =>
+          Effect.succeed(
+            online ? Response.json(COPY_RATES) : new Response("offline", { status: 503 }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        yield* seedTurn("mine", "turn-1");
+        yield* seedTurn("other", "turn-2");
+        const service = yield* UsageService.make;
+        const threadId = ThreadId.make("mine");
+
+        const unknown = yield* service.readThreadCost({ threadId });
+        assert.deepInclude(unknown, { usd: null, atLeast: true, pricesFrom: null });
+        assert.deepStrictEqual(unknown.reasons, ["noPrices"]);
+
+        online = true;
+        yield* TestClock.adjust("2 minutes");
+        const priced = yield* service.readThreadCost({ threadId });
+        assert.closeTo(priced.usd!, 100 * 1e-5 + 10 * 5e-5, 1e-12);
+        assert.isNotNull(priced.pricesFrom);
+        assert.isFalse(priced.pricesOld);
+
+        online = false;
+        yield* TestClock.adjust("8 days");
+        assert.isTrue((yield* service.readThreadCost({ threadId })).pricesOld);
+
+        const none = yield* service.readThreadCost({ threadId: ThreadId.make("never-ran") });
+        assert.deepInclude(none, { usd: null, atLeast: false });
+        assert.deepStrictEqual(none.models, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
   );
 });
