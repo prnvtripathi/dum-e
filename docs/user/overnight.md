@@ -1,6 +1,6 @@
 # Overnight tasks
 
-The `overnight` workflow builds up to five small tasks while you are away, one at a time, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It also pushes each combined task's own branch and opens a [pull request](#pull-requests) for it. It merges nothing and leaves your other branches alone: you decide in the morning.
+The `overnight` workflow builds up to twelve small tasks while you are away, up to three at once, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It also pushes each combined task's own branch and opens a [pull request](#pull-requests) for it. It merges nothing and leaves your other branches alone: you decide in the morning.
 
 ## This is not a sandbox
 
@@ -163,6 +163,10 @@ A key found by the secret scan, in a commit, in what a check printed or in a rev
 Each reviewed task is merged into `overnight/<date>` with a merge commit of its own. Setup, that task's checks and the checks of every task already on the branch run on the merged code first, and only then does the branch move. A conflict or a failed check parks the task and leaves the branch as it was. So does finding the branch checked out, or moved by anyone else.
 
 Each merge commit ends with `Dume-Thread: workflow:<id>`, which opens the build thread ([commit links](./source-control.md)). The ID says nothing about you, but it is public once you push.
+
+## Tasks at once
+
+Tasks that need nothing of each other are built together, in groups. The next group starts when the whole group is done. How many start depends on the fuller of the two accounts' 5-hour limits: three under 70%, two from 70%. They are merged into the night's branch one at a time, in order.
 
 ## Pull requests
 

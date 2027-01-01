@@ -715,27 +715,44 @@ it.live("the night's branch moves only from where the night left it", () =>
 
 it.live("the night stops when main moves, here or on the remote", () =>
   Effect.gen(function* () {
-    for (const where of ["here", "on origin"]) {
+    // Under 70% of the 5-hour limit three tasks are under way at once, and from there two.
+    for (const [where, usedPercent, underWay] of [
+      ["here", 10, 3],
+      ["on origin", 75, 2],
+    ] as const) {
       const { root, base, remote } = makeShop();
-      const { result, prompts } = yield* runNight(
+      const quota = Quota.of({
+        check: () =>
+          Effect.succeed({
+            ok: true as const,
+            windows: [{ id: "session", label: "5-hour", kind: "session" as const, usedPercent }],
+          }),
+      });
+      let done = false;
+      const { result } = yield* runNight(
         root,
-        [task("one"), task("two")],
+        [task("one"), task("two"), task("three"), task("four")],
         ({ review }) => {
           if (!review) return { files: { a: "a" } };
+          if (done) return passes;
+          done = true;
           const moved = git(root, "commit-tree", "-p", base, "-m", "theirs", `${base}^{tree}`);
           if (where === "here") git(root, "update-ref", "refs/heads/main", moved);
           else git(root, "push", "--quiet", remote, `${moved}:refs/heads/main`);
           // A push also moves what was last fetched, which the night does not look at.
           return passes;
         },
+        { quota },
       );
-      assert.deepStrictEqual(statuses(result), ["parked", "not_run"]);
+      assert.deepStrictEqual(statuses(result), [
+        ...Array<string>(underWay).fill("parked"),
+        ...Array<string>(4 - underWay).fill("not_run"),
+      ]);
       assert.equal(result.main.unchanged, "moved");
       assert.include(result.main.detail, `main moved ${where}, from ${base}`);
       assert.include(result.tasks[0]!.reason, "The night stopped");
       assert.equal(result.commit, undefined);
       assert.equal(git(root, "for-each-ref", "refs/heads/overnight/"), "");
-      assert.equal(prompts.length, 2);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -964,11 +981,12 @@ it.live("a task gets no turn without quota, and a distant reset ends the night",
           asked++;
           // Before asking and for the week's starting point, once for each model.
           if (asked <= 4) return room.check(options);
+          // Then how many may start, and the first gate.
           const resetsAt = "2099-01-01T00:00:00.000Z";
           return Effect.succeed({
             ok: false as const,
-            reason: asked === 5 ? "Could not read the limits." : "The weekly limit is used up.",
-            ...(asked === 5 ? {} : { resetsAt }),
+            reason: asked <= 6 ? "Could not read the limits." : "The weekly limit is used up.",
+            ...(asked <= 6 ? {} : { resetsAt }),
           });
         }),
     });

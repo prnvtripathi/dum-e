@@ -40,7 +40,7 @@ Five to ten questions in all, two or three at a time, each answerable in a sente
 
 ## 3. Agree on one page
 
-Show the goal, the non-goals and at most five small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange` and `needs`. Correct it until the user agrees.
+Show the goal, the non-goals and at most twelve small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange` and `needs`. Correct it until the user agrees.
 
 ### Write each task's `text`
 
