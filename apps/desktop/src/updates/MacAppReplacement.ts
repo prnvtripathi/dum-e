@@ -33,7 +33,7 @@ import macSwapScript from "./macSwap.sh?raw";
 
 const WORK_FOLDER = ".dume-update";
 const GIB = 1024 ** 3;
-const APP_BACKUP_NAME = /^app-.+-(\d+)$/;
+const APP_BACKUP_NAME = /^app-(.+)-(\d+)$/;
 const APP_BACKUPS_KEPT = 2;
 const QUIT_WAIT_SECONDS = "60";
 const START_WAIT_SECONDS = "30";
@@ -317,13 +317,18 @@ export const make = Effect.gen(function* () {
         backupDir: path.join(backups, `app-${environment.appVersion}-${now}`),
       });
       // The background service keeps its own backups in this folder.
-      const old = (await NodeFSP.readdir(backups))
+      const taken = (await NodeFSP.readdir(backups))
         .flatMap((name) => {
-          const takenAt = APP_BACKUP_NAME.exec(name)?.[1];
-          return takenAt === undefined ? [] : [{ name, takenAt: Number(takenAt) }];
+          const [, version, takenAt] = APP_BACKUP_NAME.exec(name) ?? [];
+          return version === undefined ? [] : [{ name, version, takenAt: Number(takenAt) }];
         })
-        .sort((left, right) => right.takenAt - left.takenAt)
-        .slice(APP_BACKUPS_KEPT);
+        .sort((left, right) => right.takenAt - left.takenAt);
+      // One per version, so repeated tries keep the copy that fits the kept old app.
+      const newest = taken.filter(
+        ({ version }, index) => taken.findIndex((other) => other.version === version) === index,
+      );
+      const kept = new Set(newest.slice(0, APP_BACKUPS_KEPT));
+      const old = taken.filter((backup) => !kept.has(backup));
       for (const { name } of old) {
         await NodeFSP.rm(path.join(backups, name), { recursive: true, force: true }).catch(
           () => undefined,

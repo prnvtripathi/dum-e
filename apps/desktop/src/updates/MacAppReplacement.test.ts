@@ -275,14 +275,15 @@ describe("MacAppReplacement", () => {
       yield* Effect.promise(async () => {
         await NodeFSP.mkdir(NodePath.join(home, "userdata"), { recursive: true });
         await NodeFSP.writeFile(NodePath.join(home, "userdata/statev2.sqlite"), "my threads");
-        for (const name of ["app-1.0.0-1000", "app-1.0.9-2000", "update-1"]) {
+        for (const name of ["app-1.0.0-1000", "app-1.0.9-2000", "app-1.1.0-3000", "update-1"]) {
           await NodeFSP.mkdir(NodePath.join(backups, name), { recursive: true });
         }
       });
       yield* replacement.backupDatabase;
 
       const kept = yield* Effect.promise(() => NodeFSP.readdir(backups));
-      const newest = kept.find((name) => name.startsWith("app-1.1.0-"));
+      // An earlier try from this version must not push out the copy the kept old app needs.
+      const newest = kept.find((name) => name.startsWith("app-1.1.0-") && !name.endsWith("-3000"));
       assert.sameMembers(kept, ["app-1.0.9-2000", "update-1", newest]);
       assert.equal(
         yield* Effect.promise(() =>

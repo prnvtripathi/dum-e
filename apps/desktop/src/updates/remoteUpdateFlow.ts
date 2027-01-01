@@ -44,7 +44,7 @@ export function notAppliedInstallReason(state: DesktopUpdateState): string {
   const advice =
     state.notAppliedReason === undefined
       ? "Retry it from the desktop app there."
-      : m(macSwapFailureText[state.notAppliedReason]);
+      : `${m(macSwapFailureText[state.notAppliedReason])} To try again, update from the app on that machine.`;
   return `Update ${state.notAppliedVersion} did not apply on this machine. ${advice}`;
 }
 

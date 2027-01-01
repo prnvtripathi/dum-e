@@ -12,6 +12,51 @@ Click the **Update** button at the bottom of the sidebar (web or desktop) to upd
 - Confirmation dialogs show which machines are skipped (offline, manual-only, or already refused by the server's own check) and how many active threads will pause/resume.
 - Choose **Later** on the desktop restart countdown to restart when ready.
 
+## Update the Mac app
+
+**Update** works on a Mac from version 1.1.1. Dum-E downloads the new version from this project's GitHub releases, checks it, and waits for your click. It then quits, replaces itself in the same place, and opens again. Keep using **Dum-E (Beta)** from where it is now.
+
+If agents or a workflow are running, the sidebar button says **On hold** and Dum-E does not restart by itself, even overnight. Click it to choose **Restart now** or **Later**.
+
+If the new version does not start, Dum-E puts the old one back, opens it, and says why. This can take about half a minute.
+
+You can also start the update from another device. That device warns you about running threads, and the Mac restarts as soon as the download is checked. After a failed update, try again on the Mac itself.
+
+### When Dum-E can't replace itself
+
+Dum-E tells you the reason and offers the download instead. It never asks for an administrator password.
+
+| Reason                                 | What to do                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| It is running from the `.dmg`          | Drag Dum-E to Applications and open it from there.                                   |
+| macOS opened it from a temporary place | Quit, move Dum-E to Applications in Finder, and open it again.                       |
+| You can't change files in its folder   | Download the new `.dmg` and replace the app, or move Dum-E to a folder you can edit. |
+
+macOS may ask whether Dum-E can change or manage apps. Allow it, or download the `.dmg` instead. If macOS blocks the new version, use **System Settings → Privacy & Security → Open Anyway**.
+
+### Go back to the previous version
+
+Dum-E keeps the previous app, and copies the database before each update. It keeps the newest copy for each of the last two versions.
+
+1. Quit Dum-E.
+2. Put the old app back. This keeps the new one beside it as `Dum-E (new).app`:
+   ```sh
+   cd /Applications
+   mv "Dum-E (Beta).app" "Dum-E (new).app"
+   mv .dume-update/previous "Dum-E (Beta).app"
+   ```
+3. Open Dum-E. If it works, stop here.
+4. An older version may refuse a database that a newer one upgraded. If it does, quit, and restore the copy made before the update. **You lose everything you did after the update.** The copies are in `~/.dume/runtime/db-backup`, named after the version they came from:
+   ```sh
+   cd ~/.dume
+   mkdir -m 700 db-after-update && mv userdata/statev2.sqlite* db-after-update/
+   cp runtime/db-backup/app-<version>-<number>/database userdata/statev2.sqlite
+   cp runtime/db-backup/app-<version>-<number>/database-wal userdata/statev2.sqlite-wal
+   ```
+   Skip the last command if the copy has no `database-wal`.
+
+If an update fails, `~/.dume/runtime/mac-update/log` says at which step.
+
 ## Switch between Stable and Nightly
 
 In the desktop app, change **Settings → About → Update track** to switch connected machines together.
