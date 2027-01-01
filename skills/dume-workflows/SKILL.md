@@ -168,6 +168,7 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `environment`     | New thread | Linked environment id (`dume environment list`). Folder paths not yet registered there are registered automatically.                                |
 | `issue`           | Local only | `Issue` or `{ project, url }`. Links the thread to that issue (not applied in linked environments).                                                 |
 | `timeout`         | All        | Time limit for each attempt (e.g. `"2 hours"`); an automatic retry or a resume starts a new one. Past it, the turn is stopped and the step fails.   |
+| `deadline`        | All        | Absolute end in ms, as `Date.now()` gives. Caps every turn, retry and wait; no turn starts after it.                                                |
 | `quiet`           | All        | Idle grace period (e.g. `"45 minutes"`) for agents that wait across turns before submitting `returns`.                                              |
 | `limitWaits`      | All        | Usage limits to wait out before giving up: 3 for `agent`, 0 for `agent.try`. See Usage limits below.                                                |
 

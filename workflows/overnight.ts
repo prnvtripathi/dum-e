@@ -876,6 +876,7 @@ const runTask = Effect.fnUntraced(function* (
     const built = yield* agent.try(rounds === 0 ? `build-${number}` : `fix-${suffix}`, {
       returns: Built,
       timeout: turnMs(room.now!),
+      deadline: nightEnd,
       limitWaits: 3,
       ...(thread === undefined
         ? {
@@ -960,6 +961,7 @@ const runTask = Effect.fnUntraced(function* (
       workspace: { type: "worktree", baseRef: commit, branch: reading },
       runtimeMode: "auto",
       timeout: turnMs(reviewing.now!),
+      deadline: nightEnd,
       limitWaits: 3,
     });
     if (review.thread !== undefined) threads.add(review.thread.threadId);
