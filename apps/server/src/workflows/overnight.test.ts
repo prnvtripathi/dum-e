@@ -991,6 +991,43 @@ it.live("a check that leaves read-only folders behind keeps its verdict", () =>
   }),
 );
 
+it.live("a worktree Git cannot read parks that task, and the night goes on", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const inner = builders([], writes({ one: { a: "a" }, two: { b: "b" } }));
+    let broken = false;
+    const agents = WorkflowAgents.of({
+      ...inner,
+      start: (turn) =>
+        inner.start(turn).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (broken) return;
+              broken = true;
+              const tree = worktreeOn(root, taskBranch(root).split("\n")[0]!);
+              const index = git(tree, "rev-parse", "--git-path", "index");
+              NodeFS.writeFileSync(NodePath.resolve(tree, index), "not an index");
+            }),
+          ),
+        ),
+    });
+    const workflows = yield* startRuntime(agents);
+    const { runId } = yield* workflows.start("overnight", input(root, [task("one"), task("two")]), {
+      idempotencyKey: "unreadable",
+    });
+    yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
+    yield* workflows.answer(runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+    const done = yield* workflows.waitFor(
+      runId,
+      (run) => run.status === "completed" || run.status === "paused",
+    );
+    assert.equal(done.status, "completed", done.detail ?? "");
+    const result = done.result as unknown as Ran;
+    assert.deepStrictEqual(statuses(result), ["parked", "combined"]);
+    assert.include(result.tasks[0]!.reason, "status");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("a signal from outside is not a verdict on a check", () =>
   Effect.gen(function* () {
     const { root, base } = makeRepo("shop");

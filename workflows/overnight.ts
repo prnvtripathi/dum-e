@@ -692,8 +692,17 @@ const roomFor = Effect.fnUntraced(function* (
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
           return { now: Date.now(), ok: false, reason: allowed.reason };
         }
-        const dirt = yield* and;
-        return { now: Date.now(), ok: true, dirt };
+        // Unreadable files park this task: failing the step would pause the whole night.
+        return yield* and.pipe(
+          Effect.match({
+            onSuccess: (dirt) => ({ now: Date.now(), ok: true, dirt }),
+            onFailure: (error) => ({
+              now: Date.now(),
+              ok: false,
+              reason: cut(error.message, 2_000),
+            }),
+          }),
+        );
       }),
     );
     if (gate.now >= nightEnd) {
