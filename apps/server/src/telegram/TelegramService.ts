@@ -85,13 +85,24 @@ const Action = Schema.Literals(["stop", "status"]);
 type Action = typeof Action.Type;
 const decodeAction = Schema.decodeUnknownOption(Action);
 
-const Answer = Schema.Literals(["accept", "decline", "option", "send-reply"]);
+const Answer = Schema.Literals([
+  "accept",
+  "decline",
+  "option",
+  "toggle",
+  "done",
+  "skip",
+  "send-reply",
+]);
 const decodeAnswer = Schema.decodeUnknownOption(Answer);
 
 const CONFIRM: Record<typeof Answer.Type, string> = {
   accept: "Allow once",
   decline: "Deny",
   option: "Send the answer",
+  toggle: "Choose",
+  done: "Send the answer",
+  skip: "Skip",
   "send-reply": "Send the reply",
 };
 
@@ -186,7 +197,7 @@ interface Outgoing {
   readonly text: string;
   readonly buttons?: ReadonlyArray<TelegramApi.TelegramButton> | undefined;
   readonly silent?: boolean | undefined;
-  /** Replaces this message and takes its buttons away. */
+  /** Replaces this message and its buttons. */
   readonly editMessageId?: number | undefined;
   /** The alerts this message tells of. */
   readonly alertKeys?: ReadonlyArray<string> | undefined;
@@ -325,6 +336,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
                   chatId: outgoing.chatId,
                   messageId: outgoing.editMessageId,
                   text: outgoing.text,
+                  buttons: outgoing.buttons,
                 })
                 .pipe(Effect.as(undefined)),
         );
@@ -428,8 +440,20 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
           ),
         ),
       ),
-    edit: (editMessageId, text) =>
-      toPaired((connectionId, chatId) => send({ connectionId, chatId, text, editMessageId })),
+    edit: (editMessageId, text, tapped) =>
+      toPaired((connectionId, chatId) =>
+        Effect.gen(function* () {
+          const saved = tapped === undefined ? [] : yield* store.alertButtons(tapped.alertKey);
+          // The same buttons, so a tap made before this arrives still counts.
+          const buttons = tapped?.buttons?.flatMap(({ text, action, value }) => {
+            const button = saved.find(
+              (candidate) => candidate.action === action && candidate.value === (value ?? null),
+            );
+            return button === undefined ? [] : [{ text, data: button.buttonId }];
+          });
+          yield* send({ connectionId, chatId, text, editMessageId, buttons });
+        }).pipe(Effect.orDie),
+      ),
   });
 
   const isListening = Effect.gen(function* () {
@@ -606,13 +630,17 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         if (reply === undefined || current.alertKey === null) {
           return yield* answer("This button no longer works.");
         }
-        if (!(yield* allowed)) return yield* answer("Too many requests. Wait a minute.");
+        // A tick sends nothing yet, so it is never too many or too old.
+        const tick = reply === "toggle";
+        if (!tick && !(yield* allowed)) {
+          return yield* answer("Too many requests. Wait a minute.");
+        }
         const input = {
           alertKey: current.alertKey,
           action: reply,
           value: current.value ?? undefined,
         };
-        if (stale) {
+        if (stale && !tick) {
           yield* store.endButtons(current.groupId);
           yield* ask(
             from,

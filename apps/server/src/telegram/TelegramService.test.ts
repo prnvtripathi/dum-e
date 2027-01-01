@@ -55,6 +55,7 @@ import {
 } from "./TelegramThreadWorld.ts";
 import {
   type AlertRequest,
+  type WorkflowAsk,
   isQuiet,
   localTime,
   renderRequest,
@@ -125,7 +126,7 @@ const makeWorld = () => ({
     requestId: string;
     commandId: string;
     decision?: string | undefined;
-    answers?: Readonly<Record<string, string>> | undefined;
+    answers?: Readonly<Record<string, string | ReadonlyArray<string>>> | undefined;
     actor: string;
   }>,
   inUse: false,
@@ -165,6 +166,8 @@ const makeWorld = () => ({
   /** The folder the night's settings name for the project, and what was saved in it. */
   notesFolder: undefined as string | undefined,
   notes: [] as Array<string>,
+  workflowQuestions: [] as Array<WorkflowAsk>,
+  workflowAnswers: [] as Array<{ runId: string; name: string; choice: string }>,
   /** Holds every answer to a request until it resolves, as a slow action would. */
   hold: undefined as Deferred.Deferred<void> | undefined,
 });
@@ -240,7 +243,14 @@ const fakeWorld = (world: World) =>
         : { runId: world.night.runId, status: "completed", ended: true },
     ),
     nightReport: Effect.sync(() => world.night),
-    workflowQuestions: Effect.succeed([]),
+    workflowQuestions: Effect.sync(() => [...world.workflowQuestions]),
+    answerWorkflow: ({ runId, name, choice }) =>
+      Effect.sync(() => {
+        world.workflowAnswers.push({ runId, name, choice });
+        world.workflowQuestions = world.workflowQuestions.filter(
+          (asked) => asked.runId !== runId || asked.name !== name,
+        );
+      }),
     quota: Effect.succeed([]),
     clientInUse: Effect.sync(() => world.inUse),
     milestones: Effect.succeed(Stream.never),
@@ -1106,6 +1116,249 @@ it.live("answers a question by a reply to that message, asking first when it is 
       const confirm = fake.sent.at(-1)!.buttons[0]!;
       yield* deliver(context, () => fake.tap(ME, confirm.data));
       assert.deepEqual(world.responses[0]?.answers, { q1: "From Telegram: Postgres" });
+    }),
+  ),
+);
+
+const option = (label: string) => ({ label, description: `Use ${label}` });
+const parts: AlertRequest = {
+  ...question,
+  questions: [
+    { id: "q1", question: "Which database?", options: [option("SQLite"), option("Postgres")] },
+    {
+      id: "q2",
+      question: "Which browsers?",
+      options: [option("Chrome"), option("Firefox"), option("Safari")],
+      multiSelect: true,
+      minSelections: 2,
+    },
+    { id: "q3", question: "What should it be called?", options: [] },
+  ],
+};
+/** Taps the button whose text ends with `label`, on the newest message or its newest edit. */
+const press = (context: Effect.Success<typeof alerting>, label: string) =>
+  Effect.gen(function* () {
+    const { fake } = context;
+    const message = fake.sent.at(-1)!;
+    const shown = fake.edits.findLast((edit) => edit.messageId === message.messageId) ?? message;
+    const button = shown.buttons.find((candidate) => candidate.text.endsWith(label));
+    assert.isDefined(button, `${label} in ${describeValue(shown.buttons)}`);
+    yield* deliver(context, () => fake.tap(ME, button!.data));
+    return fake.answers.at(-1);
+  });
+const shownButtons = ({ fake }: Effect.Success<typeof alerting>) =>
+  (
+    fake.edits.findLast((edit) => edit.messageId === fake.sent.at(-1)!.messageId) ??
+    fake.sent.at(-1)!
+  ).buttons.map((button) => button.text);
+
+it.live("asks a question's parts one after another and sends the answers together", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", parts);
+      yield* service.look;
+      assert.include(fake.sent[1]!.text, "1 of 3");
+      assert.include(fake.sent[1]!.text, "Which database?");
+      assert.notInclude(fake.sent[1]!.text, "Which browsers?");
+      yield* press(context, "Postgres");
+      assert.include(fake.edits.at(-1)!.text, "Answered from Telegram.");
+
+      assert.include(fake.sent[2]!.text, "2 of 3");
+      assert.deepEqual(shownButtons(context), ["1. Chrome", "2. Firefox", "3. Safari", "Done"]);
+      yield* press(context, "Safari");
+      assert.deepEqual(shownButtons(context), ["1. Chrome", "2. Firefox", "✓ 3. Safari", "Done"]);
+      // One is too few.
+      assert.equal(yield* press(context, "Done"), "Choose at least 2.");
+      yield* press(context, "Chrome");
+      yield* press(context, "Firefox");
+      yield* press(context, "Firefox");
+      assert.deepEqual(shownButtons(context), ["✓ 1. Chrome", "2. Firefox", "✓ 3. Safari", "Done"]);
+      yield* press(context, "Done");
+      assert.lengthOf(world.responses, 0);
+
+      const last = fake.sent[3]!;
+      assert.include(last.text, "3 of 3");
+      yield* deliver(context, () => fake.reply(ME, last.messageId, "Cart 2"));
+      assert.deepEqual(
+        world.responses.map(({ answers }) => answers),
+        [{ q1: "Postgres", q2: ["Chrome", "Safari"], q3: "From Telegram: Cart 2" }],
+      );
+      yield* service.look;
+      assert.lengthOf(
+        fake.sent.filter((message) => message.text.includes("of 3")),
+        3,
+      );
+    }),
+  ),
+);
+
+it.live("goes on with a question's next part after a restart", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", parts);
+      yield* service.look;
+      yield* press(context, "SQLite");
+      yield* press(context, "Chrome");
+      yield* press(context, "Safari");
+      // The server ends before the third part leaves.
+      fake.fault("sendMessage", { kind: "hang" });
+      const done = fake.sent.at(-1)!.buttons.at(-1)!;
+      const asked = fake.requested("sendMessage");
+      fake.tap(ME, done.data);
+      yield* wait(() => asked);
+      yield* context.crash;
+      fake.fault("sendMessage", undefined);
+
+      const second = yield* context.boot;
+      yield* second.look;
+      const last = fake.sent.at(-1)!;
+      assert.include(last.text, "3 of 3");
+      yield* deliver({ fake, service: second }, () => fake.reply(ME, last.messageId, "Cart"));
+      assert.deepEqual(world.responses[0]?.answers, {
+        q1: "SQLite",
+        q2: ["Chrome", "Safari"],
+        q3: "From Telegram: Cart",
+      });
+    }),
+  ),
+);
+
+it.live("drops the answers so far when the question was answered in the app", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", parts);
+      yield* service.look;
+      yield* press(context, "SQLite");
+      world.requests.set("r1", { ...parts, pending: false });
+      assert.equal(yield* press(context, "Chrome"), "That was already answered.");
+      yield* service.look;
+      assert.include(fake.edits.at(-1)!.text, "No longer waiting.");
+      assert.lengthOf(world.responses, 0);
+      assert.lengthOf(fake.sent, 3);
+    }),
+  ),
+);
+
+it.live("lets an optional part be skipped, and keeps a Full access thread in the app", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const [first, second] = parts.questions!;
+      world.requests.set("r1", {
+        ...parts,
+        questions: [{ ...first!, required: false }, second!],
+      });
+      yield* service.look;
+      yield* press(context, "Skip");
+      yield* press(context, "Chrome");
+      yield* press(context, "Firefox");
+      yield* press(context, "Done");
+      assert.deepEqual(world.responses[0]?.answers, { q2: ["Chrome", "Firefox"] });
+      world.requests.set("r2", { ...parts, fullAccess: true });
+      yield* service.look;
+      assert.include(fake.sent.at(-1)!.text, "Answer this in the app.");
+      assert.lengthOf(fake.sent.at(-1)!.buttons, 0);
+    }),
+  ),
+);
+
+const deploy: WorkflowAsk = {
+  runId: "run1",
+  name: "deploy-1",
+  threadId: "t1",
+  askedAt: "2026-12-01T10:00:00.000Z",
+  request: {
+    title: "Deploy the shop?",
+    choices: ["Deploy", "Wait"],
+    choiceDetails: [{ value: "Wait", description: "Ask again tomorrow" }],
+    data: { body: "Three changes since Monday." },
+  },
+};
+const atWork: ThreadState = {
+  projectId: "p1",
+  title: "Fix the cart",
+  fullAccess: false,
+  running: false,
+  paused: false,
+  waiting: false,
+  failed: false,
+  nightTask: false,
+};
+
+it.live("answers a workflow's question from its choices", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.threads.set("t1", { projectId: "p1", title: "Fix the cart" });
+      world.threads.set("t2", { projectId: "p2", title: "Hidden" });
+      world.states.set("t1", atWork);
+      world.states.set("t2", { ...atWork, projectId: "p2" });
+      world.workflowQuestions = [deploy, { ...deploy, runId: "run2", threadId: "t2" }];
+      yield* service.look;
+      yield* service.look;
+      assert.lengthOf(fake.sent, 2);
+      for (const shown of ["Deploy the shop?", "Three changes since Monday.", "Ask again tomorrow"])
+        assert.include(fake.sent[1]!.text, shown);
+      yield* press(context, "Wait");
+      assert.deepEqual(world.workflowAnswers, [
+        { runId: "run1", name: "deploy-1", choice: "Wait" },
+      ]);
+      assert.include(fake.edits.at(-1)!.text, "Answered from Telegram.");
+
+      // Answered in the app, then asked again under the same name.
+      world.workflowQuestions = [{ ...deploy, runId: "run3" }];
+      yield* service.look;
+      world.workflowQuestions = [{ ...deploy, runId: "run3", askedAt: "2026-12-02T10:00:00.000Z" }];
+      assert.equal(yield* press(context, "Deploy"), "That was already answered.");
+      assert.lengthOf(world.workflowAnswers, 1);
+    }),
+  ),
+);
+
+it.live("leaves a workflow's question to the app when Telegram cannot answer it", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.threads.set("t1", { projectId: "p1", title: "Fix the cart" });
+      world.states.set("t1", atWork);
+      const inApp = Effect.fnUntraced(function* (asked: Partial<WorkflowAsk>) {
+        world.workflowQuestions = [{ ...deploy, runId: `run${fake.sent.length}`, ...asked }];
+        yield* service.look;
+        assert.include(fake.sent.at(-1)!.text, "Answer this in the app.");
+        assert.lengthOf(fake.sent.at(-1)!.buttons, 0);
+      });
+      // It needs a reason, as the questions do that only a person in the app may answer.
+      yield* inApp({
+        request: {
+          title: "Add a rule?",
+          choices: ["Add", "Edit"],
+          choiceDetails: [{ value: "Edit", requireReason: true }],
+        },
+      });
+      yield* inApp({
+        request: { title: "Long", choices: ["A"], data: { body: "x".repeat(4_000) } },
+      });
+      yield* inApp({ request: { title: "Hidden\u202e", choices: ["A"] } });
+      yield* inApp({ request: "odd" });
+      world.states.set("t1", { ...atWork, fullAccess: true });
+      yield* inApp({});
+      world.states.set("t1", atWork);
+      yield* service.updateSettings({ allowCommands: false });
+      yield* inApp({});
+      // The night's Start is told from its report alone.
+      const before = fake.sent.length;
+      world.workflowQuestions = [{ ...deploy, runId: "night", name: "start-1" }];
+      yield* service.look;
+      assert.lengthOf(fake.sent, before);
     }),
   ),
 );

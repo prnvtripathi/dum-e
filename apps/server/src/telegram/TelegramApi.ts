@@ -122,10 +122,15 @@ export class TelegramApi extends Context.Service<
         readonly silent?: boolean | undefined;
       },
     ) => Effect.Effect<{ readonly message_id: number }, TelegramApiError>;
-    /** Replaces the text and takes the buttons away. */
+    /** Replaces the text and the buttons. Without `buttons`, none are left. */
     readonly editMessageText: (
       token: string,
-      input: { readonly chatId: number; readonly messageId: number; readonly text: string },
+      input: {
+        readonly chatId: number;
+        readonly messageId: number;
+        readonly text: string;
+        readonly buttons?: ReadonlyArray<TelegramButton> | undefined;
+      },
     ) => Effect.Effect<void, TelegramApiError>;
     readonly answerCallbackQuery: (
       token: string,
@@ -133,6 +138,16 @@ export class TelegramApi extends Context.Service<
     ) => Effect.Effect<void, TelegramApiError>;
   }
 >()("dume/telegram/TelegramApi") {}
+
+const keyboard = (buttons: ReadonlyArray<TelegramButton> | undefined) =>
+  buttons === undefined
+    ? {}
+    : {
+        reply_markup: {
+          // One to a row, so a long choice can be read.
+          inline_keyboard: buttons.map(({ text, data }) => [{ text, callback_data: data }]),
+        },
+      };
 
 export const make = Effect.fnUntraced(function* (
   baseUrl: string | undefined,
@@ -215,16 +230,7 @@ export const make = Effect.fnUntraced(function* (
           text: input.text,
           link_preview_options: { is_disabled: true },
           ...(input.silent === true ? { disable_notification: true } : {}),
-          ...(input.buttons === undefined
-            ? {}
-            : {
-                reply_markup: {
-                  // One to a row, so a long choice can be read.
-                  inline_keyboard: input.buttons.map(({ text, data }) => [
-                    { text, callback_data: data },
-                  ]),
-                },
-              }),
+          ...keyboard(input.buttons),
         },
         decodeSent,
       ),
@@ -238,6 +244,7 @@ export const make = Effect.fnUntraced(function* (
           message_id: input.messageId,
           text: input.text,
           link_preview_options: { is_disabled: true },
+          ...keyboard(input.buttons),
         },
         ignore,
       ),

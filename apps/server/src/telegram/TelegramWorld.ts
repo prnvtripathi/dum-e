@@ -44,7 +44,13 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as NightReportReader from "../workflows/NightReport.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { type AlertRequest, localTime, oneLine, wholeCommand } from "./alertContent.ts";
+import {
+  type AlertRequest,
+  localTime,
+  oneLine,
+  type WorkflowAsk,
+  wholeCommand,
+} from "./alertContent.ts";
 import * as TelegramNotes from "./TelegramNotes.ts";
 import { startMode } from "./TelegramStarts.ts";
 
@@ -84,7 +90,7 @@ export class TelegramWorld extends Context.Service<
       readonly requestId: string;
       readonly commandId: string;
       readonly decision?: "accept" | "decline" | undefined;
-      readonly answers?: Readonly<Record<string, string>> | undefined;
+      readonly answers?: Readonly<Record<string, string | ReadonlyArray<string>>> | undefined;
     }) => Effect.Effect<void, TelegramError>;
     readonly thread: (
       threadId: string,
@@ -95,9 +101,13 @@ export class TelegramWorld extends Context.Service<
     >;
     readonly nightReport: Effect.Effect<NightReport | null>;
     /** Open workflow questions that name a thread. */
-    readonly workflowQuestions: Effect.Effect<
-      ReadonlyArray<{ readonly runId: string; readonly name: string; readonly threadId: string }>
-    >;
+    readonly workflowQuestions: Effect.Effect<ReadonlyArray<WorkflowAsk>>;
+    /** One of its choices, as the app sends it. Carries no session, so it never passes for the app. */
+    readonly answerWorkflow: (input: {
+      readonly runId: string;
+      readonly name: string;
+      readonly choice: string;
+    }) => Effect.Effect<void, TelegramError>;
     readonly quota: Effect.Effect<
       ReadonlyArray<{ readonly key: string; readonly line: string; readonly usedPercent: number }>
     >;
@@ -542,11 +552,18 @@ export const layer = Layer.effect(
                     runId: question.runId,
                     name: question.name,
                     threadId: question.thread.threadId,
+                    askedAt: question.askedAt,
+                    request: question.request,
                   },
                 ],
           ),
         ),
         Effect.orElseSucceed(() => []),
+      ),
+      answerWorkflow: Effect.fn("TelegramWorld.answerWorkflow")(({ runId, name, choice }) =>
+        workflows
+          .answer(runId, name, { choice }, Effect.succeed({ label: "Telegram" }))
+          .pipe(Effect.mapError((error) => new TelegramError({ message: error.message }))),
       ),
       quota: providers.getProviders.pipe(
         Effect.map((all) =>

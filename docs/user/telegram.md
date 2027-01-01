@@ -81,13 +81,16 @@ as soon as you write to the bot.
 
 ## Answering
 
-- **A question** with one part: press a choice, or reply to that message in your own words.
+- **A question**: press a choice, or reply to that message in your own words. Where several choices may fit, tap each
+  one and then **Done**. A question with several parts comes as one message after another, and the agent gets your
+  answers together after the last. Parts you answered here are not filled in if you go on in the app.
+- **A workflow's question** that fits the message: press a choice. This needs **Allow requests from Telegram**.
 - **A permission request** to run a command, change files or use an MCP tool: **Allow once** or **Deny**, when the whole
   command, diff or tool input fits the message. A longer change lists its files and their line counts.
   Turn off **Allow requests from Telegram** to leave only **Deny**. This works for Claude and Codex.
-- Everything else says to answer in the app: notebook edits, forms and web pages from an MCP server, questions with several
-  parts, secret cards, Dum-E's push requests, workflow questions, a night's Start, any thread with Full access, and
-  anything that holds something like a key or characters you would not see.
+- Everything else says to answer in the app: notebook edits, forms and web pages from an MCP server, secret cards,
+  Dum-E's push requests, a night's Start, a workflow's question with a choice that needs a reason, any thread with Full
+  access, and anything that holds something like a key or characters you would not see.
 
 Buttons work once, for 12 hours, and stop working when the request is answered in the app. A reply more than 5 minutes
 old is not sent until you confirm it. Answers appear in the [decision log](./decision-log.md) as Telegram.
@@ -114,9 +117,10 @@ scan finds something.
 
 ## What Telegram can see
 
-Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command, file changes
-or tool input of a permission request with its folder, a night's task titles and summary, and the text of a plan. Before text leaves, Dum-E removes keys
-of common shapes. It cannot recognise a plain password, and a quoted line of code can get through.
+Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command,
+file changes or tool input of a permission request with its folder, a night's task titles and summary, and the text of a
+plan. Before text leaves, Dum-E removes keys of common shapes. It cannot recognise a plain password, and a quoted line of
+code can get through.
 
 ## Disconnect
 

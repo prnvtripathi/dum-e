@@ -13,6 +13,12 @@ export interface FakeSent {
   readonly silent: boolean;
 }
 
+export interface FakeEdit {
+  readonly messageId: number;
+  readonly text: string;
+  readonly buttons: FakeSent["buttons"];
+}
+
 /** What the next call to a method does instead of answering. */
 export type FakeFault =
   | { readonly kind: "refuse"; readonly code: number; readonly retryAfter?: number }
@@ -20,6 +26,16 @@ export type FakeFault =
   | { readonly kind: "drop" }
   | { readonly kind: "hang" }
   | { readonly kind: "redirect"; readonly to: string };
+
+const buttonsOf = (body: Json): FakeSent["buttons"] => {
+  const markup = body.reply_markup as
+    | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+    | undefined;
+  return (markup?.inline_keyboard.flat() ?? []).map((button) => ({
+    text: button.text,
+    data: button.callback_data,
+  }));
+};
 
 export interface FakeTelegram {
   readonly url: string;
@@ -35,7 +51,7 @@ export interface FakeTelegram {
   tap: (from: number, data: string, extra?: Json) => number;
   /** A message sent as a reply to `messageId`. */
   reply: (from: number, messageId: number, text: string, extra?: Json) => number;
-  readonly edits: ReadonlyArray<{ readonly messageId: number; readonly text: string }>;
+  readonly edits: ReadonlyArray<FakeEdit>;
   /** The `count`th message sent, once it arrives. */
   nextSent: (count: number) => Promise<FakeSent>;
   /** Resolves once the client asked for updates past `updateId`, so it was dealt with. */
@@ -50,7 +66,7 @@ export const startFakeTelegram = async (
 ): Promise<FakeTelegram> => {
   const sent: Array<FakeSent> = [];
   const answers: Array<string> = [];
-  const edits: Array<{ messageId: number; text: string }> = [];
+  const edits: Array<FakeEdit> = [];
   const requests: Array<{ method: string; body: Json }> = [];
   const updates: Array<Json & { update_id: number }> = [];
   const faults = new Map<string, { fault: FakeFault; times: number }>();
@@ -180,29 +196,26 @@ export const startFakeTelegram = async (
           });
           return;
         }
-        case "sendMessage": {
-          const markup = body.reply_markup as
-            | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-            | undefined;
+        case "sendMessage":
           sent.push({
             messageId: sent.length + 1,
             silent: body.disable_notification === true,
             chatId: Number(body.chat_id),
             text: String(body.text),
-            buttons: (markup?.inline_keyboard.flat() ?? []).map((button) => ({
-              text: button.text,
-              data: button.callback_data,
-            })),
+            buttons: buttonsOf(body),
           });
           wake();
           return ok({ message_id: sent.length });
-        }
         case "answerCallbackQuery":
           answers.push(String(body.text));
           wake();
           return ok(true);
         case "editMessageText":
-          edits.push({ messageId: Number(body.message_id), text: String(body.text) });
+          edits.push({
+            messageId: Number(body.message_id),
+            text: String(body.text),
+            buttons: buttonsOf(body),
+          });
           wake();
           return ok(true);
         default:

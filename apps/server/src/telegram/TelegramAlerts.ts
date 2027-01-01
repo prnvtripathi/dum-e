@@ -5,15 +5,23 @@ import type { TelegramError, TelegramSettings } from "@dume/contracts/telegram";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as SqlError from "effect/sql/SqlError";
 
 import {
+  type AlertRequest,
   isQuiet,
   oneLine,
   plain,
   renderMorning,
   renderRequest,
   replyAnswer,
+  renderWorkflow,
   requestFingerprint,
+  tickedAnswer,
+  type WorkflowAsk,
+  workflowFingerprint,
 } from "./alertContent.ts";
 import type * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramThreads from "./TelegramThreads.ts";
@@ -37,13 +45,19 @@ export interface AlertMessage {
 export interface AlertTransport {
   /** Queues a message about these alerts, which are already claimed. */
   readonly deliver: (message: AlertMessage, keys: ReadonlyArray<string>) => Effect.Effect<void>;
-  readonly edit: (messageId: number, text: string) => Effect.Effect<void>;
+  /** Without `tapped`, the message's buttons go. */
+  readonly edit: (
+    messageId: number,
+    text: string,
+    /** What the buttons this alert already has should read now. */
+    tapped?: { readonly alertKey: string; readonly buttons: AlertMessage["buttons"] },
+  ) => Effect.Effect<void>;
 }
 
 /** What a tap or a reply asks for, on the alert it was made on. */
 export interface AlertAnswer {
   readonly alertKey: string;
-  readonly action: "accept" | "decline" | "option" | "send-reply";
+  readonly action: "accept" | "decline" | "option" | "toggle" | "done" | "skip" | "send-reply";
   readonly value: string | undefined;
   /** The same for a repeat of the same tap or reply, so it counts once. */
   readonly commandId: string;
@@ -53,10 +67,29 @@ const ANSWERED: Record<AlertAnswer["action"], string> = {
   accept: "Allowed once from Telegram.",
   decline: "Denied from Telegram.",
   option: "Answered from Telegram.",
+  toggle: "Answered from Telegram.",
+  done: "Answered from Telegram.",
+  skip: "Skipped from Telegram.",
   "send-reply": "Answered from Telegram.",
 };
 const GONE = "That was already answered.";
 const IN_APP = "Answer this in the app.";
+const NOT_ALLOWED = "That project is no longer allowed from Telegram.";
+
+/** One alert for each part of a question, so each is sent, kept and answered like any other. */
+const partKey = (requestId: string, part: number) =>
+  part === 0 ? `request:${requestId}` : `request:${requestId}:${part + 1}`;
+const workflowKey = (ask: WorkflowAsk) => `workflow:${ask.runId}:${ask.name}`;
+
+/** An answer to a part. Null for one that was skipped. */
+const PartAnswer = Schema.fromJsonString(
+  Schema.NullOr(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+);
+type PartAnswer = typeof PartAnswer.Type;
+const encodePart = Schema.encodeSync(PartAnswer);
+const decodePart = Schema.decodeUnknownOption(PartAnswer);
+const isGiven = (alert: TelegramStore.TelegramAlertRow | undefined) =>
+  alert !== undefined && alert.open === 0 && alert.answerJson !== null;
 
 interface Candidate {
   readonly key: string;
@@ -128,30 +161,41 @@ export const make = (
     }
   });
 
+  const requestCandidate = Effect.fnUntraced(function* (
+    settings: TelegramSettings,
+    requestId: string,
+    request: AlertRequest,
+    part: number,
+  ) {
+    const rendered = renderRequest(request, settings.allowCommands, part);
+    const answerable = rendered.replyable || rendered.buttons.length > 0;
+    return {
+      key: partKey(requestId, part),
+      threadId: request.threadId,
+      message: {
+        text: rendered.text,
+        buttons: [...rendered.buttons, ...(yield* threads.buttons(request.threadId))],
+      },
+      // Only a message that can be answered from here is followed up.
+      ...(answerable ? { requestId, fingerprint: requestFingerprint(request) } : {}),
+    } satisfies Candidate;
+  });
+
   const requestCandidates = Effect.fnUntraced(function* (
     settings: TelegramSettings,
     projectIds: ReadonlyArray<string>,
   ) {
     const candidates: Array<Candidate> = [];
     for (const open of yield* world.openRequests(projectIds)) {
-      const key = `request:${open.requestId}`;
-      if ((yield* store.alert(key)) !== undefined) continue;
+      // The first part nobody was asked yet, once all before it are answered.
+      let part = 0;
+      let alert = yield* store.alert(partKey(open.requestId, part));
+      while (isGiven(alert)) alert = yield* store.alert(partKey(open.requestId, (part += 1)));
+      if (alert !== undefined) continue;
       const request = yield* world.request(open.threadId, open.requestId);
       if (request === undefined || !request.pending) continue;
-      const rendered = renderRequest(request, settings.allowCommands);
-      const answerable = rendered.replyable || rendered.buttons.length > 0;
-      candidates.push({
-        key,
-        threadId: open.threadId,
-        message: {
-          text: rendered.text,
-          buttons: [...rendered.buttons, ...(yield* threads.buttons(open.threadId))],
-        },
-        // Only a message that can be answered from here is followed up.
-        ...(answerable
-          ? { requestId: open.requestId, fingerprint: requestFingerprint(request) }
-          : {}),
-      });
+      if (part > 0 && part >= (request.questions?.length ?? 0)) continue;
+      candidates.push(yield* requestCandidate(settings, open.requestId, request, part));
     }
     return candidates;
   });
@@ -215,6 +259,22 @@ export const make = (
     }
   });
 
+  /** A workflow's question as it is sent, or undefined when its project is not one of `allowed`. */
+  const aboutWorkflow = Effect.fnUntraced(function* (
+    asked: WorkflowAsk,
+    allowed: ReadonlyMap<string, AlertProject>,
+  ) {
+    const thread = yield* world.thread(asked.threadId);
+    const project = thread === undefined ? undefined : allowed.get(thread.projectId);
+    if (thread === undefined || project === undefined) return undefined;
+    const state = yield* threadWorld.state(asked.threadId);
+    return renderWorkflow(
+      asked,
+      `${oneLine(project.title)} · ${oneLine(thread.title)}`,
+      (yield* store.settings).allowCommands && state?.fullAccess === false,
+    );
+  });
+
   const workflowCandidates = Effect.fnUntraced(function* (
     projects: ReadonlyMap<string, AlertProject>,
   ) {
@@ -222,14 +282,24 @@ export const make = (
     for (const question of yield* world.workflowQuestions) {
       // The night's Start is told from its report, which knows the project.
       if (question.name.startsWith("start-")) continue;
-      const thread = yield* world.thread(question.threadId);
-      const project = thread === undefined ? undefined : projects.get(thread.projectId);
-      if (thread === undefined || project === undefined) continue;
+      const key = workflowKey(question);
+      if ((yield* store.alert(key)) !== undefined) continue;
+      const rendered = yield* aboutWorkflow(question, projects);
+      if (rendered === undefined) continue;
       candidates.push({
-        key: `workflow:${question.runId}:${question.name}`,
+        key,
         message: {
-          text: `${oneLine(project.title)} · ${oneLine(thread.title)}\nA workflow waits for an answer. ${IN_APP}`,
+          text: rendered.text,
+          buttons: rendered.choices.map((value, index) => ({
+            text: `${index + 1}. ${oneLine(value, 60)}`,
+            action: "option",
+            value,
+          })),
         },
+        // No thread: a reply to this is not an instruction to one.
+        ...(rendered.choices.length === 0
+          ? {}
+          : { requestId: key, fingerprint: workflowFingerprint(question) }),
       });
     }
     return candidates;
@@ -368,12 +438,24 @@ export const make = (
     return candidates;
   });
 
+  /** The question of a workflow an alert is about, while this asking of it is open. */
+  const openWorkflow = (alert: TelegramStore.TelegramAlertRow) =>
+    Effect.map(world.workflowQuestions, (questions) =>
+      questions.find(
+        (asked) =>
+          workflowKey(asked) === alert.key && workflowFingerprint(asked) === alert.fingerprint,
+      ),
+    );
+
   /** Ends the buttons of requests answered or gone somewhere else. */
   const settle = Effect.gen(function* () {
     for (const alert of yield* store.openAlerts) {
-      if (alert.threadId === null || alert.requestId === null || alert.messageId === null) continue;
-      const request = yield* world.request(alert.threadId, alert.requestId);
-      if (request?.pending === true) continue;
+      if (alert.requestId === null || alert.messageId === null) continue;
+      const pending =
+        alert.threadId === null
+          ? (yield* openWorkflow(alert)) !== undefined
+          : (yield* world.request(alert.threadId, alert.requestId))?.pending;
+      if (pending === true) continue;
       yield* store.closeAlert(alert.key);
       yield* store.endAlertButtons(alert.key);
       yield* transport.edit(alert.messageId, `${alert.body}\n\nNo longer waiting.`);
@@ -417,61 +499,146 @@ export const make = (
     if (settings.alertLevel === "everything") yield* send(yield* newsCandidates(projects, ended));
   });
 
+  /** Says on the message how it ended. Closed here, so the next look does not call it answered elsewhere. */
+  const close = Effect.fnUntraced(function* (
+    alert: TelegramStore.TelegramAlertRow,
+    action: AlertAnswer["action"],
+  ) {
+    yield* store.closeAlert(alert.key);
+    yield* store.endAlertButtons(alert.key);
+    if (alert.messageId !== null) {
+      yield* transport.edit(alert.messageId, `${alert.body}\n\n${ANSWERED[action]}`);
+    }
+    return ANSWERED[action];
+  });
+
+  const answerWorkflow = Effect.fnUntraced(function* (
+    alert: TelegramStore.TelegramAlertRow,
+    input: AlertAnswer,
+  ) {
+    const asked = yield* openWorkflow(alert);
+    if (alert.open === 0 || asked === undefined) return GONE;
+    const rendered = yield* aboutWorkflow(asked, yield* allowedProjects(yield* store.settings));
+    if (rendered === undefined) return NOT_ALLOWED;
+    const choice = input.action === "option" ? input.value : undefined;
+    if (choice === undefined || !rendered.choices.includes(choice)) return IN_APP;
+    yield* world.answerWorkflow({ runId: asked.runId, name: asked.name, choice });
+    return yield* close(alert, input.action);
+  });
+
+  /** Keeps the answer to a part, or sends all of them with the last. */
+  const answerPart = Effect.fnUntraced(function* (
+    alert: TelegramStore.TelegramAlertRow,
+    requestId: string,
+    request: AlertRequest,
+    input: AlertAnswer,
+  ) {
+    const settings = yield* store.settings;
+    const questions = request.questions ?? [];
+    const part = questions.findIndex((_, index) => partKey(requestId, index) === alert.key);
+    const question = questions[part];
+    if (question === undefined) return IN_APP;
+    const saved = Option.getOrNull(decodePart(alert.answerJson));
+    const ticked = Array.isArray(saved) ? saved : [];
+    const rendered = renderRequest(request, settings.allowCommands, part);
+    const offered = rendered.buttons.some(
+      (button) => button.action === input.action && button.value === input.value,
+    );
+    if (input.action === "send-reply" ? !rendered.replyable : !offered) return IN_APP;
+
+    let given: PartAnswer;
+    switch (input.action) {
+      case "toggle": {
+        const value = input.value!;
+        const next = ticked.includes(value)
+          ? ticked.filter((other) => other !== value)
+          : [...ticked, value];
+        yield* store.savePart(alert.key, encodePart(next), true);
+        if (alert.messageId !== null) {
+          const { buttons } = renderRequest(request, settings.allowCommands, part, next);
+          yield* transport.edit(alert.messageId, alert.body, {
+            alertKey: alert.key,
+            buttons: [...buttons, ...(yield* threads.buttons(request.threadId))],
+          });
+        }
+        return next.includes(value) ? "Chosen. Press Done to send." : "No longer chosen.";
+      }
+      case "done": {
+        const answer = tickedAnswer(question, ticked);
+        if (answer.problem !== undefined) return answer.problem;
+        given = answer.chosen;
+        break;
+      }
+      case "skip":
+        // As the app does: text left out is empty, a choice left out is not sent.
+        given = question.options.length === 0 ? "" : null;
+        break;
+      case "send-reply":
+        if (input.value === undefined) return IN_APP;
+        given = replyAnswer(input.value);
+        break;
+      default:
+        given = input.value ?? null;
+    }
+
+    if (part < questions.length - 1) {
+      yield* store.savePart(alert.key, encodePart(given), false);
+      const said = yield* close(alert, input.action);
+      yield* send([yield* requestCandidate(settings, requestId, request, part + 1)]);
+      return said;
+    }
+    const answers: Record<string, string | ReadonlyArray<string>> = {};
+    for (const [index, { id }] of questions.entries()) {
+      const earlier = index === part ? undefined : yield* store.alert(partKey(requestId, index));
+      if (index !== part && !isGiven(earlier)) return IN_APP;
+      const answer =
+        earlier === undefined ? given : Option.getOrNull(decodePart(earlier.answerJson));
+      if (answer !== null) answers[id] = answer;
+    }
+    yield* world.respond({
+      threadId: request.threadId,
+      requestId,
+      commandId: input.commandId,
+      answers,
+    });
+    return yield* close(alert, input.action);
+  });
+
   /**
    * Answers the request an alert is about, if it is still open and still what was shown. Returns
    * what to tell the sender.
    */
-  const answer: (input: AlertAnswer) => Effect.Effect<string, TelegramError> = Effect.fn(
-    "TelegramAlerts.answer",
-  )(function* (input: AlertAnswer) {
-    const alert = yield* store.alert(input.alertKey).pipe(Effect.orDie);
-    if (alert === undefined || alert.threadId === null || alert.requestId === null) return IN_APP;
-    const request = yield* world.request(alert.threadId, alert.requestId);
-    if (alert.open === 0 || request === undefined || !request.pending) return GONE;
-    const settings = yield* store.settings.pipe(Effect.orDie);
-    if (!settings.allowedProjectIds.some((id) => id === request.projectId)) {
-      return "That project is no longer allowed from Telegram.";
-    }
-    if (request.fullAccess) return `That thread has Full access. ${IN_APP}`;
-    if (requestFingerprint(request) !== alert.fingerprint) {
-      return `The request has changed. ${IN_APP}`;
-    }
-    if (input.action === "accept" && !settings.allowCommands) {
-      return "Requests from Telegram are off. You can still press Deny.";
-    }
-    const rendered = renderRequest(request, settings.allowCommands);
-    const question = request.questions?.[0];
-    let respond: { decision?: "accept" | "decline"; answers?: Record<string, string> };
-    if (input.action === "send-reply") {
-      if (!rendered.replyable || question === undefined || input.value === undefined) return IN_APP;
-      respond = { answers: { [question.id]: replyAnswer(input.value) } };
-    } else {
-      const offered = rendered.buttons.some(
-        (button) => button.action === input.action && button.value === input.value,
-      );
-      if (!offered) return IN_APP;
-      if (input.action !== "option") {
-        respond = { decision: input.action };
-      } else if (question !== undefined && input.value !== undefined) {
-        respond = { answers: { [question.id]: input.value } };
-      } else {
-        return IN_APP;
+  const answer: (input: AlertAnswer) => Effect.Effect<string, TelegramError | SqlError.SqlError> =
+    Effect.fn("TelegramAlerts.answer")(function* (input: AlertAnswer) {
+      const alert = yield* store.alert(input.alertKey);
+      if (alert === undefined || alert.requestId === null) return IN_APP;
+      if (alert.threadId === null) return yield* answerWorkflow(alert, input);
+      const request = yield* world.request(alert.threadId, alert.requestId);
+      if (alert.open === 0 || request === undefined || !request.pending) return GONE;
+      const settings = yield* store.settings;
+      if (!settings.allowedProjectIds.some((id) => id === request.projectId)) return NOT_ALLOWED;
+      if (request.fullAccess) return `That thread has Full access. ${IN_APP}`;
+      if (requestFingerprint(request) !== alert.fingerprint) {
+        return `The request has changed. ${IN_APP}`;
       }
-    }
-    yield* world.respond({
-      threadId: alert.threadId,
-      requestId: alert.requestId,
-      commandId: input.commandId,
-      ...respond,
+      if (request.kind === "question") {
+        return yield* answerPart(alert, alert.requestId, request, input);
+      }
+      if (input.action === "accept" && !settings.allowCommands) {
+        return "Requests from Telegram are off. You can still press Deny.";
+      }
+      const offered = renderRequest(request, settings.allowCommands).buttons.some(
+        (button) => button.action === input.action,
+      );
+      if (!offered || (input.action !== "accept" && input.action !== "decline")) return IN_APP;
+      yield* world.respond({
+        threadId: alert.threadId,
+        requestId: alert.requestId,
+        commandId: input.commandId,
+        decision: input.action,
+      });
+      return yield* close(alert, input.action);
     });
-    // Closed here, so the next look does not call it answered elsewhere.
-    yield* store.closeAlert(alert.key).pipe(Effect.orDie);
-    yield* store.endAlertButtons(alert.key).pipe(Effect.orDie);
-    if (alert.messageId !== null) {
-      yield* transport.edit(alert.messageId, `${alert.body}\n\n${ANSWERED[input.action]}`);
-    }
-    return ANSWERED[input.action];
-  });
 
   return { look: look(), noteMilestone, answer };
 };

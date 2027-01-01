@@ -54,6 +54,8 @@ export interface TelegramAlertRow {
   readonly fingerprint: string | null;
   readonly body: string;
   readonly open: number;
+  /** The answer to one part of a question: what is ticked while open, what was given once closed. */
+  readonly answerJson: string | null;
 }
 
 export const makeStore = Effect.gen(function* () {
@@ -73,7 +75,7 @@ export const makeStore = Effect.gen(function* () {
 
   const alertWhere = (condition: Statement.Fragment) => sql<TelegramAlertRow>`
     SELECT alert_key AS "key", NULLIF(message_id, 0) AS "messageId", thread_id AS "threadId",
-      request_id AS "requestId", fingerprint, body, open
+      request_id AS "requestId", fingerprint, body, open, answer_json AS "answerJson"
     FROM telegram_alerts WHERE ${condition}
     ORDER BY created_at DESC LIMIT 100
   `;
@@ -254,6 +256,17 @@ export const makeStore = Effect.gen(function* () {
       sql`DELETE FROM telegram_alerts WHERE alert_key = ${key}`.pipe(
         Effect.andThen(sql`DELETE FROM telegram_buttons WHERE alert_key = ${key}`),
       ),
+    /** Saves the answer to a part. `open` while it may still change. */
+    savePart: (key: string, answerJson: string, open: boolean) =>
+      sql`
+        UPDATE telegram_alerts SET answer_json = ${answerJson}, open = ${open ? 1 : 0}
+        WHERE alert_key = ${key}
+      `,
+    alertButtons: (alertKey: string) =>
+      sql<{ buttonId: string; action: string; value: string | null }>`
+        SELECT button_id AS "buttonId", action, value FROM telegram_buttons
+        WHERE alert_key = ${alertKey}
+      `,
     closeAlert: (key: string) => sql`UPDATE telegram_alerts SET open = 0 WHERE alert_key = ${key}`,
     addStart,
     start: (startId: string) =>
