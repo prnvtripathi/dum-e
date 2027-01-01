@@ -21,6 +21,8 @@ dume stop-all --release
 
 The stop is saved, so restarting Dum-E does not release it. If Dum-E is not running, `stop-all` saves the stop and Dum-E starts stopped.
 
+With [Telegram](./telegram.md) connected, `/stop` does the same from your phone. It cannot release.
+
 ## While stopped
 
 - Running turns are stopped, pending approvals close as cancelled, and agent processes are closed.

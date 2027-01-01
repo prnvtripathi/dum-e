@@ -111,6 +111,13 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
   // Ending a stop lets agents run again, which is more than stopping them.
   [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
+  // Not `subscribeTelegram`: this list is for commands, and a page reads that one.
+  [WS_METHODS.telegramConnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramDisconnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramPair]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramConfirm]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramCancelPairing]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramReconnect]: AuthSettingsWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
