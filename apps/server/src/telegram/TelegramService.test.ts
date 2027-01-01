@@ -1,5 +1,8 @@
 import * as NodeUtil from "node:util";
 
+import { TelegramError } from "@dume/contracts/telegram";
+import { ProjectId } from "@dume/contracts/baseSchemas";
+import type { NightReport } from "@dume/contracts/workflow";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -32,6 +35,14 @@ import { type FakeTelegram, startFakeTelegram } from "./FakeTelegram.ts";
 import * as TelegramActions from "./TelegramActions.ts";
 import * as TelegramApi from "./TelegramApi.ts";
 import * as TelegramService from "./TelegramService.ts";
+import { TelegramWorld } from "./TelegramWorld.ts";
+import {
+  type AlertRequest,
+  isQuiet,
+  localTime,
+  renderRequest,
+  wholeCommand,
+} from "./alertContent.ts";
 
 // Built at run time, so that push protection never sees a token in this file.
 const secretPart = `MARKED${"qZ7".repeat(10)}`;
@@ -74,6 +85,65 @@ const fakeActions = (calls: Calls) =>
     status: Effect.succeed("All quiet."),
   });
 
+/** The server as alerts see it. Tests change it between looks. */
+const makeWorld = () => ({
+  requests: new Map<string, AlertRequest>(),
+  responses: [] as Array<{
+    requestId: string;
+    commandId: string;
+    decision?: string | undefined;
+    answers?: Readonly<Record<string, string>> | undefined;
+    actor: string;
+  }>,
+  inUse: false,
+  night: null as NightReport | null,
+});
+type World = ReturnType<typeof makeWorld>;
+
+const fakeWorld = (world: World) =>
+  Layer.succeed(TelegramWorld, {
+    projects: Effect.sync(() => [
+      { id: "p1", title: "shop", root: "/work/shop" },
+      { id: "p2", title: "secret-project", root: "/work/other" },
+    ]),
+    openRequests: (projectIds) =>
+      Effect.sync(() =>
+        [...world.requests].flatMap(([requestId, request]) =>
+          request.pending && projectIds.includes(request.projectId)
+            ? [{ threadId: request.threadId, requestId }]
+            : [],
+        ),
+      ),
+    request: (_threadId, requestId) => Effect.sync(() => world.requests.get(requestId)),
+    respond: ({ requestId, commandId, decision, answers }) =>
+      Effect.gen(function* () {
+        const request = world.requests.get(requestId);
+        if (request?.pending !== true) {
+          return yield* new TelegramError({ message: "not pending" });
+        }
+        const actor = yield* DecisionActor;
+        world.requests.set(requestId, { ...request, pending: false });
+        world.responses.push({
+          requestId,
+          commandId,
+          decision,
+          answers,
+          actor: actor.kind === "rule" ? actor.name : actor.kind,
+        });
+      }),
+    thread: () => Effect.undefined,
+    newestNight: Effect.sync(() =>
+      world.night === null
+        ? undefined
+        : { runId: world.night.runId, status: "completed", ended: true },
+    ),
+    nightReport: Effect.sync(() => world.night),
+    workflowQuestions: Effect.succeed([]),
+    quota: Effect.succeed([]),
+    clientInUse: Effect.sync(() => world.inUse),
+    milestones: Effect.succeed(Stream.never),
+  });
+
 const start = Effect.gen(function* () {
   const fake = yield* Effect.acquireRelease(
     Effect.promise(() => startFakeTelegram()),
@@ -81,11 +151,20 @@ const start = Effect.gen(function* () {
   );
   const calls: Calls = { stops: 0, actors: [], gate: undefined, entered: undefined };
   const api = yield* TelegramApi.make(fake.url);
-  const service = yield* TelegramService.make({
+  const world = makeWorld();
+  /** A server as it starts, on the same database. */
+  const boot = TelegramService.make({
     sendInterval: Duration.zero,
     retryBase: Duration.millis(5),
-  }).pipe(Effect.provideService(TelegramApi.TelegramApi, api), Effect.provide(fakeActions(calls)));
-  return { fake, calls, service, sql: yield* SqlClient.SqlClient };
+    // Alerts are looked for by the test, not by a clock.
+    lookEvery: Duration.hours(1),
+    gather: Duration.hours(1),
+  }).pipe(
+    Effect.provideService(TelegramApi.TelegramApi, api),
+    Effect.provide(Layer.merge(fakeActions(calls), fakeWorld(world))),
+  );
+  const service = yield* boot;
+  return { fake, calls, world, boot, service, sql: yield* SqlClient.SqlClient };
 });
 
 const wait = <A>(run: () => Promise<A>) => Effect.promise(run);
@@ -412,7 +491,10 @@ it.live("never lets the token reach a log, a span, an error or the database", ()
         const service = yield* TelegramService.make({ retryBase: Duration.millis(5) }).pipe(
           Effect.provideService(TelegramApi.TelegramApi, real),
           Effect.provide(
-            fakeActions({ stops: 0, actors: [], gate: undefined, entered: undefined }),
+            Layer.merge(
+              fakeActions({ stops: 0, actors: [], gate: undefined, entered: undefined }),
+              fakeWorld(makeWorld()),
+            ),
           ),
         );
         for (const fault of faults) {
@@ -514,3 +596,267 @@ it.live("answers /status with counts and quota, naming no project or thread", ()
     }),
   ),
 );
+
+const command: AlertRequest = {
+  pending: true,
+  projectId: "p1",
+  projectTitle: "shop",
+  threadId: "t1",
+  threadTitle: "Fix the cart",
+  folder: "/work/shop",
+  fullAccess: false,
+  kind: "approval",
+  command: "rm -rf build",
+};
+const question: AlertRequest = {
+  ...command,
+  kind: "question",
+  command: undefined,
+  questions: [
+    {
+      id: "q1",
+      question: "Which database?",
+      options: [{ label: "SQLite", description: "One file" }],
+    },
+  ],
+};
+
+/** Paired, with `shop` allowed and no quiet hours. */
+const alerting = Effect.gen(function* () {
+  const context = yield* paired;
+  yield* context.service.updateSettings({
+    allowedProjectIds: [ProjectId.make("p1")],
+    quietHours: { enabled: false, start: "23:00", end: "07:00" },
+  });
+  return context;
+});
+
+it.live("sends each request of an allowed project once, and nothing of any other", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* paired;
+      const { fake, service, world, boot } = context;
+      world.requests.set("r1", command);
+      world.requests.set("r2", { ...question, projectId: "p2", projectTitle: "secret-project" });
+      // Nothing is allowed yet.
+      yield* service.look;
+      assert.lengthOf(fake.sent, 1);
+      yield* service.updateSettings({
+        allowedProjectIds: [ProjectId.make("p1")],
+        quietHours: { enabled: false, start: "23:00", end: "07:00" },
+      });
+      world.inUse = true;
+      yield* service.look;
+      assert.lengthOf(fake.sent, 1);
+      world.inUse = false;
+      yield* service.look;
+      yield* service.look;
+      // And once after a restart.
+      yield* (yield* boot).look;
+      assert.lengthOf(fake.sent, 2);
+      assert.include(fake.sent[1]!.text, "rm -rf build");
+      assert.include(fake.sent[1]!.text, "Folder: /work/shop");
+      assert.deepEqual(
+        fake.sent[1]!.buttons.map((button) => button.text),
+        ["Allow once", "Deny"],
+      );
+      assert.notInclude(fake.sent.map((message) => message.text).join("\n"), "secret-project");
+    }),
+  ),
+);
+
+it.live("allows a command once, however often it is tapped, and logs it as Telegram", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      const [allow, deny] = fake.sent[1]!.buttons;
+      yield* deliver(context, () => fake.tap(STRANGER, allow!.data));
+      assert.lengthOf(world.responses, 0);
+      yield* deliver(context, () => fake.tap(ME, allow!.data));
+      yield* deliver(context, () => fake.tap(ME, allow!.data));
+      yield* deliver(context, () => fake.tap(ME, deny!.data));
+      assert.deepEqual(
+        world.responses.map(({ decision, actor }) => [decision, actor]),
+        [["accept", "Telegram"]],
+      );
+      assert.include(fake.edits.at(-1)!.text, "Allowed once from Telegram.");
+    }),
+  ),
+);
+
+it.live("checks the request, the switch and the project again at the tap", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      const [allow, deny] = fake.sent[1]!.buttons;
+      const refused = (expected: string) =>
+        Effect.gen(function* () {
+          yield* deliver(context, () => fake.tap(ME, allow!.data));
+          assert.include(fake.answers.at(-1), expected);
+          assert.lengthOf(world.responses, 0);
+        });
+      yield* service.updateSettings({ allowCommands: false });
+      yield* refused("Commands from Telegram are off");
+      yield* service.updateSettings({ allowCommands: true });
+      world.requests.set("r1", { ...command, command: "rm -rf /" });
+      yield* refused("has changed");
+      world.requests.set("r1", { ...command, fullAccess: true });
+      yield* refused("Full access");
+      world.requests.set("r1", command);
+      yield* service.updateSettings({ allowedProjectIds: [] });
+      yield* refused("no longer allowed");
+      // Denying needs no commands.
+      yield* service.updateSettings({
+        allowedProjectIds: [ProjectId.make("p1")],
+        allowCommands: false,
+      });
+      yield* deliver(context, () => fake.tap(ME, deny!.data));
+      assert.equal(world.responses[0]?.decision, "decline");
+    }),
+  ),
+);
+
+it.live("ends the buttons of a request answered in the app", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", question);
+      yield* service.look;
+      const message = fake.sent[1]!;
+      world.requests.set("r1", { ...question, pending: false });
+      yield* service.look;
+      assert.equal(fake.edits[0]!.messageId, message.messageId);
+      assert.include(fake.edits[0]!.text, "No longer waiting.");
+      yield* deliver(context, () => fake.tap(ME, message.buttons[0]!.data));
+      yield* deliver(context, () => fake.reply(ME, message.messageId, "Postgres"));
+      assert.equal(fake.sent.at(-1)!.text, "That was already answered.");
+      assert.lengthOf(world.responses, 0);
+    }),
+  ),
+);
+
+it.live("answers a question by a reply to that message, asking first when it is old", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", question);
+      yield* service.look;
+      const message = fake.sent[1]!;
+      const old = Math.floor((yield* Clock.currentTimeMillis) / 1000) - 600;
+      yield* deliver(context, () => fake.reply(ME, message.messageId, "Postgres", { date: old }));
+      assert.lengthOf(world.responses, 0);
+      const confirm = fake.sent.at(-1)!.buttons[0]!;
+      yield* deliver(context, () => fake.tap(ME, confirm.data));
+      assert.deepEqual(world.responses[0]?.answers, { q1: "From Telegram: Postgres" });
+    }),
+  ),
+);
+
+it.live("holds alerts through quiet hours while /status still answers", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", command);
+      const now = yield* Clock.currentTimeMillis;
+      const at = (offset: number) => localTime(now + offset).slice(11);
+      // Around now, across midnight if that is where now is.
+      yield* service.updateSettings({
+        quietHours: { enabled: true, start: at(-3_600_000), end: at(3_600_000) },
+      });
+      yield* service.look;
+      assert.lengthOf(fake.sent, 1);
+      yield* deliver(context, () => fake.message(ME, "/status"));
+      assert.equal(fake.sent.at(-1)!.text, "All quiet.");
+      yield* service.updateSettings({
+        quietHours: { enabled: false, start: "23:00", end: "07:00" },
+      });
+      yield* service.look;
+      assert.include(fake.sent.at(-1)!.text, "rm -rf build");
+    }),
+  ),
+);
+
+it.live("sends the morning message once for a night, naming only an allowed project", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const night: NightReport = {
+        runId: "n1",
+        state: "finished",
+        projectPath: "/work/other",
+        needsDecision: [],
+        ready: [{ title: "Empty cart" }],
+        failed: [],
+        didNotRun: [],
+        unknown: [],
+      };
+      world.night = night;
+      yield* service.look;
+      assert.lengthOf(fake.sent, 1);
+      world.night = { ...night, projectPath: "/work/shop" };
+      yield* service.look;
+      yield* service.look;
+      assert.lengthOf(fake.sent, 2);
+      assert.include(fake.sent[1]!.text, "Ready to review: 1");
+      assert.isTrue(fake.sent[1]!.silent);
+    }),
+  ),
+);
+
+it.live("sends again what Telegram refused, but not what may have arrived", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", command);
+      fake.fault("sendMessage", { kind: "refuse", code: 500 }, 1);
+      yield* service.look;
+      assert.lengthOf(fake.sent, 1);
+      yield* service.look;
+      assert.lengthOf(fake.sent, 2);
+    }),
+  ),
+);
+
+it("sends a permission request with buttons only when the whole command is shown", () => {
+  const buttons = (request: Partial<AlertRequest>) =>
+    renderRequest({ ...command, ...request }, true).buttons.length;
+  assert.equal(buttons({}), 2);
+  const key = ["ghp", "Ab3dE5fG7hJ9kL2mN4pQ6rS8tV1wX0yZaBcD"].join("_");
+  for (const hidden of [
+    `echo ${key}`,
+    "echo safe\u202e",
+    "echo a\u200bb",
+    "echo\u00a0hi",
+    "ls\r\nrm",
+    "x".repeat(3_000),
+  ]) {
+    assert.equal(buttons({ command: hidden }), 0, JSON.stringify(hidden));
+  }
+  assert.equal(buttons({ command: undefined }), 0);
+  assert.equal(buttons({ fullAccess: true }), 0);
+  assert.equal(wholeCommand("ls\ncwd /work", "ls"), "ls\ncwd /work");
+  // A title, a summary or a shorter command is not the request.
+  assert.isUndefined(wholeCommand("List files", "ls"));
+  assert.isUndefined(wholeCommand("ls\nand more", "ls"));
+  assert.isUndefined(wholeCommand("ls", undefined));
+});
+
+it("reads quiet hours on the wall clock, across midnight", () => {
+  const quiet = { enabled: true, start: "23:00", end: "07:00" };
+  const at = (time: string) => Date.parse(`2027-03-28T${time}:00`);
+  assert.isTrue(isQuiet(quiet, at("23:00")));
+  assert.isTrue(isQuiet(quiet, at("02:30")));
+  assert.isFalse(isQuiet(quiet, at("07:00")));
+  assert.isFalse(isQuiet(quiet, at("22:59")));
+});

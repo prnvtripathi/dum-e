@@ -37,7 +37,10 @@ export type TelegramMethod =
   | "getWebhookInfo"
   | "getUpdates"
   | "sendMessage"
+  | "editMessageText"
   | "answerCallbackQuery";
+
+const TIMED_OUT = "Telegram did not answer in time";
 
 /** The method, Telegram's code and a fixed reason. Never anything Telegram or `fetch` wrote. */
 export class TelegramApiError extends Schema.TaggedError<TelegramApiError>()("TelegramApiError", {
@@ -48,6 +51,11 @@ export class TelegramApiError extends Schema.TaggedError<TelegramApiError>()("Te
 }) {
   override get message(): string {
     return `Telegram ${this.method}: ${this.reason}.`;
+  }
+
+  /** The request may have reached Telegram all the same. */
+  get timedOut(): boolean {
+    return this.reason === TIMED_OUT;
   }
 }
 
@@ -79,6 +87,8 @@ const RawUpdate = Schema.Struct({
 });
 export type TelegramUpdate = typeof RawUpdate.Type;
 
+const SentMessage = Schema.Struct({ message_id: Schema.Int });
+const decodeSent = Schema.decodeUnknownEffect(SentMessage);
 const decodeBotUser = Schema.decodeUnknownEffect(BotUser);
 const decodeWebhookInfo = Schema.decodeUnknownEffect(WebhookInfo);
 const decodeUpdates = Schema.decodeUnknownEffect(Schema.Array(RawUpdate));
@@ -106,7 +116,14 @@ export class TelegramApi extends Context.Service<
         readonly chatId: number;
         readonly text: string;
         readonly buttons?: ReadonlyArray<TelegramButton> | undefined;
+        /** Arrives without a sound. */
+        readonly silent?: boolean | undefined;
       },
+    ) => Effect.Effect<{ readonly message_id: number }, TelegramApiError>;
+    /** Replaces the text and takes the buttons away. */
+    readonly editMessageText: (
+      token: string,
+      input: { readonly chatId: number; readonly messageId: number; readonly text: string },
     ) => Effect.Effect<void, TelegramApiError>;
     readonly answerCallbackQuery: (
       token: string,
@@ -158,7 +175,7 @@ export const make = Effect.fnUntraced(function* (
         return Effect.fail(
           failed(
             Cause.isTimeoutError(error)
-              ? "Telegram did not answer in time"
+              ? TIMED_OUT
               : "could not reach Telegram, or its reply could not be read",
           ),
         );
@@ -195,15 +212,30 @@ export const make = Effect.fnUntraced(function* (
           chat_id: input.chatId,
           text: input.text,
           link_preview_options: { is_disabled: true },
+          ...(input.silent === true ? { disable_notification: true } : {}),
           ...(input.buttons === undefined
             ? {}
             : {
                 reply_markup: {
-                  inline_keyboard: [
-                    input.buttons.map(({ text, data }) => ({ text, callback_data: data })),
-                  ],
+                  // One to a row, so a long choice can be read.
+                  inline_keyboard: input.buttons.map(({ text, data }) => [
+                    { text, callback_data: data },
+                  ]),
                 },
               }),
+        },
+        decodeSent,
+      ),
+    ),
+    editMessageText: Effect.fn("TelegramApi.editMessageText")((token, input) =>
+      call(
+        token,
+        "editMessageText",
+        {
+          chat_id: input.chatId,
+          message_id: input.messageId,
+          text: input.text,
+          link_preview_options: { is_disabled: true },
         },
         ignore,
       ),

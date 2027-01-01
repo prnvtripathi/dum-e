@@ -236,6 +236,7 @@ import * as TelegramActions from "./telegram/TelegramActions.ts";
 import * as TelegramApi from "./telegram/TelegramApi.ts";
 import * as TelegramHttp from "./telegram/TelegramHttp.ts";
 import * as TelegramService from "./telegram/TelegramService.ts";
+import * as TelegramWorld from "./telegram/TelegramWorld.ts";
 import * as NetService from "@dume/shared/Net";
 import { manageTailscaleServe } from "@dume/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
@@ -869,7 +870,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
 );
 
 const layerTelegram = TelegramService.layer().pipe(
-  Layer.provide(Layer.merge(TelegramActions.layer, TelegramApi.layer)),
+  Layer.provide(Layer.mergeAll(TelegramActions.layer, TelegramApi.layer, TelegramWorld.layer)),
   Layer.provide(ServerSecretStore.layer),
 );
 

@@ -385,6 +385,7 @@ import {
   TelegramConnectInput,
   TelegramError,
   TelegramPairResult,
+  TelegramSettingsInput,
   TelegramState,
 } from "./telegram.ts";
 import {
@@ -787,6 +788,7 @@ export const WS_METHODS = {
   telegramConfirm: "telegram.confirm",
   telegramCancelPairing: "telegram.cancelPairing",
   telegramReconnect: "telegram.reconnect",
+  telegramSettings: "telegram.settings",
   subscribeTelegram: "subscribeTelegram",
 
   runStopStop: "runStop.stop",
@@ -2480,6 +2482,12 @@ const WsTelegramReconnectRpc = Rpc.make(WS_METHODS.telegramReconnect, {
   error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
 });
 
+const WsTelegramSettingsRpc = Rpc.make(WS_METHODS.telegramSettings, {
+  payload: TelegramSettingsInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeTelegramRpc = Rpc.make(WS_METHODS.subscribeTelegram, {
   payload: Schema.Struct({}),
   success: TelegramState,
@@ -2965,6 +2973,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTelegramConfirmRpc,
   WsTelegramCancelPairingRpc,
   WsTelegramReconnectRpc,
+  WsTelegramSettingsRpc,
   WsSubscribeTelegramRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,

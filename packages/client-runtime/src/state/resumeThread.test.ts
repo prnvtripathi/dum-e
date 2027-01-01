@@ -1,3 +1,4 @@
+import { PlanId } from "@dume/contracts/baseSchemas";
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@dume/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -5,6 +6,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { findPlanFirstBlocker, holdsSavingMode, resolveInteractionMode } from "./planFirst.ts";
 import { resumeThread } from "./resumeThread.ts";
+import {
+  buildPlanImplementationPrompt,
+  buildPlanImplementationThreadTitle,
+  findPlanImplementBlock,
+  latestProposedPlan,
+  resolvePlanCardState,
+} from "./planImplement.ts";
 
 const runId = RunId.make("run-limited");
 const failure = AsyncResult.failure(Cause.fail(new Error("not connected")));
@@ -139,5 +147,58 @@ describe("plan first", () => {
 
     expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
     expect(calls[0]?.input).toMatchObject({ interactionMode: "plan" });
+  });
+});
+
+describe("plan implement", () => {
+  const plan = (id: string, status: string, kind = "proposed_plan") => ({
+    id: PlanId.make(id),
+    kind,
+    status,
+  });
+
+  it("offers only the newest plan, and keeps it while the next one is being written", () => {
+    const latest = latestProposedPlan([
+      plan("old", "active"),
+      plan("new", "active"),
+      plan("writing", "draft"),
+      plan("todos", "active", "todo_list"),
+    ]);
+    expect(latest?.id).toBe("new");
+    const state = (id: string, status: string) =>
+      resolvePlanCardState({
+        planId: PlanId.make(id),
+        status,
+        latestPlanId: latest?.id ?? null,
+      });
+    expect(state("new", "active")).toBe("implement");
+    expect(state("old", "active")).toBe("replaced");
+    expect(state("old", "superseded")).toBe("replaced");
+    expect(state("new", "completed")).toBe("implemented");
+    expect(state("writing", "draft")).toBeNull();
+  });
+
+  it("waits for permission, a connection, an idle thread with no queue, and an agent", () => {
+    const ready = {
+      canOperate: true,
+      connected: true,
+      working: false,
+      runs: [{ status: "completed" }],
+      providerAvailable: true,
+    };
+    expect(findPlanImplementBlock(ready)).toBeNull();
+    expect(findPlanImplementBlock({ ...ready, canOperate: false })).toBe("permission");
+    expect(findPlanImplementBlock({ ...ready, connected: false })).toBe("disconnected");
+    expect(findPlanImplementBlock({ ...ready, working: true })).toBe("working");
+    expect(findPlanImplementBlock({ ...ready, runs: [{ status: "queued" }] })).toBe("working");
+    expect(findPlanImplementBlock({ ...ready, providerAvailable: false })).toBe("provider");
+  });
+
+  it("sends the plan behind the prefix that prompt history skips", () => {
+    expect(buildPlanImplementationPrompt("\n# Add export\n\nSteps.\n")).toBe(
+      "PLEASE IMPLEMENT THIS PLAN:\n# Add export\n\nSteps.",
+    );
+    expect(buildPlanImplementationThreadTitle("# Add export")).toBe("Implement Add export");
+    expect(buildPlanImplementationThreadTitle("Steps only.")).toBe("Implement plan");
   });
 });

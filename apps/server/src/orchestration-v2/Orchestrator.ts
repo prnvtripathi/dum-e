@@ -10292,6 +10292,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Proposed plan ${sourcePlan.id} is not active.`,
       });
     }
+    if (sourcePlan !== null && sourcePlanProjection !== null) {
+      // A queued message would otherwise run after the switch is off and start editing.
+      if (sourcePlanProjection.runs.some((run) => isActiveRun(run) || run.status === "queued")) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "Wait for the planning thread to finish, including its queued messages, before implementing the plan.",
+        });
+      }
+      // Implementing turns the planning thread's switch off in the same commit as the turn, so
+      // neither happens without the other. Applied early: the turn here must not start planning.
+      const planner = sourcePlanProjection.thread;
+      if (planner.interactionMode === "plan") {
+        const occurredAt = yield* DateTime.now;
+        const payload = { ...planner, interactionMode: "default" as const, updatedAt: occurredAt };
+        yield* refuseAboveDispatchModeLimit(command, planner.id, payload);
+        const event = yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.interaction-mode-updated",
+          threadId: planner.id,
+          providerInstanceId: planner.providerInstanceId,
+          occurredAt,
+          payload,
+        });
+        if (planner.id === command.threadId) projection = applyToProjection(projection, event);
+      }
+    }
     const completeSourcePlan = (occurredAt: DateTime.Utc) =>
       sourcePlan === null
         ? Effect.void
@@ -21548,13 +21578,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // place ahead of later messages to the same thread.
     const message =
       command.type === "thread.metadata.update" ? metadataUpdateContinuation(command) : command;
-    if (message?.type === "message.dispatch")
-      return yield* messageIntake.withLock(
+    if (message?.type === "message.dispatch") {
+      const intake = messageIntake.withLock(
         message.threadId,
         mayStartSubagentFollowup(message)
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
+      // Two threads implementing one plan at once must see each other, so hold the planner too.
+      const plannerId = message.sourcePlanRef?.threadId;
+      return yield* plannerId === undefined || plannerId === message.threadId
+        ? intake
+        : threadDispatch.withLock(plannerId, intake);
+    }
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
       ? withSubagentParentLock(command.threadId, dispatch)

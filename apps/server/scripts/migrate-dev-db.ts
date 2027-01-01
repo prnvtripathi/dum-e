@@ -231,6 +231,8 @@ const CLEARED_TABLES: ReadonlyArray<string> = [
   // A copy that kept these would poll the same bot as the server it came from.
   "telegram_connection",
   "telegram_buttons",
+  "telegram_alerts",
+  "telegram_settings",
 ];
 
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";
