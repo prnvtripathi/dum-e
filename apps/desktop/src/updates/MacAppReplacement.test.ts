@@ -10,6 +10,7 @@ import * as EffectNodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
@@ -261,6 +262,17 @@ describe("MacAppReplacement", () => {
       yield* newApp.confirmStarted;
       assert.include(yield* files, "started");
       assert.deepEqual(yield* newApp.takeResult, Option.none());
+
+      // Going on unconfirmed would upgrade the database and roll the app back later.
+      const lock = (mode: number) => Effect.promise(() => NodeFSP.chmod(state, mode));
+      yield* lock(0o555);
+      yield* newApp.confirmStarted;
+      yield* lock(0o755);
+      yield* swapEndedWith("");
+      yield* lock(0o555);
+      const unconfirmed = yield* Effect.exit(newApp.confirmStarted);
+      yield* lock(0o755);
+      assert.isTrue(Exit.isFailure(unconfirmed));
     }),
   );
 

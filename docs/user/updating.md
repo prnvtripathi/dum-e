@@ -45,6 +45,7 @@ Dum-E keeps the previous app, and copies the database before each update. It kee
    mv "Dum-E (Beta).app" "Dum-E (new).app"
    mv .dume-update/previous "Dum-E (Beta).app"
    ```
+   If `previous` is missing, or the Mac shut down during the update, the old app is in `.dume-update/next` instead.
 3. Open Dum-E. If it works, stop here.
 4. An older version may refuse a database that a newer one upgraded. If it does, quit, and restore the copy made before the update. **You lose everything you did after the update.** The copies are in `~/.dume/runtime/db-backup`, named after the version they came from:
    ```sh

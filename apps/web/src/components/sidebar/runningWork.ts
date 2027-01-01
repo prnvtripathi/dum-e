@@ -28,19 +28,27 @@ export const runningThreadCountAtom = countFamily(
     ).length,
 );
 
+const workflowCounts = (id: EnvironmentId, get: Atom.AtomContext) =>
+  Option.getOrUndefined(
+    AsyncResult.value(get(serverEnvironment.workflowCounts({ environmentId: id, input: {} }))),
+  );
+
 /** An overnight run is one of these, and can be between two threads. */
 export const activeWorkflowRunCountAtom = countFamily(
   "update-everything-active-workflow-runs",
-  (id, get) =>
-    Option.getOrUndefined(
-      AsyncResult.value(get(serverEnvironment.workflowCounts({ environmentId: id, input: {} }))),
-    )?.active ?? 0,
+  (id, get) => workflowCounts(id, get)?.active ?? 0,
+);
+
+/** An unknown count holds the restart too: it may hide an overnight run. */
+const possibleWorkflowRunCountAtom = countFamily(
+  "update-everything-possible-workflow-runs",
+  (id, get) => workflowCounts(id, get)?.active ?? 1,
 );
 
 export const hasRunningWorkAtom = Atom.family((environmentIds: string) =>
   Atom.make(
     (get) =>
       get(runningThreadCountAtom(environmentIds)) > 0 ||
-      get(activeWorkflowRunCountAtom(environmentIds)) > 0,
+      get(possibleWorkflowRunCountAtom(environmentIds)) > 0,
   ).pipe(Atom.withLabel(`update-everything-running-work:${environmentIds}`)),
 );

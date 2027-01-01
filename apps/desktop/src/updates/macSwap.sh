@@ -3,6 +3,8 @@
 # Runs from outside the bundle. Started by MacAppReplacement.ts.
 app=$1 next=$2 kept=$3 state=$4 pid=$5 quit_wait=$6 start_wait=$7
 shift 7 # The rest are arguments for `open`.
+# Otherwise `ps` escapes accented letters in the path, and the app looks closed.
+export LC_ALL=en_US.UTF-8
 
 exec </dev/null >>"$state/log" 2>&1
 
@@ -57,6 +59,8 @@ if ! wait_until "$quit_wait" app_quit; then
   exit 1
 fi
 
+# A power cut after the swap must not find a half-written app.
+sync
 if ! swap; then
   report swap-refused
   open_app "$app" "$@"

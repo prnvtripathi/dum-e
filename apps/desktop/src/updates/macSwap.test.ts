@@ -40,7 +40,7 @@ async function runSwap(
   } = {},
 ) {
   await using directory = await NodeFSP.mkdtempDisposable(
-    NodePath.join(NodeOS.tmpdir(), "dume mac swap "),
+    NodePath.join(NodeOS.tmpdir(), "dume mac swäp "),
   );
   const at = (...parts: ReadonlyArray<string>) => NodePath.join(directory.path, ...parts);
   const read = (...parts: ReadonlyArray<string>) =>

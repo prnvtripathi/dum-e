@@ -388,10 +388,12 @@ export const make = Effect.gen(function* () {
   );
 
   const confirmStarted = Effect.gen(function* () {
-    if (!(yield* isPendingVersion)) return;
+    if (!(yield* isPendingVersion) || (yield* readSwapState("started")) !== "") return;
+    // Stops the start: an unconfirmed app is rolled back when it quits, by then maybe with an
+    // upgraded database.
     yield* fileSystem
       .writeFileString(path.join(swapState, "started"), environment.appVersion)
-      .pipe(Effect.ignore);
+      .pipe(Effect.orDie);
   }).pipe(Effect.withSpan("desktop.macAppReplacement.confirmStarted"));
 
   const takeResult = Effect.gen(function* () {
