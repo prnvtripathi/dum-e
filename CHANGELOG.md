@@ -8,6 +8,7 @@ Nights that build several tasks at once, open pull requests and show proof, and 
 
 ### Before you update
 
+- This version upgrades the database, and 1.1.0 may not open it afterwards. Back up `~/.dume/userdata` first.
 - Overnight runs now push each combined task's branch and open a pull request for it. To push nothing, set `"pullRequests": false`.
 - Finish or cancel any unfinished night first.
 - Dum-E now writes its own workflow files into `~/.dume/workflows`. If you changed one of them, it leaves them all as they are.
