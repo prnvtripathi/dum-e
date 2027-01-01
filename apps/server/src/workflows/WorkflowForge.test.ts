@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -180,7 +181,15 @@ const makeForge = (
               ),
             ).pipe(Layer.provide(issueServiceLayer));
       return WorkflowForge.layer.pipe(
-        Layer.provide(Layer.mergeAll(issuesLayer, prHarness.layer, projectServiceLayer)),
+        Layer.provide(
+          Layer.mergeAll(
+            issuesLayer,
+            prHarness.layer,
+            projectServiceLayer,
+            // Nothing here opens a pull request, which is all the forge uses it for.
+            Layer.succeed(GitManager.GitManager, {} as GitManager.GitManager["Service"]),
+          ),
+        ),
       );
     }),
   );

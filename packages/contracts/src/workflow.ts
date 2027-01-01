@@ -237,6 +237,13 @@ export const NightReportTask = Schema.Struct({
   size: Schema.optionalKey(
     Schema.Struct({ files: Schema.Int, added: Schema.Int, removed: Schema.Int }),
   ),
+  /** The task's pull request, and what its CI said last. */
+  pullRequest: Schema.optionalKey(
+    Schema.Struct({
+      url: Schema.String,
+      ci: Schema.Literals(["passing", "failing", "pending", "none"]),
+    }),
+  ),
   /** What the task's build thread noted, newest first. */
   notes: Schema.optionalKey(Schema.Array(Schema.String)),
 });

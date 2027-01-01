@@ -379,6 +379,23 @@ function TaskRow(props: {
       {extra.length > 0 ? (
         <p className="text-muted-foreground text-xs">{extra.join(" · ")}</p>
       ) : null}
+      {task.pullRequest ? (
+        <p className="text-muted-foreground text-xs">
+          <a href={task.pullRequest.url} target="_blank" rel="noreferrer" className={LINK}>
+            <T>Pull request</T>
+          </a>
+          {" · "}
+          {task.pullRequest.ci === "passing" ? (
+            <T>CI passes</T>
+          ) : task.pullRequest.ci === "failing" ? (
+            <T>CI fails</T>
+          ) : task.pullRequest.ci === "pending" ? (
+            <T>CI still running</T>
+          ) : (
+            <T>No CI</T>
+          )}
+        </p>
+      ) : null}
       {task.detail ? (
         <p className="line-clamp-2 break-words text-muted-foreground" dir="auto">
           {task.detail}

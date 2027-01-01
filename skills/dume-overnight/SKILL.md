@@ -87,7 +87,7 @@ Instance names are the ones in Settings. The reviewer must be a different model 
 }
 ```
 
-`needs` holds numbers of earlier tasks. Other optional fields: `base` (default: the folder's current commit), `remote` (`origin`), `threadLinks`, and in `limits` also `taskMinutes`, `turnMinutes`, `checkMinutes`, and the quota caps `session` and `longer`.
+`needs` holds numbers of earlier tasks. Other optional fields: `base` (default: the folder's current commit), `remote` (`origin`), `threadLinks`, `pullRequests` (`false` pushes nothing; by default each combined task's branch is pushed and gets a pull request, so tell the user), and in `limits` also `taskMinutes`, `turnMinutes`, `checkMinutes`, and the quota caps `session` and `longer`.
 
 ## 5. Start
 
