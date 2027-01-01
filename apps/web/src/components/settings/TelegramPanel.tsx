@@ -234,7 +234,7 @@ function Alerts(props: {
       </SettingsRow>
       <SettingsRow
         title={gt`Allow requests from Telegram`}
-        description={gt`Off, no task can be started or followed up, and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
+        description={gt`Off, no task can be started or followed up, a workflow's question is answered in the app, and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
         control={
           <Switch
             aria-label={gt`Allow requests from Telegram`}
