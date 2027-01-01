@@ -21,16 +21,16 @@ On an ad hoc signed Mac build, **Update** downloads the release, verifies it, re
 
 ## Failures
 
-| Failure                                                                         | Recovery                                                                     |
-| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Bad download, wrong app, broken signature                                       | Nothing swapped. Dum-E keeps running and shows why                           |
-| No write access, disk image, App Translocation, no atomic swap, other feed      | Found at launch. The notice says why and offers the download                 |
-| Too little disk space, or the backup fails                                      | Cancelled. The server restarts                                               |
-| Dum-E does not quit fully                                                       | No swap. The old app reopens with the reason                                 |
-| macOS refuses the swap                                                          | The old app is still in place and reopens with the reason                    |
-| The new app does not start, or macOS blocks it                                  | Swapped back. The old app reopens with the reason                            |
-| Power loss                                                                      | A complete app is always in place                                            |
-| The new app starts, but its server or migration fails                           | No automatic rollback, which could lose data. Recovery window and docs       |
+| Failure                                                                    | Recovery                                                               |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Bad download, wrong app, broken signature                                  | Nothing swapped. Dum-E keeps running and shows why                     |
+| No write access, disk image, App Translocation, no atomic swap, other feed | Found at launch. The notice says why and offers the download           |
+| Too little disk space, or the backup fails                                 | Cancelled. The server restarts                                         |
+| Dum-E does not quit fully                                                  | No swap. The old app reopens with the reason                           |
+| macOS refuses the swap                                                     | The old app is still in place and reopens with the reason              |
+| The new app does not start, or macOS blocks it                             | Swapped back. The old app reopens with the reason                      |
+| Power loss                                                                 | A complete app is always in place                                      |
+| The new app starts, but its server or migration fails                      | No automatic rollback, which could lose data. Recovery window and docs |
 
 ## Limits to state in the docs
 

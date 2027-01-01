@@ -34,11 +34,13 @@
 ### Task 1: Share the database backup
 
 **Files:**
+
 - Create: `packages/shared/src/databaseBackup.ts`, plus its `./databaseBackup` export in `packages/shared/package.json`
 - Modify: `apps/server/src/serviceLauncher.ts` (`backupDatabaseOnce` and its copy helpers)
 - Test: `packages/shared/src/databaseBackup.test.ts`
 
 **Interfaces:**
+
 - Produces: `backupDatabaseFiles(input: { dbPath: string; backupDir: string; signal?: AbortSignal }): Promise<void>`. Writes `database` and, if present, `database-wal`, through `<backupDir>.staging` and a rename. Does nothing if `backupDir` exists. Also exports the helpers the launcher still uses: `copyDatabaseFile`, `copyWithoutOpening`, `runCp`, `syncFile`, `syncDirectory`, `pathExists`.
 
 - [ ] **Step 1:** Write the test `copies committed rows that are still in the WAL`. With `node:sqlite`, open a temp database in WAL mode, set `wal_autocheckpoint = 0`, insert a row and keep the connection open. Call `backupDatabaseFiles`. Assert the row is readable from `backupDir/database`, no `.staging` folder is left, and a second call leaves the backup unchanged.
@@ -52,10 +54,12 @@
 A packaged build ignores `DUME_DESKTOP_USER_DATA_DIR`, so today a test build would share its profile, Keychain entry and updater cache with the real app.
 
 **Files:**
+
 - Modify: `scripts/build-desktop-artifact.ts` (`createBuildConfig`), `apps/desktop/src/app/DesktopEnvironment.ts`, `apps/desktop/src/app/DesktopUserData.ts` and its callers, `apps/desktop/src/app/DesktopApp.ts`
 - Test: `scripts/build-desktop-artifact.test.ts`, the existing `DesktopEnvironment` test
 
 **Interfaces:**
+
 - Produces: Mac builds made with `--mock-updates` have `appId` `com.dume.app.updatetest`, `productName` `Dum-E Update Test`, and no `protocols` or `CFBundleDocumentTypes`.
 - Produces: with `DUME_DESKTOP_MOCK_UPDATES=true`, a packaged app honours `DUME_DESKTOP_USER_DATA_DIR` and adds Chromium's `use-mock-keychain` switch.
 
@@ -68,10 +72,12 @@ A packaged build ignores `DUME_DESKTOP_USER_DATA_DIR`, so today a test build wou
 ### Task 3: Check and prepare the new app
 
 **Files:**
+
 - Create: `apps/desktop/src/updates/MacAppReplacement.ts`
 - Test: `apps/desktop/src/updates/MacAppReplacement.test.ts`
 
 **Interfaces:**
+
 - Consumes: `backupDatabaseFiles` (Task 1).
 - Produces:
 
@@ -95,6 +101,7 @@ class MacAppReplacement extends Context.Service // "@dume/desktop/updates/MacApp
 ```
 
 Decisions:
+
 - The app path is the real path of the bundle that holds the running executable. The work folder is `.dume-update` beside it; the prepared app is `.dume-update/next/<current bundle name>`.
 - `support`: `codesign -dv` output contains `Signature=adhoc`, else `NotApplicable`. `/AppTranslocation/` in the path is `translocated`. Then create two folders in the work folder and swap them. A failed create is `disk-image` under `/Volumes/`, else `no-write-access`; an app bundle the user cannot write is also `no-write-access`. A failed swap is `no-atomic-swap`. Remove the two folders, and the work folder if it is empty.
 - The swap command is exported as `MAC_SWAP_JXA` and used by Task 4: JXA that binds `renamex_np`, passes flag `2`, and **throws** on a non-zero result, since `osascript` otherwise exits 0.
@@ -116,11 +123,13 @@ Decisions:
 ### Task 4: The swap script
 
 **Files:**
+
 - Create: `apps/desktop/src/updates/macSwap.sh` (imported with `?raw`)
 - Modify: `apps/desktop/src/updates/MacAppReplacement.ts`
 - Test: `apps/desktop/src/updates/macSwap.test.ts`
 
 **Interfaces:**
+
 - Consumes: `MAC_SWAP_JXA` (Task 3).
 - Produces, on `MacAppReplacement`:
 
@@ -132,6 +141,7 @@ type MacSwapFailure = "still-running" | "swap-refused" | "did-not-start" | "roll
 ```
 
 Decisions:
+
 - State folder: `<baseDir>/runtime/mac-update/`, with the script, `pending` (target version), `started`, `result` and `log`. `beginSwap` clears old files first and starts `/bin/sh` detached with `PATH=/usr/bin:/bin`.
 - Arguments: app, prepared app, kept app (`.dume-update/previous`, deliberately without `.app`), state folder, main PID, quit wait (60 s), start wait (60 s), then arguments for `open`.
 - `open` arguments forward these variables if set: `DUME_HOME`, `DUME_PORT`, `DUME_DISABLE_AUTO_UPDATE`. In mock mode also `DUME_DESKTOP_USER_DATA_DIR`, `DUME_DESKTOP_MOCK_UPDATES`, `DUME_DESKTOP_MOCK_UPDATE_SERVER_PORT` and `HOME`.
@@ -155,14 +165,17 @@ Decisions:
 ### Task 5: Use it in the updater
 
 **Files:**
+
 - Modify: `packages/contracts/src/ipc.ts`, `apps/desktop/src/updates/DesktopUpdates.ts`, `updateMachine.ts`, `remoteUpdateFlow.ts`, `DesktopRemoteUpdates.ts`, `updatesTestHarness.ts`, and the desktop layer wiring
 - Test: `DesktopUpdates.test.ts`, `remoteUpdateFlow.test.ts`, `DesktopRemoteUpdates.test.ts`
 
 **Interfaces:**
+
 - Consumes: all of `MacAppReplacement`.
 - Produces, as optional keys on `DesktopUpdateState`: `unsignedMac?: true`, `manualReason?: MacReplaceBlock`, `notAppliedReason?: MacSwapFailure`. Define both literal unions in `ipc.ts` and use them in the service.
 
 Decisions:
+
 - `configure` first calls `confirmStarted`, before the server starts, then `takeResult`. A result sets `notAppliedVersion` and `notAppliedReason` at once, without the 5-minute grace.
 - `Blocked` turns on the existing `manualInstall` mode with `manualReason`. That also makes `canInstallUpdates` false, so other clients list this Mac as needing a manual update. A managed `feedUrl` counts as `other-feed`.
 - `Supported` sets `unsignedMac`. The `update-downloaded` event only records the file and the `.zip` hashes from `files`. `downloadAvailableUpdate` runs `prepare` and only then reports `downloaded`. A failure is a download failure.
@@ -183,36 +196,39 @@ Decisions:
 ### Task 6: Warnings, countdown and messages
 
 **Files:**
+
 - Modify in `apps/web/src/components/`: `desktopUpdate.logic.ts`, `sidebar/SidebarUpdatePill.tsx`, `sidebar/useUpdateEverything.ts`, `sidebar/updateEverythingRun.tsx`, `sidebar/updateEverything.logic.ts`, `sidebar/SidebarUpdateCapsule.tsx`, `sidebar/UpdateEverythingDialog.tsx`, `settings/SettingsPanels.tsx`
 - Modify: `apps/desktop/src/window/DesktopApplicationMenu.ts`
 - Test: `desktopUpdate.logic.test.ts`, `sidebar/updateEverythingRun.test.ts`, `sidebar/updateEverything.logic.test.ts`
 
 **Interfaces:**
+
 - Consumes: the three state fields from Task 5, and `serverEnvironment.workflowCounts` (`active`).
 - Produces: `waitForUpdateRestart(delayMs: number, hasRunningWork?: () => boolean): Promise<boolean>`, `restartForUpdateNow(): void`, run phase `"held"`, and `manualUpdateText(state, resolve): string`, which replaces `manualUpdateGuidance`.
 
 Decisions:
+
 - With `unsignedMac`, the sidebar button always opens the Update everything dialog, so an app-only update gets the countdown too.
 - `hasRunningWork` is passed only with `unsignedMac`. If true when the countdown would start or end, the phase becomes `held`: the capsule says "Agents are working" with **Restart now** and **Later**. Nothing leaves `held` without a click.
 - The dialog adds a line for active workflow runs on machines that restart. An overnight run is one of them.
 - Copy for a blocked Mac, before "Open downloads":
 
-| Reason | Text |
-| --- | --- |
-| `translocated` | macOS is running Dum-E from a temporary place. Move Dum-E to Applications in Finder and open it again, or download the update. |
-| `disk-image` | Dum-E is running from the disk image. Drag it to Applications and open it from there, or download the update. |
-| `no-write-access` | Your account can't replace Dum-E in this folder. Download the update instead. |
-| `no-atomic-swap` | Dum-E can't be replaced safely on this disk. Download the update instead. |
-| `other-feed` | This copy gets updates from another source, so it can't install them itself. |
+| Reason            | Text                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `translocated`    | macOS is running Dum-E from a temporary place. Move Dum-E to Applications in Finder and open it again, or download the update. |
+| `disk-image`      | Dum-E is running from the disk image. Drag it to Applications and open it from there, or download the update.                  |
+| `no-write-access` | Your account can't replace Dum-E in this folder. Download the update instead.                                                  |
+| `no-atomic-swap`  | Dum-E can't be replaced safely on this disk. Download the update instead.                                                      |
+| `other-feed`      | This copy gets updates from another source, so it can't install them itself.                                                   |
 
 - Copy after a failed install, in the "Update did not apply" notice:
 
-| Reason | Text |
-| --- | --- |
-| `still-running` | Dum-E did not close completely, so nothing was changed. |
-| `swap-refused` | macOS did not allow Dum-E to be replaced. Check System Settings → Privacy & Security → App Management, or download the update. |
-| `did-not-start` | The new version did not start, so the old one was put back. If macOS blocked it, download the update and choose Open Anyway in System Settings → Privacy & Security. |
-| `rollback-refused` | The new version did not start and the old one could not be moved back. Download Dum-E again. This copy still works. |
+| Reason             | Text                                                                                                                                                                 |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `still-running`    | Dum-E did not close completely, so nothing was changed.                                                                                                              |
+| `swap-refused`     | macOS did not allow Dum-E to be replaced. Check System Settings → Privacy & Security → App Management, or download the update.                                       |
+| `did-not-start`    | The new version did not start, so the old one was put back. If macOS blocked it, download the update and choose Open Anyway in System Settings → Privacy & Security. |
+| `rollback-refused` | The new version did not start and the old one could not be moved back. Download Dum-E again. This copy still works.                                                  |
 
 - [ ] **Step 1:** Write failing tests with fake timers: idle work counts down and resolves true; work at the start holds until `restartForUpdateNow`; work that starts during the countdown holds at its end; **Later** resolves false from `held`; without `hasRunningWork` nothing changes. Add one case each for the capsule view in `held` and for `manualUpdateText` with and without a reason.
 - [ ] **Step 2:** Run the three files in parallel. Expect FAIL.
@@ -237,6 +253,7 @@ No product code, except fixes for what this finds. Everything lives in the sessi
 ### Task 8: Docs, pull request and CI
 
 **Files:**
+
 - Modify: `docs/user/updating.md`, `docs/operations/03_release.md`, `CHANGELOG.md`, `PLAN.md` (only if a known gap changes)
 
 - [ ] **Step 1:** `updating.md`: how it works on a Mac, the reasons above, where the old app and backups are, permission prompts, and how to go back. The way back is: quit, move the new app aside, restore `previous` under its `.app` name, and, only if the old version refuses the database, copy the backup's `database` and `database-wal` over `statev2.sqlite` and `statev2.sqlite-wal` and delete `-shm`. Say that work done after the update is lost with that last step. Try the commands on the test app's data first.
