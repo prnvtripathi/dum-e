@@ -1,0 +1,149 @@
+import { describe, expect, it } from "@effect/vitest";
+
+import * as NightData from "../workflows/nightData.ts";
+import { priceTurns } from "./turnCost.ts";
+import { resolveModelAliases } from "./usageAggregation.ts";
+import { createOverrideRateTable, parseRateTable } from "./usagePricing.ts";
+
+const rates = parseRateTable({
+  "model-a": {
+    input_cost_per_token: 10e-6,
+    output_cost_per_token: 20e-6,
+    cache_read_input_token_cost: 1e-6,
+    cache_creation_input_token_cost: 12e-6,
+  },
+  "model-long": {
+    input_cost_per_token: 1e-6,
+    output_cost_per_token: 2e-6,
+    input_cost_per_token_above_200k_tokens: 2e-6,
+    output_cost_per_token_above_200k_tokens: 4e-6,
+  },
+});
+const prices = { rates, overrides: createOverrideRateTable({}), aliases: resolveModelAliases({}) };
+
+const turn = (usage: object, model: string | null = "model-a", status = "completed") =>
+  JSON.stringify({
+    model,
+    status,
+    turnTokenUsage: {
+      usageStatus: "complete",
+      usageScope: "main_agent",
+      hasSubagents: false,
+      ...usage,
+    },
+  });
+
+// 1000 in, of which 600 cached and 100 written, and 50 out.
+const full = {
+  inputTokens: 1000,
+  cachedInputTokens: 600,
+  cacheCreationTokens: 100,
+  outputTokens: 50,
+};
+const FULL_USD = 300 * 10e-6 + 600 * 1e-6 + 100 * 12e-6 + 50 * 20e-6;
+
+describe("what turns would cost", () => {
+  it("prices cached, written, plain and output tokens once each, per model", () => {
+    const cost = priceTurns([turn(full), turn(full), turn(full, "model-long")], prices);
+    expect(cost.atLeast).toBe(true);
+    expect(cost.reasons).toEqual(["longPrompt"]);
+    expect(cost.models.map((model) => model.model)).toEqual(["model-a", "model-long"]);
+    expect(cost.models[0]).toMatchObject({
+      inputTokens: 2000,
+      cachedInputTokens: 1200,
+      cacheWriteTokens: 200,
+      outputTokens: 100,
+    });
+    expect(cost.models[0]!.usd).toBeCloseTo(2 * FULL_USD, 12);
+    expect(priceTurns([turn(full)], prices)).toMatchObject({ atLeast: false, reasons: [] });
+  });
+
+  it("does not use the long-prompt price for a sum of many requests", () => {
+    const cost = priceTurns(
+      [turn({ inputTokens: 500_000, outputTokens: 0 }, "model-long")],
+      prices,
+    );
+    expect(cost.usd).toBeCloseTo(0.5, 12);
+    expect(cost.reasons).toEqual(["longPrompt"]);
+  });
+
+  it.each([
+    ["a turn with no numbers", turn({ usageStatus: "unavailable" }), "missingUsage"],
+    ["a turn with some numbers", turn({ ...full, usageStatus: "partial" }), "missingUsage"],
+    ["subagents nobody counted", turn({ ...full, hasSubagents: true }), "subagents"],
+    ["a running turn", turn({ usageStatus: "unavailable" }, "model-a", "running"), "stillRunning"],
+    ["a model with no price", turn(full, "model-b"), "unpriced"],
+    ["no model name", turn(full, null), "noModel"],
+  ])("says at least for %s", (_name, payload, reason) => {
+    const cost = priceTurns([turn(full), payload], prices);
+    expect(cost.atLeast).toBe(true);
+    expect(cost.reasons).toContain(reason);
+    expect(cost.usd).toBeGreaterThanOrEqual(FULL_USD);
+  });
+
+  it("shows subagent tokens without pricing them", () => {
+    const cost = priceTurns(
+      [turn({ ...full, hasSubagents: true, otherUsage: { inputTokens: 5000, outputTokens: 7 } })],
+      prices,
+    );
+    expect(cost.models[0]).toMatchObject({ inputTokens: 6000, outputTokens: 57 });
+    expect(cost.usd).toBeCloseTo(FULL_USD, 12);
+    expect(cost.reasons).toEqual(["subagents"]);
+  });
+
+  it("leaves out local commands", () => {
+    expect(priceTurns([turn({ ...full, localCommand: true })], prices)).toMatchObject({
+      atLeast: false,
+      models: [],
+      usd: null,
+    });
+  });
+
+  it("never makes a missing price $0", () => {
+    const empty = { ...prices, rates: parseRateTable({}) };
+    for (const cost of [
+      priceTurns([turn(full)], empty),
+      priceTurns([turn(full, "model-b")], prices),
+      priceTurns([turn(full, null)], prices),
+      priceTurns([turn({ usageStatus: "unavailable" })], prices),
+    ]) {
+      expect(cost.usd).toBeNull();
+    }
+    expect(priceTurns([turn(full)], empty).reasons).toEqual(["noPrices"]);
+  });
+
+  it("uses your own price and Map to names, also without a price list", () => {
+    const own = {
+      rates: parseRateTable({}),
+      overrides: createOverrideRateTable({
+        "my-model": { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 1 },
+      }),
+      aliases: resolveModelAliases({ preview: "my-model" }),
+    };
+    for (const model of ["my-model", "preview", "vendor/my-model"]) {
+      expect(priceTurns([turn(full, model)], own).usd).toBeCloseTo(1050e-6, 12);
+    }
+  });
+
+  it("finds a provider-prefixed model by its own name", () => {
+    expect(priceTurns([turn(full, "vendor/model-a")], prices).usd).toBeCloseTo(FULL_USD, 12);
+  });
+
+  it("counts the same tokens as the night does", () => {
+    const payloads = [
+      turn(full),
+      turn({ ...full, hasSubagents: true, otherUsage: { inputTokens: 5, outputTokens: 7 } }),
+      turn(full, null),
+    ];
+    const night = NightData.usedTokens(payloads);
+    const thread = priceTurns(payloads, prices);
+    expect(night.models).toEqual(
+      thread.models.map(({ model, inputTokens, cachedInputTokens, outputTokens }) => ({
+        model: model ?? "unknown model",
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+      })),
+    );
+  });
+});

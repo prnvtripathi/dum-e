@@ -1226,11 +1226,11 @@ it.effect("the night's use and line count no unknown as zero and pass on no key"
         turnTokenUsage: { usageScope: "main_agent", hasSubagents: false, ...turnTokenUsage },
       });
     const complete = turn({ usageStatus: "complete", inputTokens: 5, outputTokens: 1 });
-    assert.deepStrictEqual(NightData.sumTurns([complete, complete]), {
+    assert.deepStrictEqual(NightData.usedTokens([complete, complete]), {
       atLeast: false,
       models: [{ model: "m", inputTokens: 10, cachedInputTokens: 0, outputTokens: 2 }],
     });
-    assert.equal(NightData.sumTurns([complete, encodeJson({})]).atLeast, true);
+    assert.equal(NightData.usedTokens([complete, encodeJson({})]).atLeast, true);
 
     const sent: Array<string> = [];
     let answer = "";
