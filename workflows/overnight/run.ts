@@ -74,7 +74,42 @@ export async function scratchRepo(key: string, text: string) {
   return { cwd, remove };
 }
 
+const startOf = (pid: number) =>
+  NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", `${pid}`], {
+    encoding: "utf8",
+  }).stdout.trim();
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** Ends what a server that crashed during a check left running. */
+function endOrphans(folder: string) {
+  for (const name of NodeFS.readdirSync(folder)) {
+    const record = NodePath.join(folder, name, "running");
+    try {
+      const { owner, group, started } = JSON.parse(NodeFS.readFileSync(record, "utf8"));
+      // Not below 2: signalling group 1 or 0 would reach far more than a check.
+      if (!Number.isInteger(group) || group < 2 || alive(owner)) continue;
+      // A pid is not given out while its group has members, so a leader that started at another
+      // time is someone else's process.
+      const leader = startOf(group);
+      if (leader === "" || leader === started) process.kill(-group, "SIGKILL");
+      NodeFS.rmSync(record, { force: true });
+    } catch {
+      // No check was running there, or nothing of it is left.
+    }
+  }
+}
+
 function runCommand(input: {
+  /** Where the running process group is noted, for a server that does not live to end it. */
+  readonly record: string;
   readonly command: string;
   readonly cwd: string;
   readonly env: Record<string, string>;
@@ -96,6 +131,10 @@ function runCommand(input: {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    if (child.pid !== undefined) {
+      const running = { owner: process.pid, group: child.pid, started: startOf(child.pid) };
+      NodeFS.writeFileSync(input.record, JSON.stringify(running));
+    }
     let output = "";
     let why = "";
     const keep = (chunk: Buffer) => {
@@ -132,6 +171,7 @@ function runCommand(input: {
     child.once("exit", (code, signal) => {
       // Whatever it left running goes now, and with it what still holds its output open.
       killGroup();
+      NodeFS.rmSync(input.record, { force: true });
       const giveUp = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -192,6 +232,7 @@ export async function runClean(input: {
     await git(input.repo, "worktree", "remove", "--force", "--force", tree).catch(() => {});
     NodeFS.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   };
+  endOrphans(privateFolder());
   await clear();
   try {
     const home = NodePath.join(root, "home");
@@ -215,6 +256,7 @@ export async function runClean(input: {
     for (const command of input.commands) {
       const attempt = () =>
         runCommand({
+          record: NodePath.join(root, "running"),
           command,
           cwd: tree,
           env,

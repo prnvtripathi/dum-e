@@ -436,9 +436,14 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     if (!scan.ok) return refuse(scan.reason);
     const guarded = { limits, trial: input.trial ?? false };
     /** The first of a role's models that may work now, and why an earlier one was passed over. */
-    const pick = Effect.fnUntraced(function* (models: ReadonlyArray<Role>) {
+    const pick = Effect.fnUntraced(function* (models: ReadonlyArray<Role>, builds: boolean) {
       const reasons: Array<string> = [];
       for (const who of models) {
+        // It asks before file edits even in Auto mode, which stalls a night.
+        if (builds && /haiku/i.test(who.model)) {
+          reasons.push("Claude Haiku asks before each file edit, so it cannot build unattended.");
+          continue;
+        }
         const allowed = yield* agentCheck(guarded, who, project);
         // Codex, and Claude after a restart, show the deny list only once they have had a turn.
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
@@ -454,9 +459,9 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       }
       return refuse(reasons.join(" Its fallback: "));
     });
-    const builder = yield* pick(roles.builder);
+    const builder = yield* pick(roles.builder, true);
     if (!builder.ok) return builder;
-    const reviewer = yield* pick(roles.reviewer);
+    const reviewer = yield* pick(roles.reviewer, false);
     if (!reviewer.ok) return reviewer;
     if (reviewer.who.model === builder.who.model) {
       return refuse("The reviewer must be a different model from the builder.");
@@ -720,6 +725,91 @@ const roomFor = Effect.fnUntraced(function* (
   }
 });
 
+/** How often one turn waits out a usage limit. */
+const LIMIT_WAITS = 3;
+const GO_ON = "Continue where you left off.";
+
+/** `answer` is there when none of `over`, `parked` and `timedOut` is. */
+interface Taken<A> {
+  readonly over?: string | undefined;
+  readonly parked?: string | undefined;
+  readonly timedOut?: boolean;
+  readonly now?: number | undefined;
+  readonly dirt?: string | undefined;
+  readonly answer?: A;
+  readonly thread: { readonly threadId: string } | undefined;
+  /** What tries that ended on a usage limit took. */
+  readonly earlier: number;
+}
+
+/**
+ * One turn of `who`, once there is room for it. A usage limit is waited out here and not by the
+ * step, so the night's caps are read again before the agent goes on.
+ */
+const turnFor = <
+  A extends {
+    readonly outcome: string;
+    readonly thread?: { readonly threadId: string } | undefined;
+    readonly usageLimited?: boolean | undefined;
+    readonly resetAt?: string | undefined;
+  },
+  E,
+  R,
+>(input: {
+  readonly night: typeof Night.Type;
+  readonly who: Role;
+  readonly task: number;
+  readonly gate: string;
+  readonly name: string;
+  readonly nightEnd: number;
+  readonly and?: Effect.Effect<string | undefined, Error, never> | undefined;
+  /** What the task has left, less what this turn's earlier tries took. */
+  readonly turnMs: (now: number, spent: number) => number;
+  readonly thread: { readonly threadId: string } | undefined;
+  readonly ask: (
+    step: string,
+    thread: { readonly threadId: string } | undefined,
+    timeout: number,
+  ) => Effect.Effect<A, E, R>;
+}) =>
+  Effect.gen(function* () {
+    const out = (taken: Taken<A>) => taken;
+    let thread = input.thread;
+    /** What tries that ended on a limit took. */
+    let earlier = 0;
+    for (let waits = 0; ; waits++) {
+      const after = waits === 0 ? "" : `-after-${waits}`;
+      const room = yield* roomFor(
+        input.night,
+        input.who,
+        input.task,
+        `${input.gate}${after}`,
+        input.nightEnd,
+        input.and,
+      );
+      if (room.over !== undefined || room.parked !== undefined)
+        return out({ over: room.over, parked: room.parked, thread, earlier });
+      const timeout = input.turnMs(room.now!, earlier);
+      if (timeout <= 0) return out({ timedOut: true, thread, earlier });
+      const answer = yield* input.ask(`${input.name}${after}`, thread, timeout);
+      thread = answer.thread ?? thread;
+      const done = out({ now: room.now, dirt: room.dirt, answer, thread, earlier });
+      if (answer.outcome === "done" || answer.usageLimited !== true) return done;
+      const resetsAt = answer.resetAt === undefined ? Number.NaN : Date.parse(answer.resetAt);
+      if (!(waits < LIMIT_WAITS && resetsAt + 2 * MINUTE < input.nightEnd) || !thread) return done;
+      const limited = yield* step(
+        `${input.name}${after}-limit`,
+        { returns: Schema.Number },
+        Effect.sync(() => Date.now()),
+      );
+      earlier += Math.max(0, limited - room.now!);
+      yield* sleep(
+        `${input.name}${after}-limit-wait`,
+        Math.max(0, resetsAt + 2 * MINUTE - limited),
+      );
+    }
+  });
+
 /** Compares the default branch, here and on the remote, with where the night found it. */
 const look = (night: typeof Night.Type, name: string, found: MainAt) =>
   step(
@@ -866,52 +956,57 @@ const runTask = Effect.fnUntraced(function* (
 
   for (;;) {
     const suffix = rounds === 0 ? `${number}` : `${number}-${rounds}`;
-    const room = yield* roomFor(
+    const building = yield* turnFor({
       night,
-      night.builder,
-      number,
-      `gate-${suffix}`,
+      who: night.builder,
+      task: number,
+      gate: `gate-${suffix}`,
+      name: rounds === 0 ? `build-${number}` : `fix-${suffix}`,
       nightEnd,
-      undefined,
-    );
-    if (room.over !== undefined) {
+      turnMs: (now, earlier) => turnMs(now) - earlier,
+      thread,
+      ask: (name, continued, timeout) =>
+        agent.try(name, {
+          returns: Built,
+          timeout,
+          deadline: nightEnd,
+          limitWaits: 0,
+          ...(continued === undefined
+            ? {
+                brief: buildBrief(night.setup, task, night),
+                model: night.builder,
+                project,
+                title: `Overnight ${number}: ${task.title}`,
+                workspace: { type: "worktree" as const, baseRef: from, branch },
+                runtimeMode: "auto" as const,
+              }
+            : // A thread that has this round's feedback only stopped for a usage limit.
+              { brief: name.includes("-after-") ? GO_ON : feedback!, thread: continued }),
+        }),
+    });
+    spent += building.earlier;
+    thread = building.thread;
+    if (thread !== undefined) threads.add(thread.threadId);
+    if (building.over !== undefined) {
       return thread === undefined
         ? {
             threads,
-            outcome: { ...about, status: "not_run" as const, reason: room.over },
-            over: room.over,
+            outcome: { ...about, status: "not_run" as const, reason: building.over },
+            over: building.over,
             moved,
             read,
           }
-        : parked(`${room.over} ${sentBack}`.trim(), room.over);
+        : parked(`${building.over} ${sentBack}`.trim(), building.over);
     }
-    if (room.parked !== undefined) return parked(room.parked);
-    if (turnMs(room.now!) <= 0) return parked(outOfTime);
-
-    const built = yield* agent.try(rounds === 0 ? `build-${number}` : `fix-${suffix}`, {
-      returns: Built,
-      timeout: turnMs(room.now!),
-      deadline: nightEnd,
-      limitWaits: 3,
-      ...(thread === undefined
-        ? {
-            brief: buildBrief(night.setup, task, night),
-            model: night.builder,
-            project,
-            title: `Overnight ${number}: ${task.title}`,
-            workspace: { type: "worktree" as const, baseRef: from, branch },
-            runtimeMode: "auto" as const,
-          }
-        : { brief: feedback!, thread }),
-    });
-    thread = built.thread ?? thread;
-    if (thread !== undefined) threads.add(thread.threadId);
+    if (building.parked !== undefined) return parked(building.parked);
+    if (building.timedOut) return parked(outOfTime);
+    const built = building.answer!;
     const turned = yield* step(
       `built-${suffix}`,
       { returns: Schema.Number },
       Effect.sync(() => Date.now()),
     );
-    spent += Math.max(0, turned - room.now! - (built.waitedMs ?? 0));
+    spent += Math.max(0, turned - building.now!);
     ({ moved, read } = yield* look(night, `main-${suffix}`, found));
     if (moved !== undefined) return stopped();
     if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
@@ -953,34 +1048,44 @@ const runTask = Effect.fnUntraced(function* (
 
     const commit = checkedAt.tip!;
     const turn = `${number}-${rounds}`;
-    const reviewing = yield* roomFor(
+    // A branch of its own, so nothing it commits lands on the task's.
+    const reading = `overnight-review/${night.date}-${turn}-${run.id.slice(0, 8)}`;
+    const reviewing = yield* turnFor({
       night,
-      night.reviewer,
-      number,
-      `review-gate-${turn}`,
+      who: night.reviewer,
+      task: number,
+      gate: `review-gate-${turn}`,
+      name: `review-${turn}`,
       nightEnd,
-      uncommitted(project, branch),
-    );
+      and: uncommitted(project, branch),
+      turnMs: (now, earlier) => turnMs(now) - earlier,
+      thread: undefined,
+      ask: (name, continued, timeout) =>
+        agent.try(name, {
+          returns: Review,
+          timeout,
+          deadline: nightEnd,
+          limitWaits: 0,
+          ...(continued === undefined
+            ? {
+                brief: reviewBrief(task, from, commit),
+                model: night.reviewer,
+                project,
+                title: `Overnight ${number} review: ${task.title}`,
+                workspace: { type: "worktree" as const, baseRef: commit, branch: reading },
+                runtimeMode: "auto" as const,
+              }
+            : { brief: GO_ON, thread: continued }),
+        }),
+    });
+    spent += reviewing.earlier;
+    if (reviewing.thread !== undefined) threads.add(reviewing.thread.threadId);
     if (reviewing.over !== undefined) {
       return parked(`No review. ${reviewing.over}`, reviewing.over);
     }
     if (reviewing.parked !== undefined) return parked(`No review. ${reviewing.parked}`);
-    if (turnMs(reviewing.now!) <= 0) return parked(`No review. ${outOfTime}`);
-    // A branch of its own, so nothing it commits lands on the task's.
-    const reading = `overnight-review/${night.date}-${turn}-${run.id.slice(0, 8)}`;
-    const review = yield* agent.try(`review-${turn}`, {
-      brief: reviewBrief(task, from, commit),
-      returns: Review,
-      model: night.reviewer,
-      project,
-      title: `Overnight ${number} review: ${task.title}`,
-      workspace: { type: "worktree", baseRef: commit, branch: reading },
-      runtimeMode: "auto",
-      timeout: turnMs(reviewing.now!),
-      deadline: nightEnd,
-      limitWaits: 3,
-    });
-    if (review.thread !== undefined) threads.add(review.thread.threadId);
+    if (reviewing.timedOut) return parked(`No review. ${outOfTime}`);
+    const review = reviewing.answer!;
     const judged = yield* step.try(
       `reviewed-${turn}`,
       { returns: Reviewed },
@@ -998,7 +1103,7 @@ const runTask = Effect.fnUntraced(function* (
       }),
     );
     if (judged.outcome === "failed") return parked(judged.reason);
-    spent += Math.max(0, judged.value.now - reviewing.now! - (review.waitedMs ?? 0));
+    spent += Math.max(0, judged.value.now - reviewing.now!);
     ({ moved, read } = yield* look(night, `main-review-${turn}`, found));
     if (moved !== undefined) return stopped();
     if (judged.value.reason !== undefined) return parked(judged.value.reason);

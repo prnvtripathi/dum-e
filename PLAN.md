@@ -105,9 +105,6 @@ Found while building and testing 3.1 to 3.14. **First** means before you rely on
 | -------------- | ------------------------------------------------------------------------------------------------------ | ----- |
 | Not tried yet  | A real night, and the real Telegram service, including a pull request and Resume from it               | First |
 | Not tried yet  | The desktop window, a second machine, and a new client with an older server                            | First |
-| Overnight      | A server crash can leave check processes running                                                       | First |
-| Overnight      | Quota is not checked again after an agent waits for a reset                                            | First |
-| Overnight      | Haiku in Auto asks before file edits, which stalls a night. Refuse or warn when it is the builder      | First |
 | Limits         | A usage-limit wait that starts mid-turn can overrun by up to 6 hours outside nights                    | First |
 | Limits         | The default limits (4 hours, 50 turns) stop long orchestrator threads                                  | Next  |
 | Limits         | The "10 points a night" quota rule is not built                                                        | Next  |
@@ -270,7 +267,7 @@ shell skip this, so turn on GitHub push protection as well.
 ### 3.7 Overnight build, check and review loop
 
 **Status:** done. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one. Squash merges are
-not noticed, and a server crash can leave check processes running.
+not noticed.
 
 **What it does:** takes approved tasks one at a time and leaves tested work on a branch other than `main`.
 

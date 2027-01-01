@@ -85,7 +85,7 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 
 | Field            | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builder`        | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
+| `builder`        | The Claude or Codex instance, as named in Settings, and the model. Not Claude Haiku, which asks before each file edit                                                   |
 | `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
 | `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
 | `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
@@ -143,6 +143,8 @@ It runs your setup and checks on the unchanged code, confirms both agents may wo
 
 A check command ended by a signal from outside, as when the server is shutting down, is run once more before it counts against the task.
 
+If the server crashes during a check, what the check started keeps running until the next check on that computer, which ends it.
+
 The question lists the tasks, their checks and the night's limits, then each task's text in full, as written. A character you would not see, or that reorders text, shows as its code, such as `⟨U+202E⟩`.
 
 ## Review and fixes
@@ -193,7 +195,7 @@ The run's result starts with a summary, then the night's branch and its commit, 
 
 Each task that was built also says how many fix rounds it used.
 
-A 5-hour limit that resets before the night ends is waited out. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
+A 5-hour limit that resets before the night ends is waited out, and the quota caps are read again before the agent goes on. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
 
 ### Merge it
 
