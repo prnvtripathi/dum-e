@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumnIcon,
   LayoutListIcon,
   SettingsIcon,
+  OctagonXIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -31,6 +32,8 @@ import {
   SidebarTrigger,
   useSidebarMobile,
 } from "../ui/sidebar";
+import { requestStopEverything } from "../runStop/runStopStore";
+import { useStopEverythingSupported } from "../runStop/useStopEverythingSupported";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
@@ -274,6 +277,23 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   );
 });
 
+function StopEverythingItem() {
+  const supported = useStopEverythingSupported();
+  if (!supported) return null;
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton onClick={requestStopEverything}>
+          <OctagonXIcon />
+          <span>
+            <T>Stop everything</T>
+          </span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
+
 export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   isElectron,
 }: {
@@ -286,6 +306,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
         <SidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
+      <StopEverythingItem />
       <div className={cn(isElectron && "drag-region")}>
         <SidebarUtilityMenu />
       </div>

@@ -316,6 +316,7 @@ function createTextGeneration(
       Effect.succeed({
         title: "Update workflow",
       }),
+    generateNightSummary: () => Effect.succeed({ line: "" }),
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     ...overrides,
   };
@@ -365,6 +366,7 @@ function createTextGeneration(
             }),
         ),
       ),
+    generateNightSummary: (input) => implementation.generateNightSummary(input),
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
   };
 }
@@ -4476,6 +4478,85 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  // Built at run time: a key written out here would stop this repository's own push.
+  const madeUpToken = () => `ghp_${"aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zA".repeat(2).slice(0, 36)}`;
+
+  it.effect("a likely secret stops every push here until a person approves that finding", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("dume-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      const companionDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/leak"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "client.ts"), `${madeUpToken()}\n`);
+      const onOrigin = runGit(repoDir, ["ls-remote", originDir, "refs/heads/feature/leak"]).pipe(
+        Effect.map((result) => result.stdout),
+      );
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: {
+          privateRemote: { url: companionDir, repository: "pingdotgg/codething-mvp.private" },
+          prListOtherwise: [],
+        },
+      });
+      const request = {
+        cwd: repoDir,
+        projectId: ProjectId.make("project-1"),
+        title: "Feature",
+        body: "Body",
+      };
+
+      // An agent opening a pull request has no way to approve, public or private.
+      yield* runGit(repoDir, ["add", "client.ts"]);
+      yield* runGit(repoDir, ["commit", "-m", "Add client"]);
+      for (const isPrivate of [false, true]) {
+        const refused = yield* manager
+          .createPullRequest({ ...request, private: isPrivate })
+          .pipe(Effect.flip);
+        expect(refused.message).toContain("Push stopped: possible secret");
+        expect(refused.message).toContain("client.ts:1");
+        expect(refused.message).not.toContain(madeUpToken());
+        // The Git menu pushes a private branch to the normal remote, so it is never offered.
+        expect(refused.message.includes("with Push anyway")).toBe(!isPrivate);
+        expect(refused.message.includes("normal remote")).toBe(isPrivate);
+        expect(globalThis.JSON.stringify(refused).includes("with Push anyway")).toBe(!isPrivate);
+      }
+      expect(yield* onOrigin).toBe("");
+      expect(providerCalls.filter((call) => call.operation === "createChangeRequest")).toHaveLength(
+        0,
+      );
+      // The stopped private push left the branch pushing where it did.
+      expect((yield* runGit(repoDir, ["config", "--list"])).stdout.toLowerCase()).not.toContain(
+        "branch.feature/leak.pushremote=",
+      );
+
+      const stopped = yield* runStackedAction(manager, { cwd: repoDir, action: "push" }).pipe(
+        Effect.flip,
+      );
+      const approval =
+        stopped._tag === "GitCommandError" ? (stopped.secretScan?.approval ?? "") : "";
+      expect(approval).not.toBe("");
+      expect(yield* onOrigin).toBe("");
+      const phases: Array<string> = [];
+      yield* manager.runStackedAction(
+        { cwd: repoDir, action: "push", actionId: "push-anyway", approvedSecrets: approval },
+        {
+          progressReporter: {
+            publish: (event) =>
+              Effect.sync(() => {
+                if (event.kind === "phase_started") phases.push(event.label);
+              }),
+          },
+        },
+      );
+      expect(phases).toEqual(["Checking for secrets...", "Pushing..."]);
+      expect(yield* onOrigin).toContain(
+        (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+      );
+    }),
+  );
+
   it.effect("createPullRequest pushes to the push remote and never to the base branch", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("dume-git-manager-");
@@ -6119,4 +6200,303 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ]);
     }),
   );
+
+  describe("commit thread trailer", () => {
+    const safeThreadId = ThreadId.make("0b507eb3-310b-4228-b722-142be6bd2571");
+    const projectId = ProjectId.make("11111111-1111-4111-8111-111111111111");
+    const claudeInstanceId = ProviderInstanceId.make("work-claude");
+    const claudeProvider = {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      instanceId: claudeInstanceId,
+      displayName: "Work Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: "claude-opus-5-6", name: "Claude Opus 5.6", isCustom: false },
+        { slug: "secret-internal-proxy", name: "Secret Internal Proxy", isCustom: true },
+      ],
+    } as unknown as ServerProvider;
+
+    const seedCommitThread = (repoDir: string, threadId: ThreadId, model: string) =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const createdAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+        yield* store.apply({
+          id: EventId.make(`event:commit-trailer:${threadId}`),
+          type: "thread.created",
+          threadId,
+          providerInstanceId: claudeInstanceId,
+          occurredAt: createdAt,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId,
+            title: "Secret title that must never appear in commits",
+            providerInstanceId: claudeInstanceId,
+            modelSelection: { instanceId: claudeInstanceId, model },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: repoDir,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt,
+            updatedAt: createdAt,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+      });
+
+    const readHeadMessage = (repoDir: string) =>
+      runGit(repoDir, ["log", "-1", "--pretty=%B"]).pipe(
+        Effect.map((result) => result.stdout.replace(/\n$/, "")),
+      );
+
+    it.effect("leaves commit messages byte for byte unchanged when disabled", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "off\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-off",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "feat: keep untouched\n\nBody text.",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe("feat: keep untouched\n\nBody text.\n");
+      }),
+    );
+
+    it.effect("appends Dume-Thread trailer after one blank line when enabled per project", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "on\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            projectSettingsOverrides: { [projectId]: { addThreadToCommits: true } },
+          },
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-on",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "feat: link commit",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `feat: link commit\n\nDume-Thread: ${safeThreadId} (claude, claude-opus-5-6)\n`,
+        );
+      }),
+    );
+
+    it.effect("groups Dume-Thread with existing trailers and replaces duplicates", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "trailers\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            addThreadToCommits: true,
+          },
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-dedupe",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: [
+            "feat: retry commit",
+            "",
+            "Explains why.",
+            "",
+            "Co-Authored-By: Alice <alice@example.com>",
+            "Dume-Thread: 11111111-1111-1111-1111-111111111111 (codex, gpt-5)",
+            "dume-thread: 22222222-2222-2222-2222-222222222222 (claude, custom)",
+          ].join("\n"),
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          [
+            "feat: retry commit",
+            "",
+            "Explains why.",
+            "",
+            "Co-Authored-By: Alice <alice@example.com>",
+            `Dume-Thread: ${safeThreadId} (claude, claude-opus-5-6)`,
+            "",
+          ].join("\n"),
+        );
+      }),
+    );
+
+    it.effect("keeps a --- line in the body above the trailer", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "divider\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: { ...DEFAULT_SERVER_SETTINGS, addThreadToCommits: true },
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-divider",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "docs: rule\n\nabove\n---\nbelow",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `docs: rule\n\nabove\n---\nbelow\n\nDume-Thread: ${safeThreadId} (claude, claude-opus-5-6)\n`,
+        );
+      }),
+    );
+
+    it.effect("never joins the trailer to a subject that looks like one", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "subject\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: { ...DEFAULT_SERVER_SETTINGS, addThreadToCommits: true },
+          seed: seedCommitThread(repoDir, safeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-subject",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "fix: thing",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `fix: thing\n\nDume-Thread: ${safeThreadId} (claude, claude-opus-5-6)\n`,
+        );
+      }),
+    );
+
+    it.effect.each([
+      ["anthropic/claude-opus-5-6", "claude-opus-5-6"],
+      ["acme-corp/internal-model", "custom"],
+    ])("publishes only a public model name for OpenCode %s", ([model, published]) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "opencode\n");
+        const { manager } = yield* makeManager({
+          providers: [
+            {
+              ...claudeProvider,
+              driver: ProviderDriverKind.make("opencode"),
+              models: [{ slug: model!, name: model!, isCustom: false, capabilities: null }],
+            },
+          ],
+          serverSettings: { ...DEFAULT_SERVER_SETTINGS, addThreadToCommits: true },
+          seed: seedCommitThread(repoDir, safeThreadId, model!),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-opencode",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "feat: opencode",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `feat: opencode\n\nDume-Thread: ${safeThreadId} (opencode, ${published})\n`,
+        );
+      }),
+    );
+
+    it.effect("omits trailer for unsafe imported thread ids", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "unsafe\n");
+        const unsafeThreadId = ThreadId.make("import:my-work-account:session-123");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            addThreadToCommits: true,
+          },
+          seed: seedCommitThread(repoDir, unsafeThreadId, "claude-opus-5-6"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-unsafe",
+          cwd: repoDir,
+          action: "commit",
+          threadId: unsafeThreadId,
+          commitMessage: "feat: unsafe id",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe("feat: unsafe id\n");
+      }),
+    );
+
+    it.effect("writes custom for user-named models", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("dume-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "file.txt"), "custom\n");
+        const { manager } = yield* makeManager({
+          providers: [claudeProvider],
+          serverSettings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            addThreadToCommits: true,
+          },
+          seed: seedCommitThread(repoDir, safeThreadId, "secret-internal-proxy"),
+        });
+
+        yield* manager.runStackedAction({
+          actionId: "action-trailer-custom-model",
+          cwd: repoDir,
+          action: "commit",
+          threadId: safeThreadId,
+          commitMessage: "feat: custom model",
+        });
+
+        expect(yield* readHeadMessage(repoDir)).toBe(
+          `feat: custom model\n\nDume-Thread: ${safeThreadId} (claude, custom)\n`,
+        );
+      }),
+    );
+  });
 });

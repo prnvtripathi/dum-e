@@ -1198,6 +1198,63 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
   );
 
+  it.effect("does not give a new subagent a deny list rule that was turned off", () =>
+    Effect.gen(function* () {
+      const [root, child] = ["ses_root", "ses_child"];
+      const push = { action: "shell", pattern: "git push*--force*", effect: "deny" } as const;
+      let denyRules: ReadonlyArray<ProviderHost.DenyTextRule> = [push];
+      // Whether OpenCode already held the root's rules at each claim of cover.
+      const claims: boolean[] = [];
+      let forgotten = 0;
+      // OpenCode 1.x appends on update, and a child starts with its parent's denies.
+      const perms = new Map<string, Rules>();
+      const append = (sessionID: string, rules: Rules) =>
+        perms.set(sessionID, [...(perms.get(sessionID) ?? []), ...rules]);
+      const { thread, push: emit } = yield* openHarness({
+        suffix: "child-deny",
+        sid: root,
+        host: {
+          denyList: {
+            textRules: () => Effect.sync(() => denyRules),
+            accepted: () => Effect.sync(() => void claims.push(perms.has(root))),
+            forget: () => Effect.sync(() => void forgotten++),
+          },
+        },
+        session: {
+          create: async ({ permission }: { permission: Rules }) => {
+            append(root, permission);
+            return ok(sess(root, { permission }));
+          },
+          get: async ({ sessionID }: { sessionID: string }) =>
+            ok(
+              sess(sessionID, {
+                directory: "/workspace",
+                ...(sessionID === child ? { parentID: root } : {}),
+                permission: perms.get(sessionID),
+              }),
+            ),
+          update: async (i: { sessionID: string; permission: Rules }) => (
+            append(i.sessionID, i.permission),
+            ok(sess(i.sessionID))
+          ),
+        },
+      });
+      yield* thread.startTurn("hello");
+      assert.equal(forgotten, 1);
+      assert.isNotEmpty(claims);
+      assert.notInclude(claims, false);
+      assert.equal(permAction(perms.get(root)!, "bash"), "deny");
+      denyRules = [];
+      yield* thread.resume();
+      append(
+        child,
+        perms.get(root)!.filter((rule) => rule.action === "deny"),
+      );
+      yield* emit(ev.task("prt_task", "running", child, { sid: root }));
+      assert.equal(permAction(perms.get(child)!, "bash"), "allow");
+    }),
+  );
+
   it.effect("applies runtime policy changes to legacy and active subagent sessions", () =>
     Effect.gen(function* () {
       const [full, sup] = [
@@ -3369,6 +3426,27 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }
       }),
   );
+
+  it("puts the deny list last, and its exceptions never widen the mode", () => {
+    const rules = [
+      { action: "shell", pattern: "git push*--force*", effect: "deny" },
+      { action: "read", pattern: "*.env.example", effect: "except" },
+      { action: "edit", pattern: "*/secrets/files/*", effect: "except" },
+    ] as const;
+    for (const [mode, edit] of [
+      ["full-access", "allow"],
+      ["approval-required", "ask"],
+    ] as const) {
+      const base = openCodePermissionRules(policyOf(mode), []);
+      assert.deepStrictEqual(openCodePermissionRules(policyOf(mode), [], rules), [
+        ...base,
+        { permission: "bash", pattern: "git push*--force*", action: "deny" },
+        // OpenCode's own rules already let this example through.
+        { permission: "read", pattern: "*.env.example", action: "allow" },
+        { permission: "edit", pattern: "*/secrets/files/*", action: edit },
+      ]);
+    }
+  });
 
   it("maps runtime modes, sandbox policies, child bounds, admission, and revert boundaries", () => {
     const rOf = (m: Policy["runtimeMode"], ov: Partial<Policy> = {}) =>

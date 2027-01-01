@@ -7,7 +7,7 @@ New to Dum-E? Start with the **[User Guide & Index](./user/README.md)** for how 
 ### Essentials
 
 - [Install Dum-E](./user/install.md) · [Welcome page](./user/welcome-page.md) · [FAQ](./user/faq.md)
-- [Working with threads](./user/thread-sidebar.md) · [Overview](./user/overview.md) · [Messages and context](./user/composer.md) · [Permission modes](./user/permission-modes.md) · [Deny list](./user/deny-list.md)
+- [Working with threads](./user/thread-sidebar.md) · [Overview](./user/overview.md) · [Project notes](./user/project-notes.md) · [Messages and context](./user/composer.md) · [Permission modes](./user/permission-modes.md) · [Deny list](./user/deny-list.md) · [Stop everything](./user/stop-everything.md) · [Run limits](./user/run-limits.md) · [Decision log](./user/decision-log.md) · [Telegram](./user/telegram.md)
 - [Diffs and workspace files](./user/diffs.md) · [Source control](./user/source-control.md) · [Subagents and delegation](./user/subagents.md)
 - [Settings and project overrides](./user/project-settings.md) · [Project config (`dume.json`)](./user/dume-json.md) · [Multi-repo projects](./user/multi-repo-projects.md)
 

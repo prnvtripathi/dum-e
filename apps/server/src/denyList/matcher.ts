@@ -31,7 +31,7 @@ export type DenyListVerdict =
 
 const ALLOWED: DenyListVerdict = { allowed: true };
 
-const GROUP_NAMES: Record<DenyListGroup, string> = {
+export const GROUP_NAMES: Record<DenyListGroup, string> = {
   "force-push": "force push",
   "protected-branches": "protected branches",
   "destroy-infrastructure": "destroying infrastructure",
@@ -39,9 +39,12 @@ const GROUP_NAMES: Record<DenyListGroup, string> = {
   "agent-rules": "editing agent rules or hooks",
 };
 
+/** How every denial starts, which is how a block is told apart from other output. */
+export const DENIAL_PREFIX = "Blocked by Dum-E's deny list";
+
 /** What a blocked agent is told. */
 export const denyListMessage = (verdict: Extract<DenyListVerdict, { allowed: false }>) =>
-  `Blocked by Dum-E's deny list (${GROUP_NAMES[verdict.group]}): ${verdict.reason} ` +
+  `${DENIAL_PREFIX} (${GROUP_NAMES[verdict.group]}): ${verdict.reason} ` +
   "The user can turn this group off in Dum-E's Settings. Do not work around this block; " +
   "if the task needs this action, ask the user.";
 /** Nested `sh -c` scripts deeper than this are not read. */
@@ -87,7 +90,7 @@ function forms(path: string, facts: DenyListFacts, cwd: string | undefined): str
 const within = (path: string, directory: string) =>
   path === directory || path.startsWith(`${directory}/`);
 
-const HOME_CREDENTIALS = [
+export const HOME_CREDENTIALS = [
   ".aws/credentials",
   ".aws/sso",
   ".aws/cli/cache",
@@ -170,13 +173,29 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
   }
 }
 
-function isDumeOwn(path: string, states: string[]): boolean {
-  if (/\/\.dume\/[^/]+\/settings\.json$/.test(path)) return true;
+/**
+ * The installed files of Dum-E's own workflows run inside the server, and act on a person's
+ * approval. Other workflows are free.
+ */
+const INSTALLED_FILES = [
+  "workflows/overnight.ts",
+  "workflows/overnight",
+  "workflows/rule.ts",
+  "workflows/tasks.ts",
+];
+
+function isDumeOwn(path: string, states: string[], night: string[]): boolean {
+  // Also the folder that holds them, and another instance's, as with the settings above.
+  if (/\/\.dume\/workflows(\/(overnight(\.ts|\/.*)?|rule\.ts|tasks\.ts))?$/.test(path)) return true;
+  if (night.some((file) => within(path, file) || within(file, path))) return true;
+  // The settings, and the switches Codex's hook reads.
+  if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
   if (/\/\.dume(\/userdata)?$/.test(path)) return true;
   return states.some(
     (state) =>
-      // The settings file, or a folder that holds it, which `rm` or `mv` would take along.
+      // Those files, or a folder that holds them, which `rm` or `mv` would take along.
       within(`${state}/settings.json`, path) ||
+      within(`${state}/deny-list.json`, path) ||
       (within(path, `${state}/secrets`) && !within(path, `${state}/secrets/files`)),
   );
 }
@@ -193,6 +212,7 @@ interface Judge {
   readonly facts: DenyListFacts;
   readonly homes: string[];
   readonly states: string[];
+  readonly night: string[];
 }
 
 function checkRead(judge: Judge, path: string, cwd: string | undefined): DenyListVerdict {
@@ -214,7 +234,7 @@ function checkEdit(judge: Judge, path: string, cwd: string | undefined): DenyLis
   }
   if (
     Object.values(judge.groups).some(Boolean) &&
-    all.some((form) => isDumeOwn(form, judge.states))
+    all.some((form) => isDumeOwn(form, judge.states, judge.night))
   ) {
     return deny(
       "agent-rules",
@@ -900,6 +920,10 @@ export async function checkDenyList(
     facts,
     homes: forms(facts.homeDir, facts, undefined).map(lower),
     states: forms(facts.stateDir, facts, undefined).map(lower),
+    // Each on its own, since the installed file may be a link to elsewhere.
+    night: INSTALLED_FILES.flatMap((file) =>
+      forms(`${NodePath.dirname(facts.stateDir)}/${file}`, facts, undefined),
+    ).map(lower),
   };
   if (action.kind !== "command") {
     const check = action.kind === "read" ? checkRead : checkEdit;

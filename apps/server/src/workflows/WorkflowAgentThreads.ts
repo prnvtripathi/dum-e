@@ -20,6 +20,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -58,6 +59,7 @@ const refusalOf = (cause: unknown): string | undefined =>
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${refusalOf(cause) ?? (cause instanceof Error ? cause.message : String(cause))}`,
+    ...(RunGate.findRunRefusal(cause)?.reason === "agents" ? { full: true } : {}),
   });
 
 const make = Effect.gen(function* () {
@@ -154,7 +156,42 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
+  // Sets the thread's limit recovery for the workflow, or with null lets go of it.
+  const holdThread = Effect.fn("WorkflowAgentThreads.holdThread")(
+    function* (threadId: ThreadId, continuesAt: string | null) {
+      const shell = yield* threads.getThreadShell(threadId);
+      const runId = shell?.latestRunId;
+      const resetAt = shell?.usageLimitResetAt;
+      if (runId == null || resetAt == null) return;
+      const held = shell?.limitRecovery;
+      if (continuesAt === null && (held?.runId !== runId || held.workflowResumeAt === undefined)) {
+        return;
+      }
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(
+          `workflow:limit:${threadId}:${runId}:${continuesAt ?? "released"}`,
+        ),
+        threadId,
+        limitRecovery: { runId, resetAt, autoResume: false, workflowResumeAt: continuesAt },
+      });
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not mark a thread as waiting for its workflow", {
+            threadId,
+            cause,
+          }),
+        ),
+      ),
+  );
+
   const agents = WorkflowAgents.of({
+    holdForLimit: Effect.fn("WorkflowAgentThreads.holdForLimit")(function* (turn, continuesAt) {
+      if (elsewhere(turn.environment) !== undefined) return;
+      yield* holdThread(ThreadId.make(turn.threadId), continuesAt);
+    }),
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = agentMessageId(input.key);
       const environment = elsewhere(input.environment);
@@ -337,6 +374,12 @@ const make = Effect.gen(function* () {
             detail: error ? `${run.status}: ${error}` : run.status,
             reply: "",
             ...(failure?.class === "usage_limit" ? { usageLimited: true } : {}),
+            // A reset that had passed when the turn ended is nothing to wait for.
+            ...(failure?.class === "usage_limit" &&
+            failure.resetAt != null &&
+            Date.parse(failure.resetAt) > DateTime.toEpochMillis(run.completedAt ?? run.requestedAt)
+              ? { resetAt: failure.resetAt }
+              : {}),
             // ACP's stop reason, which the Claude adapter reports under the same code.
             ...(failure?.code === "refusal" ? { refused: true } : {}),
           };
@@ -368,6 +411,7 @@ const make = Effect.gen(function* () {
         .getThreadShell(threadId)
         .pipe(Effect.mapError(failed("Could not read the thread")));
       if (shell === null) return "ended" as const;
+      yield* holdThread(threadId, null);
       const stopped = yield* threads
         .interruptThread({
           projectId: shell.projectId,
@@ -386,6 +430,7 @@ const make = Effect.gen(function* () {
   });
   // Thread launches and sends are user work, not engine bookkeeping, so they are never sampled.
   return WorkflowAgents.of({
+    holdForLimit: agents.holdForLimit,
     start: Effect.fnUntraced(function* (input) {
       return yield* withoutRoutineSpans(agents.start(input));
     }),

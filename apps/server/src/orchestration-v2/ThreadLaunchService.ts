@@ -82,6 +82,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as RunGate from "./RunGate.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -207,6 +208,8 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   },
 ) {
   override get message(): string {
+    const refusal = RunGate.findRunRefusal(this.cause);
+    if (refusal !== undefined) return refusal.message;
     return `Thread launch ${this.commandId} failed during ${this.operation}.`;
   }
 }
@@ -379,6 +382,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const runGate = yield* RunGate.RunGate;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -1651,6 +1655,10 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
+      // Before a folder, thread or setup script exists. A replay of an accepted launch still reads.
+      if (Option.isNone(launchReceipt)) {
+        yield* runGate.check.pipe(Effect.mapError(mapError(input, "create-thread")));
+      }
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
@@ -2153,4 +2161,4 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ThreadLaunchService, make);
+export const layer = Layer.effect(ThreadLaunchService, make).pipe(Layer.provide(RunGate.layer));

@@ -20,6 +20,7 @@ import type { ProviderInstance } from "@dume/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as TextGenerationOperations from "@dume/provider-core/server/textGenerationOperations";
 
 export type {
@@ -29,6 +30,8 @@ export type {
   CommitMessageGenerationResult,
   PrContentGenerationInput,
   PrContentGenerationResult,
+  NightSummaryGenerationInput,
+  NightSummaryGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
   ThreadTitleGenerationInput,
@@ -44,7 +47,8 @@ type TextGenerationOp =
   | "generatePrContent"
   | "generateBranchName"
   | "generateThreadTitle"
-  | "generateReviewGuide";
+  | "generateReviewGuide"
+  | "generateNightSummary";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -71,6 +75,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const runGate = yield* RunGate.RunGate;
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     selection: ModelSelection,
@@ -80,6 +85,11 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    yield* runGate.check.pipe(
+      Effect.mapError(
+        (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
+      ),
+    );
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
@@ -171,6 +181,22 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    // The model asked for or none: its quota was checked, so no fallback stands in for it.
+    generateNightSummary: Effect.fn("TextGeneration.generateNightSummary")(function* (input) {
+      const operation = "generateNightSummary";
+      yield* runGate.check.pipe(
+        Effect.mapError(
+          (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
+        ),
+      );
+      const { instanceId } = input.modelSelection;
+      return yield* installationGate.execute(
+        instanceId,
+        resolveInstance(registry, operation, instanceId).pipe(
+          Effect.flatMap((service) => service.generateNightSummary(input)),
+        ),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
@@ -244,4 +270,5 @@ export const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(TextGeneration, make).pipe(
   Layer.provideMerge(TextGenerators.layer),
+  Layer.provide(RunGate.layer),
 );

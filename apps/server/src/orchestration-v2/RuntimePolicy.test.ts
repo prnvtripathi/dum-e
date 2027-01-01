@@ -5,12 +5,13 @@ import { EventId, ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@dume/contracts/managedPolicy";
 import type { ModelSelection } from "@dume/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@dume/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@dume/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { RuntimeMode } from "@dume/contracts/providerPolicy";
 import type { ServerProvider } from "@dume/contracts/server";
 import type { ProviderInstance } from "@dume/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@dume/provider-core/server/ProviderAdapter";
 import * as Layer from "effect/Layer";
@@ -23,6 +24,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as WorktreePorts from "../workspace/WorktreePorts.ts";
+import { makeCheckouts } from "../workspace/WorktreePorts.testkit.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
@@ -150,6 +153,11 @@ function seededProjectStoreLayer(
   ).pipe(Layer.provide(store), Layer.provideMerge(database), Layer.orDie);
 }
 
+const layerWorktreePorts = WorktreePorts.layer.pipe(
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(NodeServices.layer),
+);
+
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   options?: {
@@ -173,6 +181,7 @@ const layerWithPolicy = (
       }),
     ),
     Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provideMerge(layerWorktreePorts),
   );
 
 const layerTest = layerWithPolicy();
@@ -361,3 +370,40 @@ it.layer(
     }),
   );
 });
+
+it.effect("hands an agent its linked worktree's port, and none anywhere else", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const ports = yield* WorktreePorts.WorktreePorts;
+    const checkouts = yield* makeCheckouts();
+    const worktree = yield* checkouts.addWorktree("feature");
+    const now = yield* DateTime.now;
+    const environmentIn = (worktreePath: string | null) =>
+      policy
+        .resolve({ thread: makeThread({ now, worktreePath }), modelSelection })
+        .pipe(Effect.map(ProviderAdapter.runtimePolicyEnvironment));
+
+    const port = yield* ports.portFor(worktree);
+    assert.isDefined(port);
+    // The instance's own GitHub token leaves the checkout's variables out, not the port.
+    assert.deepEqual(yield* environmentIn(worktree), { DUME_WORKTREE_PORT: String(port) });
+    for (const directory of [checkouts.main, path.join(checkouts.root, "missing"), null]) {
+      assert.deepEqual(yield* environmentIn(directory), {}, String(directory));
+    }
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        settings: {
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              environment: [{ name: "GH_TOKEN", value: "own-token", sensitive: true }],
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);

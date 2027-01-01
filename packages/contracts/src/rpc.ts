@@ -1,3 +1,4 @@
+import { DenyListStatusSnapshot } from "./denyList.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -369,6 +370,24 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
+import { DecisionLogError, DecisionLogListInput, DecisionLogListResult } from "./decisionLog.ts";
+import {
+  ProjectNote,
+  ProjectNotesDeleteInput,
+  ProjectNotesError,
+  ProjectNotesListInput,
+  ProjectNotesListResult,
+  ProjectNotesSaveInput,
+} from "./projectNotes.ts";
+import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
+import {
+  TelegramConfirmInput,
+  TelegramConnectInput,
+  TelegramError,
+  TelegramPairResult,
+  TelegramSettingsInput,
+  TelegramState,
+} from "./telegram.ts";
 import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
@@ -411,7 +430,15 @@ import {
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
-import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import {
+  UsagePricing,
+  UsageReadError,
+  UsageSummary,
+  UsageSummaryInput,
+  ProjectCosts,
+  ThreadCostInput,
+  TurnCost,
+} from "./usage.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -437,6 +464,8 @@ import {
   WorkflowRunGetInput,
   WorkflowRunResumeInput,
   WorkflowRunsAbout,
+  WorkflowNightReportInput,
+  WorkflowNightReportResult,
   WorkflowRunsAboutInput,
   WorkflowCounts,
   WorkflowRunsUpdate,
@@ -646,11 +675,14 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetThreadCost: "server.getThreadCost",
+  serverGetProjectCosts: "server.getProjectCosts",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
+  workflowsNightReport: "workflows.nightReport",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
@@ -732,6 +764,7 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
+  subscribeDenyListStatus: "subscribeDenyListStatus",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -745,6 +778,22 @@ export const WS_METHODS = {
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
+  projectNotesList: "projectNotes.list",
+  projectNotesSave: "projectNotes.save",
+  projectNotesDelete: "projectNotes.delete",
+  decisionLogList: "decisionLog.list",
+  telegramConnect: "telegram.connect",
+  telegramDisconnect: "telegram.disconnect",
+  telegramPair: "telegram.pair",
+  telegramConfirm: "telegram.confirm",
+  telegramCancelPairing: "telegram.cancelPairing",
+  telegramReconnect: "telegram.reconnect",
+  telegramSettings: "telegram.settings",
+  subscribeTelegram: "subscribeTelegram",
+
+  runStopStop: "runStop.stop",
+  runStopRelease: "runStop.release",
+  subscribeRunStop: "subscribeRunStop",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
 } as const;
 
@@ -1273,6 +1322,18 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
 });
 
+const WsServerGetThreadCostRpc = Rpc.make(WS_METHODS.serverGetThreadCost, {
+  payload: ThreadCostInput,
+  success: TurnCost,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetProjectCostsRpc = Rpc.make(WS_METHODS.serverGetProjectCosts, {
+  payload: Schema.Struct({}),
+  success: ProjectCosts,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
 const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
   payload: Schema.Struct({}),
   success: UsagePricing,
@@ -1666,6 +1727,13 @@ const WsProjectCloneRetryRpc = Rpc.make(WS_METHODS.projectCloneRetry, {
 const WsSubscribeProjectClonesRpc = Rpc.make(WS_METHODS.subscribeProjectClones, {
   payload: ProjectCloneSubscribeInput,
   success: ProjectCloneListEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsSubscribeDenyListStatusRpc = Rpc.make(WS_METHODS.subscribeDenyListStatus, {
+  payload: Schema.Struct({}),
+  success: DenyListStatusSnapshot,
   error: EnvironmentAuthorizationError,
   stream: true,
 });
@@ -2355,6 +2423,97 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
   stream: true,
 });
 
+const WsProjectNotesListRpc = Rpc.make(WS_METHODS.projectNotesList, {
+  payload: ProjectNotesListInput,
+  success: ProjectNotesListResult,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectNotesSaveRpc = Rpc.make(WS_METHODS.projectNotesSave, {
+  payload: ProjectNotesSaveInput,
+  success: ProjectNote,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectNotesDeleteRpc = Rpc.make(WS_METHODS.projectNotesDelete, {
+  payload: ProjectNotesDeleteInput,
+  error: Schema.Union([ProjectNotesError, EnvironmentAuthorizationError]),
+});
+
+const WsDecisionLogListRpc = Rpc.make(WS_METHODS.decisionLogList, {
+  payload: DecisionLogListInput,
+  success: DecisionLogListResult,
+  error: Schema.Union([DecisionLogError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramConnectRpc = Rpc.make(WS_METHODS.telegramConnect, {
+  payload: TelegramConnectInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramDisconnectRpc = Rpc.make(WS_METHODS.telegramDisconnect, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramPairRpc = Rpc.make(WS_METHODS.telegramPair, {
+  payload: Schema.Struct({}),
+  success: TelegramPairResult,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramConfirmRpc = Rpc.make(WS_METHODS.telegramConfirm, {
+  payload: TelegramConfirmInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramCancelPairingRpc = Rpc.make(WS_METHODS.telegramCancelPairing, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramReconnectRpc = Rpc.make(WS_METHODS.telegramReconnect, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramSettingsRpc = Rpc.make(WS_METHODS.telegramSettings, {
+  payload: TelegramSettingsInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeTelegramRpc = Rpc.make(WS_METHODS.subscribeTelegram, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
+  payload: RunStopInput,
+  success: RunStopResult,
+  error: Schema.Union([RunStopError, EnvironmentAuthorizationError]),
+});
+
+const WsRunStopReleaseRpc = Rpc.make(WS_METHODS.runStopRelease, {
+  payload: Schema.Struct({}),
+  success: RunStopState,
+  error: Schema.Union([RunStopError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeRunStopRpc = Rpc.make(WS_METHODS.subscribeRunStop, {
+  payload: Schema.Struct({}),
+  success: RunStopState,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
     /** Skip keybinding rules and updates for clients without a keybinding UI. */
@@ -2436,6 +2595,12 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   payload: WorkflowRunsAboutInput,
   success: WorkflowRunsAbout,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsNightReportRpc = Rpc.make(WS_METHODS.workflowsNightReport, {
+  payload: WorkflowNightReportInput,
+  success: WorkflowNightReportResult,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
@@ -2642,12 +2807,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerGetUsageSummaryRpc,
+  WsServerGetThreadCostRpc,
+  WsServerGetProjectCostsRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
+  WsWorkflowsNightReportRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
@@ -2713,6 +2881,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
+  WsSubscribeDenyListStatusRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,
@@ -2791,6 +2960,21 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewStopLocalServerRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsSubscribeServerConfigRpc,
+  WsProjectNotesListRpc,
+  WsProjectNotesSaveRpc,
+  WsProjectNotesDeleteRpc,
+  WsDecisionLogListRpc,
+  WsRunStopStopRpc,
+  WsRunStopReleaseRpc,
+  WsSubscribeRunStopRpc,
+  WsTelegramConnectRpc,
+  WsTelegramDisconnectRpc,
+  WsTelegramPairRpc,
+  WsTelegramConfirmRpc,
+  WsTelegramCancelPairingRpc,
+  WsTelegramReconnectRpc,
+  WsTelegramSettingsRpc,
+  WsSubscribeTelegramRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,

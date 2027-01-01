@@ -71,6 +71,8 @@ import * as Stream from "effect/Stream";
 
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as ProviderHost from "@dume/provider-core/server/ProviderHost";
+import type { DenyTextRule } from "@dume/provider-core/server/ProviderHost";
+import { openCodeDenyRules } from "../denyRules.ts";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as PromptImages from "./promptImages.ts";
@@ -520,37 +522,42 @@ const sessionRules = (
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
   userTools: UserToolRules,
-): ReadonlyArray<Rule> => [
-  ...(policy.runtimeMode === "full-access"
-    ? [rule("*", "allow")]
-    : [
-        rule("shell", "ask"),
-        rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
-        rule("external_directory", "ask"),
-        // The thread's other folders count as workspace; `edit` still decides whether writes ask.
-        // A glob character in the path would allow sibling folders, so such a root keeps asking.
-        ...(policy.workspace?.extraRoots ?? [])
-          .filter((root) => !/[*?]/.test(root))
-          .map((root): Rule => ({
-            action: "external_directory",
-            resource: `${root.replace(/\/$/, "")}/*`,
-            effect: "allow",
-          })),
-      ]),
-  ...grants,
-  // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
-  ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
-  ...paths,
-  ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
-  ...(userTools.denyNativeBrowser ? [rule("browser", "deny")] : []),
-  ...(userTools.denyNativeScheduler ? nativeSchedulerDenials : []),
-  // Skills the user switched off follow every allow, including saved grants.
-  ...userTools.disabledSkills.map((name): Rule => ({
-    action: "skill",
-    resource: name,
-    effect: "deny",
-  })),
-];
+  denyList: ReadonlyArray<DenyTextRule>,
+): ReadonlyArray<Rule> => {
+  const mode: ReadonlyArray<Rule> = [
+    ...(policy.runtimeMode === "full-access"
+      ? [rule("*", "allow")]
+      : [
+          rule("shell", "ask"),
+          rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"),
+          rule("external_directory", "ask"),
+          // The thread's other folders count as workspace; `edit` still decides whether writes ask.
+          // A glob character in the path would allow sibling folders, so such a root keeps asking.
+          ...(policy.workspace?.extraRoots ?? [])
+            .filter((root) => !/[*?]/.test(root))
+            .map((root): Rule => ({
+              action: "external_directory",
+              resource: `${root.replace(/\/$/, "")}/*`,
+              effect: "allow",
+            })),
+        ]),
+    ...grants,
+    // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
+    ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
+    ...paths,
+    ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
+    ...(userTools.denyNativeBrowser ? [rule("browser", "deny")] : []),
+    ...(userTools.denyNativeScheduler ? nativeSchedulerDenials : []),
+    // Skills the user switched off follow every allow, including saved grants.
+    ...userTools.disabledSkills.map((name): Rule => ({
+      action: "skill",
+      resource: name,
+      effect: "deny",
+    })),
+  ];
+  // Last, so no mode rule or saved grant outranks it.
+  return [...mode, ...openCodeDenyRules(denyList, mode)];
+};
 
 const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
   left?.length === right.length &&
@@ -929,6 +936,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
+  yield* host.denyList?.forget(instanceId) ?? Effect.void;
+  const denyRulesAccepted = host.denyList?.accepted(instanceId) ?? Effect.void;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
@@ -5460,6 +5469,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             .filter((name) => !mcpServers.includes(name)),
           disabledSkills: tools?.disabledSkills ?? [],
         },
+        host.denyList === undefined ? [] : yield* host.denyList.textRules("2.x"),
       );
     });
 
@@ -5473,6 +5483,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.rules = rules;
       }
+      // Rules left unchanged were taken when they were sent.
+      yield* denyRulesAccepted;
       state.policy = policy;
     });
 
@@ -6678,6 +6690,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             model,
             permissions,
           });
+          yield* denyRulesAccepted;
           const createdAt = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
             ...(threadInput.existingProviderThread ?? {

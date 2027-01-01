@@ -13,11 +13,13 @@ import { expect, vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const ID = ProviderInstanceId.make("router");
 
 const layer = (generator: Partial<TextGeneratorConfig>, policy?: ManagedPolicySummary) =>
   TextGenerators.layer.pipe(
+    Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(
       ServerSettings.layerTest(
         {

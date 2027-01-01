@@ -168,6 +168,20 @@ export function claudeRateLimitEventToUpdate(
   return undefined;
 }
 
+/** `cause` is one of our own sentences: never Claude Code's answer, an account detail or a path. */
+export function makeFailedClaudeUsageLimits(
+  checkedAt: string,
+  cause: string | undefined,
+): ServerProviderUsageLimits {
+  return makeUnavailableUsageLimits({
+    checkedAt,
+    reason: "probeFailed",
+    ...(cause ? { message: `Could not read limits. ${cause}` } : {}),
+  });
+}
+
+export const CLAUDE_USAGE_WITHOUT_NUMBERS = "Claude Code answered without limit numbers.";
+
 /** get_usage percentages are already 0-100. */
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
@@ -176,10 +190,9 @@ export function claudeUsageResponseToLimits(input: {
   const { response, checkedAt } = input;
   if (!response.rate_limits_available || !response.rate_limits) {
     return {
-      limits: makeUnavailableUsageLimits({
-        checkedAt,
-        reason: response.rate_limits_available ? "probeFailed" : "unsupported",
-      }),
+      limits: response.rate_limits_available
+        ? makeFailedClaudeUsageLimits(checkedAt, CLAUDE_USAGE_WITHOUT_NUMBERS)
+        : makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }),
       names: { overageIncluded: undefined },
     };
   }
@@ -212,6 +225,8 @@ export function claudeUsageResponseToLimits(input: {
     limits: {
       ...makeUsageLimits({ checkedAt, windows }),
       ...(extra?.is_enabled && extra.monthly_limit === 0 ? { zeroSpendCap: true } : {}),
+      // Unlimited extra usage reports no percent, so it has no row.
+      ...(extra?.is_enabled && extra.monthly_limit !== 0 ? { paidUsage: true } : {}),
     },
     names: { overageIncluded },
   };

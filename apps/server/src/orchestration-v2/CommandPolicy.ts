@@ -152,6 +152,11 @@ export function resolveMessageDispatchIntent(
     : mode;
 }
 
+/** A run whose agent is starting or at work; `isActiveRun` also counts one that waits. */
+export function isLiveRun(run: OrchestrationV2Run): boolean {
+  return run.status === "preparing" || run.status === "starting" || run.status === "running";
+}
+
 /** A run that still owns the thread's provider turn. */
 export function isActiveRun(run: OrchestrationV2Run): boolean {
   return (

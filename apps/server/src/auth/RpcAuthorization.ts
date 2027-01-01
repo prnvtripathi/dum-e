@@ -35,6 +35,7 @@ import {
   requiredScopesForProjectMutation,
 } from "@dume/contracts/settings";
 import { containsSecretReference } from "@dume/contracts/settingsSecretValue";
+import * as DecisionActor from "../decisionLog/DecisionActor.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
@@ -142,6 +143,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverRetryResourceTelemetry]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetUsageSummary]: AuthDiagnosticsReadScope,
+  [WS_METHODS.serverGetThreadCost]: AuthDiagnosticsReadScope,
+  [WS_METHODS.serverGetProjectCosts]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverRefreshUsageRates]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverSignalProcess]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
@@ -150,6 +153,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsAbout]: AuthOrchestrationReadScope,
+  [WS_METHODS.workflowsNightReport]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
@@ -251,6 +255,14 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeHtmlPreviewTheme]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeDiscoveredLocalServers]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerConfig]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectNotesList]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectNotesSave]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectNotesDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.decisionLogList]: AuthSettingsWriteScope,
+  [WS_METHODS.subscribeTelegram]: AuthSettingsWriteScope,
+  [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
+  [WS_METHODS.subscribeRunStop]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerLifecycle]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
@@ -366,10 +378,14 @@ const requiredScopesForRpcCall = (
 /**
  * Every RPC passes through here.
  */
-export const layer = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+export const layer = (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  /** Who the connection is, for the decision log; it comes from the session, never a payload. */
+  actor: DecisionActor.DecisionActor = { kind: "unknown" },
+) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
-    return effect;
+    return Effect.provideService(effect, DecisionActor.DecisionActor, actor);
   });

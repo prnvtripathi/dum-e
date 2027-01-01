@@ -94,6 +94,7 @@ import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceR
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as WorktreePorts from "./workspace/WorktreePorts.ts";
 import * as LaunchNotices from "./mcp/LaunchNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
@@ -131,6 +132,8 @@ import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as DecisionLog from "./decisionLog/DecisionLog.ts";
+import * as DenyList from "./denyList/DenyList.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
@@ -211,6 +214,7 @@ import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadPreviews from "./orchestration-v2/ThreadPreviews.ts";
+import * as ProjectNotes from "./project/ProjectNotes.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
@@ -227,6 +231,13 @@ import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
+import * as RunStopHttp from "./orchestration-v2/RunStopHttp.ts";
+import * as TelegramActions from "./telegram/TelegramActions.ts";
+import * as TelegramApi from "./telegram/TelegramApi.ts";
+import * as TelegramHttp from "./telegram/TelegramHttp.ts";
+import * as TelegramService from "./telegram/TelegramService.ts";
+import * as TelegramThreadWorld from "./telegram/TelegramThreadWorld.ts";
+import * as TelegramWorld from "./telegram/TelegramWorld.ts";
 import * as NetService from "@dume/shared/Net";
 import { manageTailscaleServe } from "@dume/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
@@ -272,6 +283,9 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
 );
+
+const layerDenyList = DenyList.layer.pipe(Layer.provide(layerServerSettings));
+const layerDecisionLog = DecisionLog.layer.pipe(Layer.provide(SqlitePersistence.layerConfig));
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
   Layer.provide(ResourceMonitorBinary.layer),
@@ -475,6 +489,7 @@ const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
 );
 
 const layerReview = ReviewService.layer.pipe(
+  Layer.provide(ProjectionStoreV2.layer),
   Layer.provideMerge(layerKnownWorkspaces),
   Layer.provideMerge(GitVcsDriver.layer),
   Layer.provideMerge(layerVcsDriverRegistry),
@@ -517,6 +532,7 @@ const layerTerminal = TerminalManager.layer(
   Layer.provide(layerPtyAdapter),
   Layer.provide(layerPortScanner),
   Layer.provide(layerNativeTelemetry),
+  Layer.provide(WorktreePorts.layer),
 );
 
 const layerPreview = Layer.empty.pipe(
@@ -760,6 +776,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ProjectStore.layer,
       ThreadSearch.layer,
       ThreadPreviews.layer,
+      ProjectNotes.layer,
       PendingSettleScripts.layer,
     ),
   ),
@@ -782,8 +799,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     ),
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  // reference, so the runtime layer shares it. The deny list sits there for every adapter.
+  Layer.provideMerge(
+    Layer.mergeAll(ProviderInstallationGate.layer, layerDenyList, layerDecisionLog),
+  ),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
   Layer.provideMerge(layerPortScanner),
@@ -851,6 +870,18 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provide(NetService.layer),
 );
 
+const layerTelegram = TelegramService.layer().pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      TelegramActions.layer,
+      TelegramApi.layer,
+      TelegramWorld.layer,
+      TelegramThreadWorld.layer,
+    ),
+  ),
+  Layer.provide(Layer.mergeAll(ServerSecretStore.layer, IdAllocator.layer)),
+);
+
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
     Effect.flatMap(ServerRuntimeStartup.ServerRuntimeStartup, (startup) =>
@@ -869,6 +900,8 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(PreviewHttp.layer.pipe(Layer.provide(ThreadBrowser.layer))),
       Layer.provide(ProjectHttp.layer),
+      Layer.provide(RunStopHttp.layer),
+      Layer.provide(TelegramHttp.layer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -1081,6 +1114,8 @@ export const layerApplication = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      // Below the routes, which call it, and above the services its commands use.
+      Layer.provideMerge(layerTelegram),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),

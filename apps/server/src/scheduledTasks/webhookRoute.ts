@@ -9,6 +9,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as Metrics from "../observability/Metrics.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -35,6 +36,7 @@ export const layer = HttpApiBuilder.group(
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
     const workflows = yield* Workflows.Workflows;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const runGate = yield* RunGate.RunGate;
     /**
      * The endpoint is raw so the signature is checked over the exact body
      * bytes; the service checks the token and signature.
@@ -85,6 +87,13 @@ export const layer = HttpApiBuilder.group(
       if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
         if (ManagedPolicy.deniedBy(managedPolicy, "webhookTasks") !== undefined) {
           return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");
+        }
+        // Workflows are off while stopped, which would otherwise answer as an unknown hook.
+        if ((yield* runGate.current) !== null) {
+          yield* Effect.logWarning("Workflow webhook refused: everything is stopped", {
+            hookId: params.hookId,
+          });
+          return json(503, { error: "everything_stopped" }, "stopped");
         }
         // Answered only once the run is stored, so a sender that hears nothing may send again.
         const started = yield* workflows
@@ -145,6 +154,8 @@ export const layer = HttpApiBuilder.group(
           return json(404, { error: "hook_not_found" }, "not_found");
         case "rejected_signature":
           return json(401, { error: "invalid_signature" }, "rejected_signature");
+        case "stopped":
+          return json(503, { error: "everything_stopped" }, "stopped");
         case "disabled":
           return json(409, { error: "hook_disabled" }, "disabled");
         case "blocked_by_policy":

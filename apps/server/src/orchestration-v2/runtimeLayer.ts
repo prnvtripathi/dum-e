@@ -1,3 +1,4 @@
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -54,6 +55,9 @@ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
+import * as RunGate from "./RunGate.ts";
+import * as RunLimitWorker from "./RunLimitWorker.ts";
+import * as RunStopService from "./RunStopService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
@@ -71,6 +75,7 @@ import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as WorktreePorts from "../workspace/WorktreePorts.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
@@ -87,6 +92,7 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
   Layer.provide(AgentSourceControlEnvironment.layer),
   Layer.provide(ProjectStore.layer),
+  Layer.provide(WorktreePorts.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -288,6 +294,7 @@ export const layerProjectSetupScriptRunner = ProjectSetupScriptRunner.layer.pipe
   Layer.provide(layerProjectService),
   // Whether a thread came from a linked environment, which skips setup.
   Layer.provide(ProjectionStore.layer),
+  Layer.provide(RunGate.layer),
 );
 const layerManagedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
   Layer.provide(layerProjectService),
@@ -317,11 +324,14 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   ),
   // Layers memoize by reference, so these are the links Settings and agents use.
   Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+  // Workflows stay off while everything is stopped.
+  Layer.provide(RunGate.layer),
 );
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
+  Layer.provide(RunGate.layer),
   Layer.provide(
     Layer.mergeAll(
       layerThreadLaunchProvided,
@@ -400,6 +410,16 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   ),
 );
 
+const layerRunStopServiceProvided = RunStopService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerProviderSessionManagerProvided,
+      EffectOutbox.layer,
+    ),
+  ),
+);
+
 /**
  * The orchestration graph over the services it reads and drives but does not own: provider
  * adapters and their continuation queue, runtime policy, projections, command output, text
@@ -421,6 +441,9 @@ export const layerCore = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,
   layerThreadTitleRegenerationProvided,
+  layerRunStopServiceProvided,
+  // One gate answers every "may this start?"; the services here and around them share it.
+  RunGate.layer,
 );
 
 const layerLeaves = Layer.mergeAll(
@@ -453,9 +476,13 @@ export const layerProduction = Layer.mergeAll(
   UsageLimitRecoveryWorker.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
   ),
+  RunLimitWorker.layer.pipe(
+    Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
+  ),
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
+  DecisionLog.layerRetention,
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),

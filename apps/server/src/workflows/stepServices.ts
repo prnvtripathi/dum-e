@@ -1,5 +1,6 @@
 // What a step's own code may use besides plain Effect: state shared between runs, and a way to
 // wake a run that waits. Both touch the world, so they are for inside `step` and `onEnd`.
+import { DecisionActor } from "../decisionLog/DecisionActor.ts";
 import type { WorkflowRunSubject } from "@dume/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -11,7 +12,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { Checks, unavailableChecks } from "./checks.ts";
+import { NightData, unavailableNightData } from "./nightData.ts";
+import { Projects, unavailableProjects } from "./projects.ts";
 import { checkOptions, durationOf } from "./options.ts";
+import { Quota, unavailableQuota } from "./quota.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
@@ -127,7 +132,16 @@ export class Runs extends Context.Service<
   }
 >()("dume/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences;
+export type InStep =
+  | KeyValues
+  | Signals
+  | Runs
+  | WorkflowForge
+  | Quota
+  | Checks
+  | NightData
+  | Projects
+  | StepReferences;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -215,6 +229,27 @@ const engineOf = (link: EngineLink["Service"]) =>
     ? Effect.die(new Error("The workflow engine is not up."))
     : Effect.succeed(link.current);
 
+/** The step services a server may go without, each standing in as unavailable when it does. */
+export const optionalStepServices = Effect.gen(function* () {
+  return Context.make(
+    Quota,
+    Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota),
+  ).pipe(
+    Context.add(
+      Checks,
+      Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks),
+    ),
+    Context.add(
+      NightData,
+      Option.getOrElse(yield* Effect.serviceOption(NightData), () => unavailableNightData),
+    ),
+    Context.add(
+      Projects,
+      Option.getOrElse(yield* Effect.serviceOption(Projects), () => unavailableProjects),
+    ),
+  );
+});
+
 /**
  * The services for the step `name` of `runId`. Each signal it sends is the two, where it goes,
  * and how many it sent there before, so a retry that sends the same again is not new. What it
@@ -225,6 +260,7 @@ export const forStep = (
   keyValues: KeyValues["Service"],
   link: EngineLink["Service"],
   forge: WorkflowForge["Service"],
+  optional: Context.Context<Quota | Checks | NightData | Projects>,
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
@@ -232,6 +268,7 @@ export const forStep = (
   const sent = new Map<string, number>();
   return Context.make(KeyValues, keyValues).pipe(
     Context.add(WorkflowForge, forge),
+    Context.merge(optional),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
@@ -278,7 +315,9 @@ export const forStep = (
         }),
         withdraw: Effect.fn("Runs.withdraw")(function* (target, wait, reason) {
           const engine = yield* engineOf(link);
-          return yield* engine.withdraw(target, wait, { by: `run ${runId}`, reason });
+          return yield* engine
+            .withdraw(target, wait, { by: `run ${runId}`, reason })
+            .pipe(Effect.provideService(DecisionActor, { kind: "rule", name: "Workflow run" }));
         }),
         list: Effect.fn("Runs.list")(function* (filter) {
           const engine = yield* engineOf(link);

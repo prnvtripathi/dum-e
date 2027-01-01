@@ -73,6 +73,8 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 - The default grant includes `access:write`, so a full-scope session can mint
   more pairing links and sessions. They appear in Sharing & access, and "revoke
   all others" removes them.
+- `dume pair` and `dume auth` refusing to create credentials in an agent's shell
+  only catches accidents. A full-access agent getting a credential anyway is the point below.
 - `filesystem:read` reads anything the server's OS user can read, including
   paths outside projects.
 - Plain HTTP on a LAN or tailnet. DPoP protects their credentials there, not the traffic. `dume serve`

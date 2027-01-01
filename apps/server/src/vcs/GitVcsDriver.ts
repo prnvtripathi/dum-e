@@ -20,7 +20,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { CheckpointRef } from "@dume/contracts/baseSchemas";
+import { CheckpointRef, type ThreadId } from "@dume/contracts/baseSchemas";
 import type { WorktreeSubmodules } from "@dume/contracts/environment";
 import {
   GitCommandError,
@@ -40,7 +40,6 @@ import {
 } from "@dume/contracts/git";
 import type {
   ReviewBranchCommitsInput,
-  ReviewBranchCommitsResult,
   ReviewDiffPreviewInput,
   ReviewDiffPreviewResult,
   ReviewDiffFileContentsInput,
@@ -101,6 +100,8 @@ export interface ExecuteGitInput {
   readonly writesSharedConfig?: boolean;
   /** A push: the one command `RepositoryHooks` "approved-push" lets run the repository's hooks. */
   readonly pushes?: boolean;
+  /** With `pushes`: the secret scan's approval a person gave for matches it stopped on. */
+  readonly approvedSecrets?: string | undefined;
   /** Background work the server could skip: on Linux the OOM killer takes it before agents. */
   readonly raisesOomScore?: boolean;
 }
@@ -171,6 +172,8 @@ export interface GitPreparedCommitContext {
 }
 
 export interface ExecuteGitProgress {
+  /** A push's secret scan passed, and Git is about to start. */
+  readonly onSecretsChecked?: (() => Effect.Effect<void, never>) | undefined;
   readonly onStdoutLine?: (line: string) => Effect.Effect<void, never>;
   readonly onStderrLine?: (line: string) => Effect.Effect<void, never>;
   readonly onHookStarted?: (hookName: string) => Effect.Effect<void, never>;
@@ -236,11 +239,25 @@ export interface GitCommitProgress {
   }) => Effect.Effect<void, never>;
 }
 
+export interface GitReviewBranchCommit {
+  readonly sha: string;
+  readonly subject: string;
+  readonly committedAt: string;
+  /** Named by the commit's trailer, not yet checked against this environment's threads. */
+  readonly threadId?: ThreadId;
+}
+
+export interface GitCommitTrailer {
+  readonly key: string;
+  readonly value: string;
+}
+
 export interface GitCommitOptions {
   readonly timeoutMs?: number;
   readonly progress?: GitCommitProgress;
   /** Fails, committing and staging nothing, when the checkout is on another branch. */
   readonly expectedBranch?: string;
+  readonly trailers?: ReadonlyArray<GitCommitTrailer>;
   readonly stage?: {
     readonly filePaths?: readonly string[];
     /** The caller has not run `prepareCommitContext`, so an empty result must keep the index. */
@@ -322,6 +339,8 @@ export interface GitEnsureRemoteInput {
   cwd: string;
   preferredName: string;
   url: string;
+  /** The repository at `url` was just created: scan all that is sent there until a push succeeds. */
+  readonly newRepository?: boolean | undefined;
 }
 
 export interface GitFetchRemoteBranchInput {
@@ -527,6 +546,10 @@ export class GitVcsDriver extends Context.Service<
         readonly remoteName?: string | null;
         /** Fails, pushing nothing, when the checkout is on another branch. */
         readonly expectedBranch?: string | undefined;
+        /** A person's approval of what an earlier push's secret scan stopped on. */
+        readonly approvedSecrets?: string | undefined;
+        /** Runs between the secret scan and the push itself. */
+        readonly onSecretsChecked?: Effect.Effect<void> | undefined;
       },
     ) => Effect.Effect<GitPushResult, GitCommandError>;
     /** The hooks a push from `cwd` would run now; null when it would run none. */
@@ -542,7 +565,10 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<GitRangeContext, GitCommandError>;
     readonly getReviewBranchCommits: (
       input: ReviewBranchCommitsInput,
-    ) => Effect.Effect<ReviewBranchCommitsResult, GitCommandError>;
+    ) => Effect.Effect<
+      { readonly commits: ReadonlyArray<GitReviewBranchCommit>; readonly truncated: boolean },
+      GitCommandError
+    >;
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;

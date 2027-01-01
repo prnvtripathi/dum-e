@@ -75,6 +75,8 @@ import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
+import { ranThread } from "../cli/agentShell.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -108,6 +110,12 @@ import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as RunGate from "./RunGate.ts";
+import * as RunLimits from "./RunLimits.ts";
+import * as RunLimitWorker from "./RunLimitWorker.ts";
+import type { RunLimitsSettings } from "@dume/contracts/settings";
+import * as RunStopService from "./RunStopService.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
@@ -420,7 +428,8 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
+  // Tests here leave many threads running, past the agent limit's default.
+  Layer.provideMerge(ServerSettings.layerTest({ runLimits: { agents: 0 } })),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
 );
@@ -4432,6 +4441,377 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
 
+  it.effect("Stop everything stops and holds work, refuses more, and Release starts none", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const runStops = yield* RunStopService.RunStopService;
+      const gate = yield* RunGate.RunGate;
+      const prepare = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make("run-stop-project"),
+            title: "Stop everything",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          const send = (key: string, dispatchMode: "defer_start" | "queue_after_active") =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${threadId}-${key}`),
+              threadId,
+              messageId: MessageId.make(`${threadId}-${key}`),
+              text: "Work.",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: dispatchMode },
+            });
+          yield* send("first", "defer_start");
+          yield* send("queued", "queue_after_active");
+          return send;
+        });
+      const statuses = (threadId: ThreadId) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map((projection) =>
+              projection.runs.map((run) => [run.status, run.queueHeld === true]),
+            ),
+          );
+
+      const threadId = ThreadId.make("run-stop-thread");
+      const send = yield* prepare(threadId);
+      yield* Effect.addFinalizer(() => Effect.ignore(gate.release));
+      const stopped = yield* runStops.stop("MacBook");
+      // Other tests share this database, so the sweep may stop their threads too.
+      assert.include(stopped.report.stoppedThreadIds, threadId);
+      assert.isAtLeast(stopped.report.heldMessages, 1);
+      assert.isEmpty(stopped.report.failures);
+      const held = yield* statuses(threadId);
+      assert.deepEqual(held[1], ["queued", true]);
+      assert.notEqual(held[0]?.[0], "preparing");
+
+      // Refused with the reason, and without a receipt that would block sending it again.
+      const refusal = yield* send("later", "defer_start").pipe(Effect.flip);
+      assert.instanceOf(refusal, RunGate.RunRefusedError);
+      assert.include(userFacingDispatchErrorMessage(refusal), "MacBook");
+      const resume = yield* orchestrator
+        .dispatch({ type: "queue.resume", commandId: CommandId.make("run-stop-resume"), threadId })
+        .pipe(Effect.flip);
+      assert.instanceOf(resume, RunGate.RunRefusedError);
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+
+      // Repeating either is safe.
+      yield* runStops.stop("the command line");
+      yield* runStops.release;
+      yield* runStops.release;
+      assert.deepEqual(yield* statuses(threadId), held);
+      // The refused command is accepted now.
+      yield* send("later", "defer_start");
+
+      // A crash after the save, before any thread was stopped.
+      const crashed = ThreadId.make("run-stop-crashed-thread");
+      yield* prepare(crashed);
+      yield* gate.stop("MacBook");
+      yield* runStops.finishStop;
+      assert.deepEqual((yield* statuses(crashed))[1], ["queued", true]);
+      assert.notEqual((yield* statuses(crashed))[0]?.[0], "preparing");
+      yield* runStops.release;
+
+      // Results the ended turn never confirmed are normally sent again, or wake the thread.
+      const unread = ThreadId.make("run-stop-unread-thread");
+      yield* prepare(unread);
+      const run = (yield* orchestrator.getThreadProjection(unread)).runs[0]!;
+      const messageId = MessageId.make("run-stop-unread-steer");
+      const now = yield* DateTime.now;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2.pipe(
+        Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
+      );
+      const taskId = NodeId.make("run-stop-unread-task");
+      const resultMessageId = MessageId.make("run-stop-unread-result");
+      const launchItemId = TurnItemId.make("run-stop-unread-launch");
+      const launched = ThreadId.make("run-stop-unread-launched");
+      const notification = (id: TurnItemId, ordinal: number) =>
+        ({
+          id,
+          threadId: unread,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          type: "notification",
+          outcome: "completed",
+          summary: "Finished",
+          status: "pending",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        }) as const;
+      // Written past the reactors, as a crash leaves them.
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* Effect.forEach(
+        [
+          {
+            id: EventId.make("run-stop-unread:run"),
+            type: "run.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...run,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+              delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:message"),
+            type: "message.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              role: "user",
+              text: "Also check the tests.",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: idAllocator.derive.userTurnItem({ messageId }),
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 50,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              createdBy: "user",
+              creationSource: "web",
+              text: "Also check the tests.",
+              attachments: [],
+              status: "pending",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:task"),
+            type: "subagent.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: taskId,
+              threadId: unread,
+              runId: run.id,
+              parentNodeId: run.rootNodeId!,
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Review.",
+              title: "Review",
+              model: null,
+              status: "completed",
+              result: "Done.",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              completionDelivery: { state: "delivered", observedByRunId: run.id },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:result-message"),
+            type: "message.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: resultMessageId,
+              threadId: unread,
+              runId: run.id,
+              nodeId: null,
+              role: "user",
+              text: "The task finished.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: [taskId] },
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:result-item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...notification(idAllocator.derive.userTurnItem({ messageId: resultMessageId }), 51),
+              source: { kind: "delegated_task", taskIds: [taskId] },
+            },
+          },
+          {
+            id: EventId.make("run-stop-unread:launch-item"),
+            type: "turn-item.updated",
+            threadId: unread,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              ...notification(launchItemId, 52),
+              source: { kind: "system", launchedThreadId: launched },
+            },
+          },
+        ] as const,
+        (event) => projections.apply(event),
+        { discard: true },
+      );
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // A restart looks for unread results again.
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* orchestrator.getThreadProjection(unread);
+      assert.isFalse(after.runs.some((entry) => entry.userMessageId === messageId));
+      assert.isFalse(after.turnItems.some((item) => item.status === "pending"));
+      assert.isTrue(after.turnItems.some((item) => item.type === "system_notice"));
+      const host = after.runs.find((entry) => entry.id === run.id)!;
+      assert.equal(host.delegatedCompletion?.stopAll, true);
+      assert.deepEqual(
+        host.droppedLaunches?.map((entry) => entry.threadId),
+        [launched],
+      );
+      assert.equal(
+        after.subagents.find((task) => task.id === taskId)?.completionDelivery?.state,
+        "disposed",
+      );
+
+      // Two starts that back off with nothing running: a delegated wake, then a continuation.
+      const backedOff = ThreadId.make("run-stop-backoff-thread");
+      yield* prepare(backedOff);
+      const [retried, waiting] = (yield* orchestrator.getThreadProjection(backedOff)).runs as [
+        OrchestrationV2Run,
+        OrchestrationV2Run,
+      ];
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:queued"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: waiting.id,
+        occurredAt: now,
+        payload: { ...waiting, status: "cancelled", completedAt: now },
+      });
+      for (const item of (yield* orchestrator.getThreadProjection(backedOff)).turnItems) {
+        if (item.status !== "running" && item.status !== "pending") continue;
+        yield* projections.apply({
+          id: EventId.make(`run-stop-backoff:${item.id}`),
+          type: "turn-item.updated",
+          threadId: backedOff,
+          runId: retried.id,
+          occurredAt: now,
+          payload: { ...item, status: "completed", completedAt: now },
+        });
+      }
+      // A delegated result whose wake failed to start waits to be offered again, the same way.
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:wake"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: retried.id,
+        occurredAt: now,
+        payload: {
+          ...retried,
+          status: "completed",
+          delegatedCompletion: {
+            disposition: "open",
+            nextGeneration: 2,
+            delivery: {
+              generation: 1,
+              messageId: MessageId.make("run-stop-backoff-wake"),
+              taskIds: [NodeId.make("run-stop-backoff-task")],
+            },
+          },
+        },
+      });
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // The waiting offer finds no delivery to send.
+      assert.isNull(
+        (yield* orchestrator.getThreadProjection(backedOff)).runs.find(
+          (entry) => entry.id === retried.id,
+        )?.delegatedCompletion?.delivery,
+      );
+
+      yield* projections.apply({
+        id: EventId.make("run-stop-backoff:run"),
+        type: "run.updated",
+        threadId: backedOff,
+        runId: retried.id,
+        occurredAt: now,
+        payload: {
+          ...retried,
+          status: "failed",
+          providerThreadId: ProviderThreadId.make("run-stop-backoff-provider-thread"),
+          restartContinuationOfRunId: RunId.make("run-stop-backoff-source"),
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      yield* (yield* EffectOutbox.EffectOutboxV2).enqueue([
+        {
+          id: `effect:restart-continuation:${retried.id}`,
+          commandId: CommandId.make("run-stop-backoff-retry"),
+          threadId: backedOff,
+          request: { type: "provider-runtime.continue", sourceRunId: retried.id },
+          availableAt: DateTime.add(now, { minutes: 3 }),
+        },
+      ]);
+      yield* runStops.stop("MacBook");
+      yield* runStops.release;
+      // What the continuation checks before it sends anything.
+      assert.isTrue(yield* projections.hasRunInterruptRequest(backedOff, retried.id));
+    }),
+  );
+
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -6288,6 +6668,54 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
       assert.equal(retiredWrites[0]?.count, 0);
     }),
   );
+
+  it.effect("records a new and a delegated thread as this server's own, for agent shells", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-agent-shell-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("runtime-agent-shell-create"),
+        threadId,
+        projectId: ProjectId.make("runtime-agent-shell-project"),
+        title: "New thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+        initialMessage: {
+          messageId: MessageId.make("runtime-agent-shell-message"),
+          text: "Start the work.",
+          attachments: [],
+          workspaceStrategy: { type: "root" },
+        },
+      });
+      assert.isTrue(yield* ranThread(threadId), "a new thread's first turn");
+
+      const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("runtime-agent-shell-delegate"),
+        parentThreadId: threadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Research the sources.",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "settled_only",
+      });
+      const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
+        .childThreadId!;
+      assert.isTrue(yield* ranThread(childThreadId), "a delegated child");
+      assert.isFalse(yield* ranThread("runtime-agent-shell-elsewhere"));
+    }),
+  );
 });
 
 it.layer(layerTest)("usage-limit recovery", (it) => {
@@ -6510,6 +6938,10 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         DateTime.toEpochMillis(yield* DateTime.now),
       );
       assert.isNotNull(resume);
+      // Dum-E resuming by itself must not start the run limit counts again.
+      if (resume!.type === "message.dispatch") {
+        assert.isFalse(RunLimits.isPersonMessage(resume!));
+      }
       if (scenario === "archive") {
         yield* orchestrator.dispatch({
           type: "thread.archive",
@@ -6964,3 +7396,463 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+// The counts are read from the database, which this shares with the runtime.
+it.layer(
+  layerTest.pipe(
+    Layer.provideMerge(DecisionLog.layer),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  ),
+)("OrchestrationV2 run limits", (it) => {
+  const setLimits = (limits: Partial<RunLimitsSettings>) =>
+    ServerSettings.ServerSettingsService.pipe(
+      Effect.flatMap((settings) =>
+        settings.updateSettings({
+          runLimits: { workingMinutes: 0, turns: 0, tokens: 0, agents: 0, ...limits },
+        }),
+      ),
+    );
+
+  const makeThread = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      // A send resolves the project's runtime policy.
+      yield* seedProject({
+        projectId: ProjectId.make(`${threadId}-project`),
+        title: "Run limits",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: "2027-01-01T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}-project`),
+        title: "Run limits",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const send = (key: string, from: "person" | "agent" | "wake" = "person") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: from === "person" ? "user" : "agent",
+          creationSource: from === "person" ? "web" : from === "agent" ? "mcp" : "server",
+          commandId: CommandId.make(`${threadId}-${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-${key}`),
+          text: "Work.",
+          attachments: [],
+          modelSelection,
+          ...(from === "wake"
+            ? {
+                notification: {
+                  source: { kind: "system" as const },
+                  outcome: "completed" as const,
+                  summary: "Woken",
+                },
+              }
+            : {}),
+          dispatchMode: { type: "queue_after_active" },
+        });
+      const runFor = (key: string) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(
+            Effect.map(({ runs }) =>
+              runs.find((run) => run.userMessageId === MessageId.make(`${threadId}-${key}`))!,
+            ),
+          );
+      const update = (key: string, patch: Partial<OrchestrationV2Run>) =>
+        Effect.gen(function* () {
+          const run = yield* runFor(key);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:${key}:${patch.status}`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...run,
+                  startedAt: run.startedAt ?? now,
+                  ...(patch.status === "completed" ? { completedAt: now } : {}),
+                  ...patch,
+                },
+              },
+            ],
+          });
+        });
+      const notices = orchestrator
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
+          ),
+        );
+      return { send, runFor, update, notices };
+    });
+
+  it.effect("turn limit holds a wake and refuses a caller until a person writes", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ turns: 1 });
+      const sweep = yield* RunLimitWorker.makeSweep;
+      const thread = yield* makeThread(ThreadId.make("limit-turns"));
+      yield* thread.send("first");
+      yield* thread.update("first", { status: "completed" });
+      yield* thread.send("one", "agent");
+      yield* thread.update("one", { status: "completed" });
+
+      const refusal = yield* thread.send("two", "agent").pipe(Effect.flip);
+      assert.instanceOf(refusal, RunGate.RunRefusedError);
+      assert.include(refusal.message, "1 turn started without you");
+      yield* thread.send("wake", "wake");
+      const held = yield* thread.runFor("wake");
+      assert.deepEqual([held.status, held.queueHeld], ["queued", true]);
+
+      yield* sweep();
+      yield* sweep();
+      assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
+
+      // Resume cannot lift the limit for an agent's message, and says why.
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const resumeRefusal = yield* orchestrator
+        .dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("limit-turns-resume"),
+          threadId: ThreadId.make("limit-turns"),
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(resumeRefusal, RunGate.RunRefusedError);
+      assert.include(resumeRefusal.message, "1 turn started without you");
+
+      yield* thread.send("again");
+      yield* thread.update("again", { status: "completed" });
+      // The held wake follows the person's message, on the new count.
+      yield* thread.update("wake", { status: "completed" });
+      // A second limit since then is stopped and said again.
+      yield* TestClock.adjust("1 second");
+      yield* setLimits({ turns: 2 });
+      yield* thread.send("after", "agent");
+      yield* thread.update("after", { status: "completed" });
+      yield* thread.send("over", "agent").pipe(Effect.flip);
+      yield* sweep();
+      assert.deepEqual(yield* thread.notices, ["Turn limit reached", "Turn limit reached"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("working time skips waits for a person and stops the thread once", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ workingMinutes: 1 });
+      const sweep = yield* RunLimitWorker.makeSweep;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("limit-time");
+      const thread = yield* makeThread(threadId);
+      yield* thread.send("first");
+      yield* thread.update("first", { status: "running" });
+      const run = yield* thread.runFor("first");
+      const request = (status: "pending" | "resolved") =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`limit-time:${status}`),
+                type: "runtime-request.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: {
+                  id: RuntimeRequestId.make("limit-time-request"),
+                  nodeId: run.rootNodeId!,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "command",
+                  status,
+                  responseCapability: {
+                    type: "not_resumable",
+                    reason: "test",
+                  },
+                  createdAt: now,
+                  resolvedAt: status === "resolved" ? now : null,
+                },
+              },
+            ],
+          });
+        });
+      const pass = (seconds: number) =>
+        Effect.gen(function* () {
+          for (let elapsed = 0; elapsed < seconds; elapsed += 5) {
+            yield* TestClock.adjust("5 seconds");
+            yield* sweep();
+          }
+        });
+      yield* sweep();
+      yield* pass(55);
+      yield* request("pending");
+      yield* pass(120);
+      assert.deepEqual(yield* thread.notices, []);
+      yield* request("resolved");
+      yield* pass(10);
+      assert.deepEqual(yield* thread.notices, ["Working time limit reached"]);
+      assert.equal((yield* thread.runFor("first")).status, "interrupted");
+      yield* pass(10);
+      assert.deepEqual(yield* thread.notices, ["Working time limit reached"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("logs a reached limit, a mode change and a stop once each", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const runStops = yield* RunStopService.RunStopService;
+      const log = yield* DecisionLog.DecisionLog;
+      const threadId = ThreadId.make("limit-logged");
+      yield* makeThread(threadId);
+      for (const [commandId, runtimeMode] of [
+        ["logged-mode", "approval-required"],
+        ["logged-mode", "approval-required"],
+        ["logged-mode-same", "approval-required"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(commandId),
+          threadId,
+          runtimeMode,
+        });
+      }
+      yield* runStops.stop("phone");
+      yield* runStops.stop("phone");
+      yield* runStops.release;
+      yield* runStops.release;
+      yield* log.drain;
+      const entries = (yield* log.list({})).entries.toReversed();
+      assert.deepEqual(
+        entries
+          .filter((entry) => entry.threadId === threadId || entry.kind === "stop")
+          .slice(-3)
+          .map((entry) => [entry.kind, entry.outcome, entry.action, entry.saidToBe]),
+        [
+          ["permission_mode", "changed", "Full access → Supervised", null],
+          ["stop", "stopped", entries.at(-2)!.action, "phone"],
+          ["stop", "released", entries.at(-1)!.action, null],
+        ],
+      );
+      assert.deepEqual(
+        entries.filter((entry) => entry.threadId === "limit-time").map((entry) => entry.kind),
+        ["run_limit"],
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("agent limit refuses another thread, and a finished one frees its place", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ agents: 1 });
+      // Earlier tests in this database leave nothing running that would take the place.
+      const runStops = yield* RunStopService.RunStopService;
+      yield* runStops.stop("test");
+      yield* runStops.release;
+      const first = yield* makeThread(ThreadId.make("limit-agents-first"));
+      const second = yield* makeThread(ThreadId.make("limit-agents-second"));
+      yield* first.send("work");
+      const refusal = yield* second.send("work").pipe(Effect.flip);
+      assert.instanceOf(refusal, RunGate.RunRefusedError);
+      assert.include(refusal.message, "1 agent already running");
+      yield* first.update("work", { status: "completed" });
+      yield* second.send("work");
+    }).pipe(Effect.scoped),
+  );
+
+  const freshServer = Effect.gen(function* () {
+    const runStops = yield* RunStopService.RunStopService;
+    yield* runStops.stop("test");
+    yield* runStops.release;
+    // The sweep drops what waited under Stop everything, and a new one stands for a restart.
+    return yield* RunLimitWorker.makeSweep;
+  });
+  const held = (run: OrchestrationV2Run) => [run.status, run.queueHeld === true];
+
+  it.effect("what the agent limit holds starts by itself, oldest first, after a restart", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ agents: 1 });
+      yield* freshServer;
+      const busy = yield* makeThread(ThreadId.make("wait-busy"));
+      const older = yield* makeThread(ThreadId.make("wait-older"));
+      const newer = yield* makeThread(ThreadId.make("wait-newer"));
+      const stopped = yield* makeThread(ThreadId.make("wait-stopped"));
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      for (const thread of [older, newer, stopped]) {
+        yield* thread.send("seed");
+        yield* thread.update("seed", { status: "completed" });
+      }
+      yield* busy.send("work");
+      yield* older.send("wake", "wake");
+      yield* TestClock.adjust("1 second");
+      yield* stopped.send("wake", "wake");
+      yield* TestClock.adjust("1 second");
+      yield* newer.send("wake", "wake");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("wait-stopped-stop"),
+        threadId: ThreadId.make("wait-stopped"),
+      });
+      const sweep = yield* RunLimitWorker.makeSweep;
+      yield* sweep();
+      assert.deepEqual(held(yield* older.runFor("wake")), ["queued", true]);
+      assert.deepEqual(yield* older.notices, ["Agent limit reached"]);
+
+      yield* busy.update("work", { status: "completed" });
+      yield* sweep();
+      assert.notEqual((yield* older.runFor("wake")).status, "queued");
+      assert.deepEqual(held(yield* newer.runFor("wake")), ["queued", true]);
+
+      yield* older.update("wake", { status: "completed" });
+      yield* sweep();
+      assert.notEqual((yield* newer.runFor("wake")).status, "queued");
+      yield* newer.update("wake", { status: "completed" });
+      yield* sweep();
+      assert.deepEqual(held(yield* stopped.runFor("wake")), ["queued", true]);
+
+      // A second wait says nothing more.
+      yield* busy.send("more");
+      yield* older.send("wake-again", "wake");
+      assert.deepEqual(held(yield* older.runFor("wake-again")), ["queued", true]);
+      assert.deepEqual(yield* older.notices, ["Agent limit reached"]);
+
+      // Stop everything ends the wait too.
+      const runStops = yield* RunStopService.RunStopService;
+      yield* runStops.stop("test");
+      yield* sweep();
+      yield* runStops.release;
+      yield* sweep();
+      assert.deepEqual(held(yield* older.runFor("wake-again")), ["queued", true]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a person's queued message waits for a place and then starts", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ agents: 2 });
+      const sweep = yield* freshServer;
+      const busy = yield* makeThread(ThreadId.make("queued-busy"));
+      const mine = yield* makeThread(ThreadId.make("queued-mine"));
+      yield* mine.send("first");
+      yield* busy.send("work");
+      yield* mine.send("next");
+      yield* setLimits({ agents: 1 });
+      yield* mine.update("first", { status: "completed" });
+      yield* (yield* Orchestrator.OrchestratorV2).resumeQueuedRuns;
+      assert.deepEqual(held(yield* mine.runFor("next")), ["queued", true]);
+      yield* sweep();
+      assert.deepEqual(held(yield* mine.runFor("next")), ["queued", true]);
+
+      yield* busy.update("work", { status: "completed" });
+      yield* sweep();
+      assert.notEqual((yield* mine.runFor("next")).status, "queued");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(["agents", "turns"] as const)(
+    "a restart continuation the %s limit holds is kept, not dropped",
+    (limit) =>
+      Effect.gen(function* () {
+        yield* setLimits({});
+        const sweep = yield* freshServer;
+        const threadId = ThreadId.make(`restart-limit-${limit}`);
+        const thread = yield* makeThread(threadId);
+        const busy = yield* makeThread(ThreadId.make(`restart-limit-${limit}-busy`));
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        yield* thread.send("first");
+        if (limit === "turns") {
+          yield* thread.update("first", { status: "completed" });
+          yield* thread.send("counted", "agent");
+        }
+        const key = limit === "turns" ? "counted" : "first";
+        const source = yield* thread.runFor(key);
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}-cut`),
+              type: "run.updated",
+              threadId,
+              runId: source.id,
+              occurredAt: now,
+              payload: { ...source, status: "completed", completedAt: now },
+            },
+            {
+              id: EventId.make(`${threadId}-cut-work`),
+              type: "run.background-work-cancelled",
+              threadId,
+              runId: source.id,
+              occurredAt: now,
+              payload: {
+                runId: source.id,
+                restartCancelledBackgroundWork: [
+                  { kind: "monitor", label: "sleep 25", awaited: true as const },
+                ],
+              },
+            },
+          ],
+        });
+        yield* setLimits(limit === "agents" ? { agents: 1 } : { turns: 1 });
+        if (limit === "agents") yield* busy.send("work");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make(`${threadId}-resume`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-resume`),
+          text: "Note: the Dum-E server restarted.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          restartContinuationOfRunId: source.id,
+        });
+        assert.deepEqual(held(yield* thread.runFor("resume")), ["queued", true]);
+        yield* sweep();
+        if (limit === "turns") {
+          assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
+          assert.deepEqual(held(yield* thread.runFor("resume")), ["queued", true]);
+          return;
+        }
+        yield* busy.update("work", { status: "completed" });
+        yield* sweep();
+        assert.notEqual((yield* thread.runFor("resume")).status, "queued");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("tokens a provider did not report neither count as zero nor as over", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ tokens: 100 });
+      const sql = yield* SqlClient.SqlClient;
+      const limits = yield* RunLimits.make;
+      const threadId = ThreadId.make("limit-tokens");
+      yield* limits.reset(threadId);
+      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      const turn = (id: string, usage: string) =>
+        sql`
+          INSERT INTO orchestration_v2_projection_provider_turns (
+            provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status,
+            completed_at, payload_json
+          ) VALUES (
+            ${id}, ${threadId}, ${`${threadId}-provider`}, 'node', ${id.length}, 'completed',
+            ${completedAt}, ${usage}
+          )
+        `;
+      yield* turn("a", `{"turnTokenUsage":{"usageStatus":"unavailable"}}`);
+      assert.isUndefined(yield* limits.reached(threadId));
+      yield* turn("bb", `{"turnTokenUsage":{"inputTokens":60,"outputTokens":40}}`);
+      assert.equal((yield* limits.reached(threadId))?.limit, "tokens");
+    }),
+  );
+});

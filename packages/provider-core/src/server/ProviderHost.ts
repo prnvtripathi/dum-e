@@ -1,6 +1,7 @@
 import type { BackgroundScope } from "@dume/contracts/background";
 import type { ThreadId } from "@dume/contracts/baseSchemas";
 import type { ChatAttachment } from "@dume/contracts/chatAttachment";
+import type { ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { ServerSettings, ServerSettingsError } from "@dume/contracts/settings";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -26,6 +27,19 @@ export interface ProviderCredentials {
   readonly get: Effect.Effect<Option.Option<Uint8Array>, ProviderCredentialError>;
   readonly set: (credentials: Uint8Array) => Effect.Effect<void, ProviderCredentialError>;
   readonly remove: Effect.Effect<void, ProviderCredentialError>;
+}
+
+/** The two OpenCode lines name files differently in permission rules. */
+export type OpenCodeLine = "1.x" | "2.x";
+
+/**
+ * A deny list rule for agents that only match text, in `*` and `?` wildcards. The last matching rule
+ * wins, so each `except` follows every `deny`; it gives back whatever the mode allowed.
+ */
+export interface DenyTextRule {
+  readonly action: "shell" | "read" | "edit";
+  readonly pattern: string;
+  readonly effect: "deny" | "except";
 }
 
 export class ProviderHost extends Context.Service<
@@ -64,6 +78,14 @@ export class ProviderHost extends Context.Service<
       namespace: string,
       bindingId: string,
     ) => Effect.Effect<ProviderCredentials>;
+    readonly denyList?: {
+      /** The rules for the groups now on. */
+      readonly textRules: (opencode: OpenCodeLine) => Effect.Effect<ReadonlyArray<DenyTextRule>>;
+      /** OpenCode took the rules, so the instance is partly covered. */
+      readonly accepted: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+      /** Drops what an earlier adapter for this instance had accepted. */
+      readonly forget: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+    };
     /** A driver declares its minimum version in the policy and asks here, not in a constant. */
     readonly compatibility: ProviderCompatibilityLookup;
   }

@@ -43,6 +43,7 @@ import {
   type IdleCompactionRecords,
 } from "./IdleCompaction.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
+import * as RunGate from "./RunGate.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -529,72 +530,89 @@ describe("IdleCompactionService", () => {
     },
   );
 
-  it.effect("keeps the latest run's compaction when an earlier run reports completed again", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const base = records({ cacheExpiresInMs: 10 * MINUTE_MS });
-      const laterRunId = RunId.make("run-2");
-      const laterMessageId = MessageId.make("message-2");
-      const earlierRun = base.runs[0]!;
-      const laterRun = {
-        ...earlierRun,
-        id: laterRunId,
-        ordinal: 2,
-        userMessageId: laterMessageId,
-      };
-      const cancelledRun = {
-        ...earlierRun,
-        id: RunId.make("run-3"),
-        ordinal: 3,
-        userMessageId: MessageId.make("message-3"),
-        status: "cancelled" as const,
-        startedAt: null,
-      };
-      const data: IdleCompactionRecords = {
-        ...base,
-        runs: [earlierRun, laterRun, cancelledRun],
-        messages: [
-          ...base.messages,
-          { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
-        ],
-        providerThreads: [{ ...base.providerThreads[0]!, lastRunOrdinal: 2 }],
-      };
-      const dispatched: Array<string> = [];
-      const dispatchedSignal = yield* Deferred.make<void>();
-      const runtimeLayer = makeIdleCompactionRuntime({
-        settings: { idleCompaction: "beforeCacheExpires" },
-        onDispatch: (commandId) => {
-          dispatched.push(commandId);
-          Deferred.doneUnsafe(dispatchedSignal, Effect.void);
-        },
-      });
-      yield* Effect.gen(function* () {
-        const sink = yield* EventSink.EventSinkV2;
-        yield* sink.write({ events: seedEventsFromRecords(data, "retarget") });
-        const service = yield* IdleCompactionService.make;
-        yield* service.start();
-        yield* Effect.yieldNow;
-        // Run 2 is already completed in storage; emit only run 1's late completion so dispatch
-        // proves IdleCompactionService retargeted from run 1 to run 2.
-        yield* sink.write({
-          events: [
-            {
-              id: EventId.make(`completed-${earlierRun.id}`),
-              type: "run.updated",
-              threadId,
-              runId: earlierRun.id,
-              occurredAt: at(),
-              payload: earlierRun,
-            },
+  it.effect.each([false, true])(
+    "keeps the latest run's compaction when an earlier run reports completed again (stopped and released meanwhile: %s)",
+    (stoppedMeanwhile) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const base = records({ cacheExpiresInMs: 10 * MINUTE_MS });
+        const laterRunId = RunId.make("run-2");
+        const laterMessageId = MessageId.make("message-2");
+        const earlierRun = base.runs[0]!;
+        const laterRun = {
+          ...earlierRun,
+          id: laterRunId,
+          ordinal: 2,
+          userMessageId: laterMessageId,
+        };
+        const cancelledRun = {
+          ...earlierRun,
+          id: RunId.make("run-3"),
+          ordinal: 3,
+          userMessageId: MessageId.make("message-3"),
+          status: "cancelled" as const,
+          startedAt: null,
+        };
+        const data: IdleCompactionRecords = {
+          ...base,
+          runs: [earlierRun, laterRun, cancelledRun],
+          messages: [
+            ...base.messages,
+            { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
           ],
+          providerThreads: [{ ...base.providerThreads[0]!, lastRunOrdinal: 2 }],
+        };
+        const dispatched: Array<string> = [];
+        const dispatchedSignal = yield* Deferred.make<void>();
+        const runtimeLayer = makeIdleCompactionRuntime({
+          settings: { idleCompaction: "beforeCacheExpires" },
+          onDispatch: (commandId) => {
+            dispatched.push(commandId);
+            Deferred.doneUnsafe(dispatchedSignal, Effect.void);
+          },
         });
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(9 * MINUTE_MS);
-        yield* Deferred.await(dispatchedSignal);
-      }).pipe(Effect.provide(runtimeLayer));
-      expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
-    }),
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          yield* sink.write({ events: seedEventsFromRecords(data, "retarget") });
+          const service = yield* IdleCompactionService.make;
+          yield* service.start();
+          yield* Effect.yieldNow;
+          // Run 2 is already completed in storage; emit only run 1's late completion so dispatch
+          // proves IdleCompactionService retargeted from run 1 to run 2.
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`completed-${earlierRun.id}`),
+                type: "run.updated",
+                threadId,
+                runId: earlierRun.id,
+                occurredAt: at(),
+                payload: earlierRun,
+              },
+            ],
+          });
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          if (stoppedMeanwhile) {
+            const gate = yield* RunGate.RunGate;
+            yield* gate.stop("MacBook");
+            yield* Effect.yieldNow;
+            yield* gate.release;
+            yield* TestClock.adjust(9 * MINUTE_MS);
+            // Long enough for a surviving timer to reach dispatch.
+            yield* Deferred.await(dispatchedSignal).pipe(
+              Effect.timeoutOption("1 second"),
+              TestClock.withLive,
+            );
+            return;
+          }
+          yield* TestClock.adjust(9 * MINUTE_MS);
+          yield* Deferred.await(dispatchedSignal);
+        }).pipe(Effect.provide(runtimeLayer));
+        expect(dispatched).toEqual(
+          stoppedMeanwhile ? [] : ["server:idle-compact:idle-thread:run-2"],
+        );
+      }),
   );
 
   it.effect("waits for a background copy still being prepared for the same provider thread", () =>

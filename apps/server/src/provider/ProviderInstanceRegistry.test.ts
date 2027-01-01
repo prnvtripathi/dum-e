@@ -25,6 +25,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -692,7 +694,8 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         message: "Claude Agent CLI failed while checking account status.",
       });
       expect(accountChangedFailure.checkedAt).not.toBe(first.checkedAt);
-      expect(accountChangedFailure.usageLimits).toBeUndefined();
+      // A failed read keeps the last good numbers.
+      expect(accountChangedFailure.usageLimits?.windows).toEqual(first.usageLimits?.windows);
       expect(accountChangedFailure.slashCommands).not.toEqual(
         expect.arrayContaining([expect.objectContaining({ name: "last-good" })]),
       );
@@ -885,6 +888,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     expect(instance).toBeDefined();
     return {
       refresh: instance!.snapshot.refresh,
+      changes: instance!.snapshot.streamChanges,
       recover: fs.writeFileString(recovered, ""),
     };
   });
@@ -903,7 +907,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             expect(before.usageLimits).toBeUndefined();
           } else {
             expect(before.auth.status).toBe("authenticated");
-            expect(before.usageLimits?.unavailable?.reason).toBe("probeFailed");
+            expect(before.usageLimits?.unavailable).toEqual({
+              reason: "probeFailed",
+              message: "Could not read limits. Claude Code's limits request failed.",
+            });
           }
 
           yield* fixture.recover;
@@ -914,6 +921,26 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }).pipe(Effect.provide(layerTest)),
     );
   }
+
+  it.effect.skipIf(windowsHost)("clears a failed Claude usage read on the interval", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeClaudeCacheFixture("usage-failed");
+      const before = yield* fixture.refresh;
+      expect(before.usageLimits?.unavailable?.reason).toBe("probeFailed");
+
+      yield* fixture.recover;
+      const cleared = yield* fixture.changes.pipe(
+        Stream.filter((snapshot) => snapshot.usageLimits?.unavailable === undefined),
+        Stream.runHead,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("5 minutes");
+      const after = Option.getOrThrow(yield* Fiber.join(cleared));
+      expect(after.usageLimits?.windows.map((window) => window.id)).toEqual(["five_hour"]);
+      // Only the limits were reread; a full check would have restamped the provider.
+      expect(after.checkedAt).toBe(before.checkedAt);
+    }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect(
     "shadows instances whose driver is not registered in this build without failing boot",

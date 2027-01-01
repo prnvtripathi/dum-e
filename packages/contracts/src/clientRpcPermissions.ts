@@ -27,6 +27,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
+  // Names each agent's gaps and the folders where one is unprotected.
+  [WS_METHODS.subscribeDenyListStatus]: AuthOrchestrationReadScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
@@ -104,6 +106,19 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectNotesSave]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectNotesDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
+  // Ending a stop lets agents run again, which is more than stopping them.
+  [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
+  // Not `subscribeTelegram`: this list is for commands, and a page reads that one.
+  [WS_METHODS.telegramConnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramDisconnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramPair]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramConfirm]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramCancelPairing]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramReconnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramSettings]: AuthSettingsWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

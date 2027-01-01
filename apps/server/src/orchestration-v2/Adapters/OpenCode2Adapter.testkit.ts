@@ -376,10 +376,13 @@ export const openCode2ReplayAdapter = (
     readonly attachmentsDir?: string;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     readonly fileSystem?: FileSystem.FileSystem;
+    readonly denyTextRules?: ReadonlyArray<ProviderHost.DenyTextRule>;
   },
 ) =>
   Effect.gen(function* () {
     const fileSystem = options?.fileSystem ?? (yield* FileSystem.FileSystem);
+    const host = yield* ProviderHost.ProviderHost;
+    const rules = options?.denyTextRules;
     return yield* makeReplayAdapter(
       {
         provider: OPENCODE_PROVIDER,
@@ -389,7 +392,24 @@ export const openCode2ReplayAdapter = (
         entries,
       },
       options,
-    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(
+        ProviderHost.ProviderHost,
+        ProviderHost.ProviderHost.of({
+          ...host,
+          ...(rules === undefined
+            ? {}
+            : {
+                denyList: {
+                  textRules: () => Effect.succeed(rules),
+                  accepted: () => Effect.void,
+                  forget: () => Effect.void,
+                },
+              }),
+        }),
+      ),
+    );
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

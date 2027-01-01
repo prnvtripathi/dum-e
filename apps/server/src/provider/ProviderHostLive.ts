@@ -10,6 +10,7 @@ import { canReadThreadAttachment, resolveAttachmentPath } from "../attachmentSto
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
+import * as DenyList from "../denyList/DenyList.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import { isOtherServerOnBaseDir } from "../serverOwnership.ts";
@@ -31,6 +32,8 @@ export const layer = Layer.effect(
     const lifecycleEvents = yield* Effect.serviceOption(
       ServerLifecycleEvents.ServerLifecycleEvents,
     );
+    // Optional so standalone provider layers in tests build without it.
+    const denyList = yield* Effect.serviceOption(DenyList.DenyList);
     // Optional so hosts built without the preview layer still construct.
     const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
     // Optional like the services above; without it the bundled policy still applies.
@@ -61,6 +64,16 @@ export const layer = Layer.effect(
       ...Option.match(lifecycleEvents, {
         onNone: () => ({}),
         onSome: (events) => ({ awaitServerReady: events.awaitReady }),
+      }),
+      ...Option.match(denyList, {
+        onNone: () => ({}),
+        onSome: (service) => ({
+          denyList: {
+            textRules: service.textRules,
+            accepted: service.accepted,
+            forget: service.forget,
+          },
+        }),
       }),
       ...Option.match(portDiscovery, {
         onNone: () => ({}),

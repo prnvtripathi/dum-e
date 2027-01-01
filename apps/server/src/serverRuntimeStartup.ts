@@ -10,6 +10,7 @@ import {
 } from "@dume/contracts/settings";
 import { replaceHiddenModel } from "@dume/shared/listedModels";
 import { resolveProjectSettings } from "@dume/shared/projectSettings";
+import { DecisionActor } from "./decisionLog/DecisionActor.ts";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Clock from "effect/Clock";
@@ -36,6 +37,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as RunStopService from "./orchestration-v2/RunStopService.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
@@ -122,9 +124,11 @@ export const makeCommandGate = Effect.gen(function* () {
     }
 
     const result = yield* Deferred.make<A, E | ServerRuntimeStartupError>();
+    // The worker runs it in its own fiber, which knows nothing of who asked.
+    const actor = yield* DecisionActor;
     yield* Queue.offer(commandQueue, {
       run: Deferred.await(commandReady).pipe(
-        Effect.flatMap(() => effect),
+        Effect.flatMap(() => Effect.provideService(effect, DecisionActor, actor)),
         Effect.exit,
         Effect.flatMap((exit) => settleQueuedCommand(result, exit)),
       ),
@@ -428,16 +432,20 @@ const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2St
     DelegationContext,
     WorkerContext,
     BootstrapContext,
+    StopContext,
   >(input: {
     readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
     readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
     readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
+    /** Stops what recovery left, before the worker can start any of it. */
+    readonly finishSavedStop: Effect.Effect<void, never, StopContext>;
     readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
     readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
   }) {
     yield* input.importLegacyShells;
     const recovery = yield* input.recover;
     yield* input.recoverDelegatedTasks;
+    yield* input.finishSavedStop;
     yield* input.startEffectWorker;
     const bootstrap = yield* input.autoBootstrap;
     return { recovery, bootstrap } as const;
@@ -449,6 +457,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const keybindings = yield* Keybindings.Keybindings;
   const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+  const runStops = yield* RunStopService.RunStopService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -551,6 +560,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         "orchestration-v2.delegated-tasks.recover",
         orchestrator.recoverDelegatedTasks,
       ),
+      finishSavedStop: runStartupPhase("orchestration-v2.run-stop", runStops.finishStop),
       // Recovery can rebind a thread to the folder it was launched with, and the worker starts turns.
       startEffectWorker: runStartupPhase(
         "projects.relocate-scratch",

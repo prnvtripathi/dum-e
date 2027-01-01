@@ -20,6 +20,7 @@ import {
   type TerminalOpenInput,
 } from "@dume/contracts/terminal";
 import * as HostProcess from "@dume/shared/HostProcess";
+import * as NetService from "@dume/shared/Net";
 import * as FfiRs from "ffi-rs";
 import { SpawnExecutableResolution } from "@dume/shared/shell";
 import * as Clock from "effect/Clock";
@@ -53,9 +54,12 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreePorts from "../workspace/WorktreePorts.ts";
+import { makeCheckouts } from "../workspace/WorktreePorts.testkit.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as DumeProjectFileLoader from "../project/DumeProjectFileLoader.ts";
 import * as TerminalManager from "./Manager.ts";
@@ -255,6 +259,9 @@ interface CreateManagerOptions {
   managedBinaryCacheDir?: string;
   managedBinaryToolsDir?: string;
   browserCommand?: string;
+  resolveWorktreePort?: Parameters<
+    typeof TerminalManager.makeWithOptions
+  >[0]["resolveWorktreePort"];
 }
 
 interface ManagerFixture {
@@ -316,6 +323,9 @@ const createManager = (
               managedBinaryToolsDir: options.managedBinaryToolsDir,
             }),
         ...(options.browserCommand === undefined ? {} : { browserCommand: options.browserCommand }),
+        ...(options.resolveWorktreePort === undefined
+          ? {}
+          : { resolveWorktreePort: options.resolveWorktreePort }),
       }).pipe(Effect.provideService(SpawnExecutableResolution, (command) => command));
       const eventsRef = yield* Ref.make<ReadonlyArray<TerminalEvent>>([]);
       const unsubscribe = yield* manager.subscribe((event) =>
@@ -753,6 +763,30 @@ it.layer(
       assert.equal(third.threadId, "thread-1");
       expect(ptyAdapter.spawnInputs).toHaveLength(1);
     }),
+  );
+
+  it.effect("puts a worktree's port in its terminals, without restarting them", () =>
+    Effect.gen(function* () {
+      const checkouts = yield* makeCheckouts();
+      const worktree = yield* checkouts.addWorktree("feature");
+      const ports = yield* WorktreePorts.make;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        // A server started from another worktree's terminal inherits its port.
+        env: { ...process.env, DUME_WORKTREE_PORT: "1" },
+        resolveWorktreePort: ports.portFor,
+      });
+      const inWorktree = openInput({ cwd: worktree, worktreePath: worktree });
+
+      yield* manager.open(inWorktree);
+      yield* manager.open(inWorktree);
+      yield* manager.open(openInput({ threadId: "thread-main", cwd: checkouts.main }));
+
+      expect(ptyAdapter.spawnInputs).toHaveLength(2);
+      const port = yield* ports.portFor(worktree);
+      assert.isDefined(port);
+      assert.equal(ptyAdapter.spawnInputs[0]!.env.DUME_WORKTREE_PORT, String(port));
+      assert.isUndefined(ptyAdapter.spawnInputs[1]!.env.DUME_WORKTREE_PORT);
+    }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NetService.layer))),
   );
 
   it.effect("keeps attach streams live when a terminal id is closed and reopened", () =>
@@ -1586,6 +1620,7 @@ it.layer(
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
             ),
+            RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
             ServerSettings.layerTest(),
           ),
         );

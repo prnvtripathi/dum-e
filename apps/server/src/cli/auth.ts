@@ -24,6 +24,7 @@ import {
   formatSessionList,
 } from "../cliAuthFormat.ts";
 import * as ServerConfig from "../config.ts";
+import { refuseFromAgentShell } from "./agentShell.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import {
   authLocationFlags,
@@ -38,10 +39,13 @@ const runWithEnvironmentAuth = Effect.fn("auth.runWithEnvironmentAuth")(function
   run: (environmentAuth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E, R>,
   options?: {
     readonly quietLogs?: boolean;
+    /** The command hands its caller a way into the server. */
+    readonly grantsAccess?: boolean;
   },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, options);
+  if (options?.grantsAccess) yield* refuseFromAgentShell(config.dbPath);
   const minimumLogLevel = options?.quietLogs ? "Error" : config.logLevel;
   return yield* Effect.gen(function* () {
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -130,6 +134,7 @@ const pairingCreateCommand = Command.make("create", {
         }),
       {
         quietLogs: flags.json,
+        grantsAccess: true,
       },
     ),
   ),
@@ -221,6 +226,7 @@ const sessionIssueCommand = Command.make("issue", {
         }),
       {
         quietLogs: flags.json || flags.tokenOnly,
+        grantsAccess: true,
       },
     ),
   ),

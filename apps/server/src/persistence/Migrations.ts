@@ -549,6 +549,14 @@ const migrationEntries = [
   ],
   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   [191, "SubagentThreadIndex", () => import("./Migrations/191_SubagentThreadIndex.ts")],
+  [192, "WorktreePorts", () => import("./Migrations/192_WorktreePorts.ts")],
+  [193, "RunStop", () => import("./Migrations/193_RunStop.ts")],
+  [194, "RunLimits", () => import("./Migrations/194_RunLimits.ts")],
+  [195, "ProjectNotes", () => import("./Migrations/195_ProjectNotes.ts")],
+  [196, "DecisionLog", () => import("./Migrations/196_DecisionLog.ts")],
+  [197, "Telegram", () => import("./Migrations/197_Telegram.ts")],
+  [198, "TelegramAlerts", () => import("./Migrations/198_TelegramAlerts.ts")],
+  [199, "TelegramStarts", () => import("./Migrations/199_TelegramStarts.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

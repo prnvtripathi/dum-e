@@ -23,6 +23,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as DenyList from "../denyList/DenyList.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -47,6 +48,7 @@ import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as ProjectNotes from "../project/ProjectNotes.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -86,6 +88,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as UsageService from "../usage/UsageService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -162,6 +165,8 @@ const layerRoot = Layer.mergeAll(
   McpSessionRegistryTestkit.layer,
   NativeTelemetryClient.layerTest(),
   Layer.succeed(WorkflowForge.WorkflowForge, WorkflowForge.unavailable),
+  // Only a night's price reads it, and no night runs here.
+  Layer.succeed(UsageService.UsageService, {} as UsageService.UsageService["Service"]),
 );
 
 const layerBase = Layer.mergeAll(
@@ -181,6 +186,7 @@ const layerSecrets = Layer.mergeAll(
 
 const layerIdentityAndStores = Layer.mergeAll(
   ServerEnvironment.layer,
+  DenyList.layer,
   AssetSigner.layer,
   DocumentText.layer,
   EnvironmentThemeService.layer,
@@ -276,6 +282,7 @@ const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPe
 
 const layerPeersAndHandoff = Layer.mergeAll(
   PeerLinkRequests.layer,
+  ProjectNotes.layer,
   RemoteDelegation.layer,
   LaunchNotices.layer,
   ThreadHandoff.layer,

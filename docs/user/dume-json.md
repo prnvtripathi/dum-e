@@ -77,3 +77,24 @@ Import `dume.json` scripts or define local actions in **Settings → Projects �
 A project can have one `runOnWorktreeCreate` action and one `runOnSettle` action. Saving or importing another one in Settings moves the role to it. To run several commands at either point, combine them in one action.
 
 > Note: In multi-repo projects, only the project folder's `dume.json` is read—nested repo `dume.json` files are ignored.
+
+## A port for each worktree
+
+Two worktrees of one project cannot both run a dev server on the same port. In a Git worktree, Dum-E sets `DUME_WORKTREE_PORT` in terminals, project actions, and agents. Each worktree has its own number, and it stays the same after a restart. The main folder has none, so give a fallback:
+
+```json
+{ "name": "Dev", "command": "PORT=${DUME_WORKTREE_PORT:-3000} npm run dev" }
+```
+
+Moving a worktree gives it a new port. If the project folder is not itself a repository, a new worktree of it gets no port at the task folder.
+
+Each worktree owns ten ports in a row, starting at that number. For several servers, add to it:
+
+```json
+{
+  "name": "Dev",
+  "command": "PORT=${DUME_WORKTREE_PORT:-3000} API_PORT=$((${DUME_WORKTREE_PORT:-3000} + 1)) npm run dev"
+}
+```
+
+Your project must use the variable: Dum-E does not set `PORT` or edit your configuration. The examples are for POSIX shells; in PowerShell read `$env:DUME_WORKTREE_PORT`. OpenCode 2 agents, and agents on an OpenCode server that you run yourself, do not get the variable, because that server serves them from its own environment. Their terminals and project actions still do.

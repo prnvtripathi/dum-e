@@ -1,5 +1,6 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";
@@ -7,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Activity from "effect/workflow/Activity";
+import * as DurableClock from "effect/workflow/DurableClock";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 
 import { checkOptions, durationOf } from "./options.ts";
@@ -44,6 +46,13 @@ const CORRECTIONS = 2;
 // Reads of a linked turn's result that may fail in a row before the step gives the turn up. Each
 // is one round of the link's own retries, as many as it took to give up before reads were repeated.
 const LOST_READS = 4;
+// A usage limit is waited out when it resets within this long, and continued just after.
+const MAX_LIMIT_WAIT = Duration.toMillis("6 hours");
+const AFTER_RESET = Duration.toMillis("2 minutes");
+const LIMIT_WAITS = 3;
+/** How often a step asks again for a place among the running agents, backing off to the second. */
+const PLACE_WAIT = Duration.toMillis("15 seconds");
+const MAX_PLACE_WAIT = Duration.toMillis("2 minutes");
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -62,17 +71,38 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   /** How long the agent has. Past it the thread is stopped and the step has failed. */
   readonly timeout?: Duration.Input;
   /**
+   * When the step must be over, in milliseconds as `Date.now()` gives them. No turn runs or starts
+   * past it, and a usage limit that ends at or after it is not waited out.
+   */
+  readonly deadline?: number;
+  /**
    * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
    * that waits to be woken: by a pull request it watches, by work it left running. Only when
    * its thread has done nothing for this long is it asked for the result. Without it, a turn
    * that ends without the result is asked at once.
    */
   readonly quiet?: Duration.Input;
+  /**
+   * How often the step waits out a usage limit that resets within 6 hours and then continues the
+   * same thread. 3 for `agent`, 0 for `agent.try`. The wait does not count against `timeout`.
+   */
+  readonly limitWaits?: number;
 }
 
-type Attempt<A> =
+type Attempt<A> = {
+  /** Time spent waiting for usage limits, when any was: it is not the agent's time. */
+  readonly waitedMs?: number;
+} & (
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
-  | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread };
+  | {
+      readonly outcome: "failed";
+      readonly reason: string;
+      readonly thread?: AgentThread;
+      /** The turn ended on a provider usage limit, which resets at `resetAt` when it said so. */
+      readonly usageLimited?: boolean;
+      readonly resetAt?: string;
+    }
+);
 
 const AGENT_OPTIONS = [
   "brief",
@@ -83,7 +113,9 @@ const AGENT_OPTIONS = [
   "thread",
   "issue",
   "timeout",
+  "deadline",
   "quiet",
+  "limitWaits",
   "title",
   "workspace",
   "runtimeMode",
@@ -108,6 +140,7 @@ export const TurnWatch = Schema.Struct({
     turn: AgentTurn,
     startedAt: Schema.optional(Schema.Number),
     timeoutMs: Schema.optional(Schema.Number),
+    deadline: Schema.optional(Schema.Number),
     quietMs: Schema.optional(Schema.Number),
     owesOutput: Schema.Boolean,
     onFailure: Schema.Literals(["pause", "return"]),
@@ -162,11 +195,13 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
           ),
     );
   const settled = Effect.gen(function* () {
-    if (watch.timeoutMs === undefined || startedAt === undefined) {
-      return yield* resultOf(watch.quietMs);
-    }
-    const limit = Duration.millis(watch.timeoutMs);
-    const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
+    const timeUp =
+      watch.timeoutMs === undefined || startedAt === undefined
+        ? Infinity
+        : startedAt + watch.timeoutMs;
+    const end = Math.min(timeUp, watch.deadline ?? Infinity);
+    if (end === Infinity) return yield* resultOf(watch.quietMs);
+    const left = end - (yield* Clock.currentTimeMillis);
     if (left > 0) {
       const result = yield* resultOf(watch.quietMs).pipe(
         Effect.timeoutOption(Duration.millis(left)),
@@ -184,7 +219,10 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
       ? stopping
       : stopping.pipe(Effect.orElseSucceed(() => "failed" as const));
-    const late = `it was not done after ${Duration.format(limit)}`;
+    const late =
+      end < timeUp
+        ? "it was not done by its deadline"
+        : `it was not done after ${Duration.format(Duration.millis(watch.timeoutMs!))}`;
     if (stop === "ended") {
       // The turn ended before it could be stopped, maybe long ago, as a run that resumes late
       // finds it. What it left is the answer when it is one, read in bounded time: the read can
@@ -224,6 +262,7 @@ const NOTHING_FITS = WorkflowStore.jsonText({ not: {} });
 // A result journaled when the wait for a turn still ran inside its activity, which kept the
 // engine from stopping, and every workflow call with it, until the turn ended.
 const Opened = Schema.Union([AgentResult, Schema.Struct({ ending: Schema.Literal("watching") })]);
+const LimitWait = Schema.NullOr(Schema.Struct({ from: Schema.Number, until: Schema.Number }));
 const decodeTurnEnd = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnEnd));
 const encodeWatch = Schema.encodeEffect(Schema.toCodecJson(TurnWatch));
 
@@ -260,6 +299,20 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     options.timeout === undefined
       ? undefined
       : Duration.toMillis(durationOf(`agent("${name}")'s timeout`, options.timeout));
+  const { deadline } = options;
+  if (deadline !== undefined && !Number.isFinite(deadline)) {
+    return yield* Effect.die(
+      new Error(
+        `agent("${name}")'s deadline is a time in milliseconds, such as \`Date.now() + 3_600_000\`.`,
+      ),
+    );
+  }
+  const limitWaits = options.limitWaits ?? (onFailure === "pause" ? LIMIT_WAITS : 0);
+  if (!Number.isInteger(limitWaits) || limitWaits < 0) {
+    return yield* Effect.die(
+      new Error(`agent("${name}")'s limitWaits is a whole number of 0 or more.`),
+    );
+  }
   const threadOf = (turn: AgentTurn): AgentThread => ({
     threadId: turn.threadId,
     ...(turn.environment === undefined ? {} : { environment: turn.environment }),
@@ -277,7 +330,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
   const keyOf = (key: string) => `${run.runId}/${name}/${key}`;
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+  const startTurn = (key: string, prompt: string, thread: AgentThread | undefined) =>
     agents
       .start({
         key: keyOf(key),
@@ -308,6 +361,16 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           ...turn,
           startedAt,
         })),
+        Effect.catchIf(
+          (error) => error._tag === "WorkflowAgentError" && error.full === true,
+          (error) =>
+            Effect.succeed<AgentTurn>({
+              threadId: "",
+              turnId: "",
+              failed: text(error),
+              full: true,
+            }),
+        ),
         // No machine, no project, no link: for a step that takes failure as an answer, that is one.
         onFailure === "pause"
           ? Function.identity
@@ -315,6 +378,60 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
             ),
       );
+  // Asked inside the journaled start, so a replay gets what was decided then.
+  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      deadline !== undefined && now >= deadline
+        ? Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: "its deadline passed" })
+        : startTurn(key, prompt, thread),
+    );
+  /**
+   * Starts a turn, waiting while the server has no place for another agent. The wait is bounded by
+   * the step's time limit and is not the agent's time.
+   */
+  const startWhenFree = Effect.fn("workflow.agent.startWhenFree")(function* <E>(
+    at: string,
+    begin: Effect.Effect<AgentTurn, E>,
+    again: Effect.Effect<AgentTurn, E>,
+  ) {
+    let turn = yield* journaled(run, name, at, AgentTurn, begin);
+    let placeMs = 0;
+    for (
+      let tries = 1;
+      turn.full === true && (timeoutMs === undefined || placeMs < timeoutMs);
+      tries++
+    ) {
+      // From the durations asked for, so a replay counts the same wait.
+      const ms = Math.min(PLACE_WAIT * 2 ** (tries - 1), MAX_PLACE_WAIT);
+      yield* journaled(
+        run,
+        name,
+        `${at}/place/${tries}/wait`,
+        Schema.Void,
+        Effect.andThen(
+          run.store.stepDetail(run.runId, name, "waiting for a free place among the agents"),
+          run.store.runStatus(run.runId, "waiting", `agent ${name}: waiting for a free place`),
+        ),
+      );
+      const untilDeadline = (deadline ?? Infinity) - (yield* Clock.currentTimeMillis);
+      yield* DurableClock.sleep({
+        name: `${at}/place/${tries}/sleep`,
+        duration: Duration.millis(Math.max(0, Math.min(ms, untilDeadline))),
+        inMemoryThreshold: Duration.zero,
+      });
+      placeMs += ms;
+      turn = yield* journaled(
+        run,
+        name,
+        `${at}/place/${tries}`,
+        AgentTurn,
+        Effect.tap(again, (next) =>
+          next.full === true ? Effect.void : run.store.stepDetail(run.runId, name, ""),
+        ),
+      );
+    }
+    return { turn, placeMs };
+  });
   /**
    * The turn's result. The engine watches the turn outside the run and wakes the run once it
    * ends, so an engine that stops while an agent works is not held up by it.
@@ -324,6 +441,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     startedAt: number | undefined,
     round: number,
     correction: number,
+    waits: number,
   ) {
     const watch = WorkflowStore.jsonText(
       yield* encodeWatch({
@@ -332,13 +450,15 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           turn,
           startedAt,
           timeoutMs,
+          deadline,
           quietMs: quiet === undefined ? undefined : Duration.toMillis(quiet),
           owesOutput: outputSchema !== undefined,
           onFailure,
         },
       }).pipe(Effect.orDie),
     );
-    const first = `agent/${name}/${round}/result/${correction}`;
+    // Named as before until a limit was waited out, so a run saved before replays as it was.
+    const first = `agent/${name}/${round}/result/${correction}${waits === 0 ? "" : `/limit/${waits}`}`;
     for (let lost = 0; ; lost++) {
       const at = lost === 0 ? first : `${first}/again/${lost}`;
       const wake = wakeOf(at);
@@ -399,26 +519,108 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       ),
     );
 
+  // Usage limits waited out since the step began or a person last resumed it.
+  let waits = 0;
+  let waitedMs = 0;
+  const waited = () => (waitedMs === 0 ? {} : { waitedMs });
+  // A named branch is made once, so another try goes on in the thread that has it.
+  const namesBranch =
+    options.workspace?.type === "worktree" && options.workspace.branch !== undefined;
+  /** The last thread a turn of this step started in, and why the try before ended. */
+  let last: AgentThread | undefined;
+  let earlier: string | undefined;
   for (let round = 0; ; round++) {
-    let turn = yield* journaled(
-      run,
-      name,
+    const first = start(
+      `${round}`,
+      options.brief,
+      (namesBranch ? last : undefined) ?? options.thread,
+    );
+    const begun = yield* startWhenFree(
       `agent/${name}/${round}/start`,
-      AgentTurn,
       Effect.andThen(
         run.store.stepStarted(run.runId, name, "agent", agentMessageId(keyOf(`${round}`))),
-        start(`${round}`, options.brief, options.thread),
+        first,
       ),
+      first,
     );
+    let turn = begun.turn;
+    waitedMs += begun.placeMs;
     // Counted from the step's first turn, so corrections do not buy more time.
-    const startedAt = turn.startedAt;
-    let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
+    let startedAt = turn.startedAt;
+    let limit: { readonly usageLimited?: boolean; readonly resetAt?: string } = {};
+    if (turn.failed === undefined) last = threadOf(turn);
+    let problem =
+      turn.failed === undefined
+        ? ""
+        : earlier === undefined
+          ? `the agent could not be started: ${turn.failed}`
+          : `${earlier}, and it could not be tried again: ${turn.failed}`;
     let stopped = false;
     let died = false;
     let conclusive = false;
-    for (let correction = 0; turn.failed === undefined; correction++) {
-      const result = yield* ended(turn, startedAt, round, correction);
+    for (let correction = 0; turn.failed === undefined;) {
+      const result = yield* ended(turn, startedAt, round, correction, waits);
       if (result.ending !== "completed") {
+        if (result.usageLimited === true) {
+          limit = {
+            usageLimited: true,
+            ...(result.resetAt === undefined ? {} : { resetAt: result.resetAt }),
+          };
+        }
+        if (result.resetAt !== undefined && waits < limitWaits) {
+          const resetAt = Date.parse(result.resetAt);
+          const limited = turn;
+          const at = `agent/${name}/${round}/limit/${waits + 1}`;
+          const wait = yield* journaled(
+            run,
+            name,
+            at,
+            LimitWait,
+            Effect.gen(function* () {
+              const from = yield* Clock.currentTimeMillis;
+              if (!(resetAt - from <= MAX_LIMIT_WAIT)) return null;
+              const until = resetAt + AFTER_RESET;
+              if (deadline !== undefined && until >= deadline) return null;
+              const continuesAt = DateTime.formatIso(DateTime.makeUnsafe(until));
+              yield* agents.holdForLimit(limited, continuesAt);
+              const note = `waiting for a usage limit, continues at ${continuesAt} (wait ${waits + 1} of ${limitWaits})`;
+              yield* run.store.stepDetail(run.runId, name, note);
+              yield* run.store.runStatus(run.runId, "waiting", `agent ${name}: ${note}`);
+              return { from, until };
+            }),
+          );
+          if (wait !== null) {
+            waits += 1;
+            // Zero once it has passed, which a replay does not sleep for.
+            yield* DurableClock.sleep({
+              name: `${at}/sleep`,
+              duration: Duration.millis(Math.max(0, wait.until - (yield* Clock.currentTimeMillis))),
+              inMemoryThreshold: Duration.zero,
+            });
+            const key = `${round}/limit/${waits}`;
+            const next = start(key, "Continue where you left off.", threadOf(limited));
+            const { turn: continued, placeMs } = yield* startWhenFree(
+              `${at}/continue`,
+              Effect.gen(function* () {
+                yield* run.store.stepMessage(run.runId, name, agentMessageId(keyOf(key)));
+                const sent = yield* next;
+                yield* run.store.stepDetail(run.runId, name, "");
+                return sent;
+              }),
+              next,
+            );
+            // The wait is not the agent's time.
+            if (startedAt !== undefined) startedAt += wait.until - wait.from + placeMs;
+            waitedMs += wait.until - wait.from + placeMs;
+            limit = {};
+            if (continued.failed !== undefined) {
+              problem = `the thread could not be continued after its usage limit: ${continued.failed}`;
+              break;
+            }
+            turn = continued;
+            continue;
+          }
+        }
         stopped = result.ending === "stopped";
         died = result.ending === "failed";
         conclusive = result.usageLimited === true || result.refused === true;
@@ -427,7 +629,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       }
       if (decodeOutput === undefined) {
         yield* done(round, result.reply);
-        return { outcome: "done", value: result.reply as A, thread: threadOf(turn) };
+        return { outcome: "done", value: result.reply as A, thread: threadOf(turn), ...waited() };
       }
       // What the submitted result got wrong; undefined when nothing was submitted.
       let misfit: string | undefined;
@@ -435,7 +637,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         const decoded = yield* Effect.result(decodeOutput(result.output));
         if (Result.isSuccess(decoded)) {
           yield* done(round, result.output, result.reply);
-          return { outcome: "done", value: decoded.success, thread: threadOf(turn) };
+          return { outcome: "done", value: decoded.success, thread: threadOf(turn), ...waited() };
         }
         misfit = text(decoded.failure);
       }
@@ -445,31 +647,33 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           : `the agent's result did not fit: ${misfit}`;
       if (correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
-      const corrected = yield* journaled(
-        run,
-        name,
+      const correcting = start(
+        `${round}/correct/${correction}`,
+        misfit === undefined
+          ? "Your turn ended without an accepted result. Do not redo the work: call `dume_submit_output` now with the result of what you did."
+          : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`dume_submit_output\` again with a corrected result.`,
+        threadOf(turn),
+      );
+      const { turn: corrected, placeMs } = yield* startWhenFree(
         `agent/${name}/${round}/correct/${correction}`,
-        AgentTurn,
         Effect.andThen(
           run.store.stepMessage(
             run.runId,
             name,
             agentMessageId(keyOf(`${round}/correct/${correction}`)),
           ),
-          start(
-            `${round}/correct/${correction}`,
-            misfit === undefined
-              ? "Your turn ended without an accepted result. Do not redo the work: call `dume_submit_output` now with the result of what you did."
-              : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`dume_submit_output\` again with a corrected result.`,
-            threadOf(turn),
-          ),
+          correcting,
         ),
+        correcting,
       );
+      if (startedAt !== undefined) startedAt += placeMs;
+      waitedMs += placeMs;
       if (corrected.failed !== undefined) {
         problem = `${problem}, and it could not be asked again: ${corrected.failed}`;
         break;
       }
       turn = corrected;
+      correction++;
     }
     // The turn may only be out of sight, not dead: it is stopped before another does its work again.
     // A stop that does not get through pauses the run unrecorded, or gives up a step that returns.
@@ -494,11 +698,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       ));
       if (lingers) problem = `${problem}; its turn could not be stopped`;
     }
-    // A turn that died is not the job's fault the first time: once more, on a thread of its own,
-    // or on the same thread for a step that continues one, since only that thread has its project.
-    // Anything else is not tried again behind a person's back: one they stopped, one that never
-    // started, one a usage limit or a refusal ended, or one that did its work but gave no result.
-    if (round % 2 === 0 && died && !lingers && !conclusive) continue;
+    // A turn that died is tried once more: on the thread that has the project or the named branch,
+    // where it is queued until this one is over. Nothing a person, a usage limit or a refusal
+    // ended is tried again, nor what never started or gave no result.
+    earlier = round % 2 === 0 && died && !lingers && !conclusive ? problem : undefined;
+    if (earlier !== undefined) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,
@@ -513,7 +717,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
-        ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
+        ...(last === undefined ? {} : { thread: last }),
+        ...limit,
+        ...waited(),
       };
     }
     // Fails the first time it is reached, which pauses the run here. Resuming the run reaches it
@@ -529,6 +735,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       // Resuming starts the agent's job again from the top, which is a person's call.
       true,
     );
+    waits = 0;
     // Odd rounds are retries. Skip the unused one so a manual resume gets its own retry.
     if (conclusive && round % 2 === 0) round++;
   }

@@ -57,6 +57,7 @@ function makeFakeClaudeCliSource(options: {
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
   readonly capturePath?: string;
+  readonly getUsage?: unknown;
 }): string {
   return [
     "#!/usr/bin/env node",
@@ -83,6 +84,10 @@ function makeFakeClaudeCliSource(options: {
     "    return;",
     "  }",
     '  if (subtype === "get_usage") {',
+    "    if (config.getUsage) {",
+    '      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: config.getUsage } }) + "\\n");',
+    "      return;",
+    "    }",
     '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
     "    return;",
     "  }",
@@ -320,6 +325,39 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
       getSettingsError: "Unsupported control request subtype: get_settings",
     });
     assert.equal(rejected.settingsBaseUrl, "http://127.0.0.1:1");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("names why the limits of a started Claude Code could not be read", () =>
+  Effect.gen(function* () {
+    const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const probeWith = Effect.fn("ClaudeCapabilitiesProbe.test.probeUsage")(function* (
+      name: string,
+      cliOptions: Parameters<typeof makeFakeClaudeCliSource>[0],
+    ) {
+      const binaryPath = yield* writeFakeClaudeCli(
+        workspace,
+        name,
+        makeFakeClaudeCliSource(cliOptions),
+      );
+      return yield* probeClaudeCapabilities(
+        yield* decodeClaudeSettings({ binaryPath }),
+        { PATH: hostPath, HOME: workspace },
+        workspace,
+        "usageOnly",
+      );
+    });
+
+    const rejected = yield* probeWith("claude-usage-rejected", {});
+    assert.equal(rejected.usageFailure, "Claude Code's limits request failed.");
+    const empty = yield* probeWith("claude-usage-empty", {
+      getUsage: { rate_limits_available: true, rate_limits: null },
+    });
+    assert.equal(empty.usageFailure, "Claude Code answered without limit numbers.");
+    const read = yield* probeWith("claude-usage-read", {
+      getUsage: { rate_limits_available: true, rate_limits: {} },
+    });
+    assert.isUndefined(read.usageFailure);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

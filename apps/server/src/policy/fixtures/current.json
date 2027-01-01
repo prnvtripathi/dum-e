@@ -7,6 +7,10 @@
       "value": "",
       "locked": true
     },
+    "addThreadToCommits": {
+      "value": false,
+      "locked": true
+    },
     "autoResumeLimitedThreads": {
       "value": false,
       "locked": true
@@ -306,6 +310,15 @@
         "destroy-infrastructure": true,
         "credential-files": true,
         "agent-rules": true
+      },
+      "locked": true
+    },
+    "runLimits": {
+      "value": {
+        "workingMinutes": 240,
+        "turns": 50,
+        "tokens": 0,
+        "agents": 6
       },
       "locked": true
     },

@@ -42,6 +42,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@dume/shared/Quiescence";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
@@ -488,7 +489,37 @@ it.effect(
           },
         ],
       );
-    }).pipe(Effect.provide(layerTest)),
+      // The same command again answers from its receipt and must not be logged twice.
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId: RuntimeRequestId.make("child"),
+        decision: "decline",
+        feedback,
+      });
+      const log = yield* DecisionLog.DecisionLog;
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete:approval-feedback"),
+        threadId,
+      });
+      yield* log.drain;
+      assert.deepEqual(
+        (yield* log.list({})).entries.map((entry) => [
+          entry.kind,
+          entry.outcome,
+          entry.threadTitle,
+          entry.threadExists,
+          entry.actor.kind,
+        ]),
+        [["approval", "denied", "Parent", false, "unknown"]],
+      );
+    }).pipe(
+      Effect.provide(
+        layerTest.pipe(Layer.provideMerge(DecisionLog.layer), Layer.provideMerge(layerDatabase)),
+      ),
+    ),
 );
 
 it.effect("a change to a thread's tool overrides waits for its work and replaces its session", () =>
@@ -1085,21 +1116,26 @@ it.effect("implements a proposed plan that the command projection leaves out", (
       createdBy: "user",
       creationSource: "web",
     });
-    yield* projections.apply({
-      id: EventId.make("plan:implement-plan"),
-      type: "plan.updated",
-      threadId,
-      occurredAt: now,
-      payload: {
-        id: planId,
+    // Plan ids do not sort by age, so these run against it.
+    const olderId = PlanId.make("plan:z-older");
+    const newerId = PlanId.make("plan:a-newer");
+    for (const id of [olderId, planId, newerId]) {
+      yield* projections.apply({
+        id: EventId.make(id),
+        type: "plan.updated",
         threadId,
-        runId: null,
-        nodeId: NodeId.make("node:implement-plan"),
-        kind: "proposed_plan",
-        status: "active",
-        markdown: "# Plan\n\n1. Do the thing.",
-      },
-    });
+        occurredAt: now,
+        payload: {
+          id,
+          threadId,
+          runId: null,
+          nodeId: NodeId.make(`node:${id}`),
+          kind: "proposed_plan",
+          status: "active",
+          markdown: "# Plan\n\n1. Do the thing.",
+        },
+      });
+    }
 
     yield* orchestrator.dispatch({
       type: "message.dispatch",
@@ -1114,7 +1150,160 @@ it.effect("implements a proposed plan that the command projection leaves out", (
       creationSource: "web",
     });
 
-    assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
+    const statusOf = (id: typeof planId) =>
+      projections.getPlan(threadId, id).pipe(Effect.map((plan) => plan?.status));
+    assert.equal(yield* statusOf(planId), "completed");
+    assert.equal(yield* statusOf(olderId), "superseded");
+    assert.equal(yield* statusOf(newerId), "active");
+    assert.equal((yield* projections.getThread(threadId)).interactionMode, "default");
+
+    // A second implement of the same plan, or of one it replaced, is refused.
+    for (const spent of [planId, olderId]) {
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`implement-again:${spent}`),
+          threadId,
+          messageId: MessageId.make(`implement-again:${spent}`),
+          text: "Implement the plan.",
+          attachments: [],
+          sourcePlanRef: { threadId, planId: spent },
+          dispatchMode: { type: "defer_start" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.flip);
+      assert.include(String(refused.cause), "is not active");
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("implements a plan once, and leaves Plan first with the turn it starts", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const planner = ThreadId.make("thread:planner");
+    const builders = [
+      ThreadId.make("thread:builder-a"),
+      ThreadId.make("thread:builder-b"),
+    ] as const;
+    const planId = PlanId.make("plan:cross-thread");
+    for (const threadId of [planner, ...builders]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:cross-thread"),
+        title: "Plan",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: threadId === planner ? "plan" : "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    yield* projections.apply({
+      id: EventId.make(planId),
+      type: "plan.updated",
+      threadId: planner,
+      occurredAt: now,
+      payload: {
+        id: planId,
+        threadId: planner,
+        runId: null,
+        nodeId: NodeId.make("node:cross-thread"),
+        kind: "proposed_plan",
+        status: "active",
+        markdown: "# Plan",
+      },
+    });
+    const implement = (threadId: ThreadId) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`implement:${threadId}`),
+        threadId,
+        messageId: MessageId.make(`implement:${threadId}`),
+        text: "Implement the plan.",
+        attachments: [],
+        sourcePlanRef: { threadId: planner, planId },
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+    // Two windows at once: one turn, never two.
+    const results = yield* Effect.all(
+      builders.map((builder) => Effect.result(implement(builder))),
+      { concurrency: "unbounded" },
+    );
+
+    assert.equal(results.filter((result) => result._tag === "Success").length, 1);
+    assert.equal((yield* projections.getThread(planner)).interactionMode, "default");
+    assert.equal((yield* projections.getPlan(planner, planId))?.status, "completed");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses to implement while the planning thread is working, changing nothing", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:busy-planner");
+    const planId = PlanId.make("plan:busy");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-busy-planner"),
+      threadId,
+      projectId: ProjectId.make("project:busy-planner"),
+      title: "Plan",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* projections.apply({
+      id: EventId.make(planId),
+      type: "plan.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: planId,
+        threadId,
+        runId: null,
+        nodeId: NodeId.make("node:busy"),
+        kind: "proposed_plan",
+        status: "active",
+        markdown: "# Plan",
+      },
+    });
+    const send = (id: string, extra: { sourcePlanRef?: { threadId: ThreadId; planId: PlanId } }) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: "Go.",
+        attachments: [],
+        ...extra,
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    yield* send("refine", {});
+
+    const refused = yield* send("implement-busy", { sourcePlanRef: { threadId, planId } }).pipe(
+      Effect.flip,
+    );
+
+    assert.include(String(refused.cause), "Wait for the planning thread to finish");
+    assert.equal((yield* projections.getThread(threadId)).interactionMode, "plan");
+    assert.equal((yield* projections.getPlan(threadId, planId))?.status, "active");
   }).pipe(Effect.provide(layerTest)),
 );
 

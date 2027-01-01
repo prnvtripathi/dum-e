@@ -1002,6 +1002,7 @@ function summaryActionPriority(action: ToolGroupAction | DumeMcpToolSummaryActio
     case "thread-interrupt":
     case "workflow-stop":
     case "background-wait":
+    case "notes-add":
     case "schedule-create":
     case "schedule-update":
     case "schedule-delete":

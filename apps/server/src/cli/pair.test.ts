@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthStandardClientScopes } from "@dume/contracts/auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@dume/contracts/environment";
 import * as NetService from "@dume/shared/Net";
+import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as HostProcess from "@dume/shared/HostProcess";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -19,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -38,6 +40,7 @@ import {
   persistServerRuntimeState,
   type PersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
+import { refuseFromAgentShell } from "./agentShell.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { ServePortOccupiedError } from "./pair.ts";
 
@@ -893,5 +896,147 @@ describe("auth pairing create --base-url", () => {
 
       assert.equal(issued.pairUrl, `${new URL(baseUrl).origin}/pair#token=${issued.credential}`);
     }),
+  );
+});
+
+describe("credentials from an agent's shell", () => {
+  /**
+   * "parent" was messaged here. "fork" forked an imported thread, which left no commands, and
+   * delegated "child". "copied" is a thread from another server's database.
+   */
+  const seedServerDatabase = Effect.fn(function* (baseDir: string) {
+    // Listing creates and migrates the database without adding a credential.
+    yield* runCli(["auth", "pairing", "list", "--base-dir", baseDir, "--json"]);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const [threadId, parentThreadId, rootThreadId] of [
+        ["parent", null, "parent"],
+        ["fork", "imported", "imported"],
+        ["child", "fork", "imported"],
+        ["copied", null, "copied"],
+      ] as const) {
+        const parent = parentThreadId === null ? "null" : `"${parentThreadId}"`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json)
+          VALUES (${threadId}, 'project', ${threadId}, 'codex', 'full-access', 'default',
+            '2026-08-01', '2026-08-01',
+            ${`{"lineage":{"parentThreadId":${parent},"rootThreadId":"${rootThreadId}"}}`})`;
+      }
+      // A copy keeps threads but not their commands. Its own server may still tidy them, or
+      // refuse to create one that already exists.
+      for (const [commandId, threadId, type, status] of [
+        ["command-1", "parent", "message.dispatch", "accepted"],
+        ["command-2", "fork", "delegated_task.request", "accepted"],
+        ["command-3", "copied", "thread.settle", "accepted"],
+        ["command-4", "copied", "thread.create", "rejected"],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_command_receipts
+          (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
+          VALUES (${commandId}, 'thread', ${threadId}, ${type}, '2026-08-01', 1, ${status})`;
+      }
+    }).pipe(
+      Effect.provide(
+        NodeSqliteClient.layer({
+          filename: NodePath.join(baseDir, "userdata", "statev2.sqlite"),
+        }),
+      ),
+    );
+  });
+
+  const inShellOf = (threadId: string | undefined) =>
+    Effect.provideService(HostProcess.Environment, { ...process.env, DUME_THREAD_ID: threadId });
+
+  const mintingCommands = [
+    ["auth", "pairing", "create"],
+    ["auth", "session", "issue"],
+    ["pair"],
+  ] as const;
+
+  const runIn = (baseDir: string, args: ReadonlyArray<string>, threadId: string | undefined) =>
+    runCli([...args, "--base-dir", baseDir]).pipe(inShellOf(threadId), Effect.exit);
+
+  const credentialCount = Effect.fn(function* (baseDir: string) {
+    const count = Effect.fn(function* (kind: "pairing" | "session") {
+      const listed = yield* captureStdout(
+        runCli(["auth", kind, "list", "--base-dir", baseDir, "--json"]),
+      );
+      return (JSON.parse(listed) as ReadonlyArray<unknown>).length;
+    });
+    return (yield* count("pairing")) + (yield* count("session"));
+  });
+
+  const withRunningServer = <A, E, R>(run: (baseDir: string) => Effect.Effect<A, E, R>) =>
+    withDescriptorServer((origin) =>
+      Effect.gen(function* () {
+        const baseDir = yield* makeFixtureDir("dume-agent-shell-test-");
+        yield* persistServerRuntimeState({
+          path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+          state: yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: Number(new URL(origin).port),
+          }),
+        });
+        yield* seedServerDatabase(baseDir);
+        return yield* run(baseDir);
+      }),
+    );
+
+  it.effect.each(["parent", "child"])("are refused to the server's own thread %s", (threadId) =>
+    provideCliTestLayers(
+      withRunningServer((baseDir) =>
+        Effect.gen(function* () {
+          for (const args of mintingCommands) {
+            const exit = yield* runIn(baseDir, args, threadId);
+            assert.include(
+              Cause.pretty(Exit.isFailure(exit) ? exit.cause : Cause.empty),
+              "AgentShellError",
+              args.join(" "),
+            );
+          }
+          assert.equal(yield* credentialCount(baseDir), 0);
+        }),
+      ).pipe(Effect.scoped),
+    ),
+  );
+
+  it.effect.each([
+    { shell: "of a thread the database only holds a copy of", threadId: "copied" },
+    { shell: "of an unknown thread", threadId: "elsewhere" },
+    { shell: "outside Dum-E", threadId: undefined },
+  ])("are issued to a shell $shell", ({ threadId }) =>
+    provideCliTestLayers(
+      withRunningServer((baseDir) =>
+        Effect.gen(function* () {
+          for (const args of mintingCommands) {
+            assert.isTrue(Exit.isSuccess(yield* runIn(baseDir, args, threadId)), args.join(" "));
+          }
+          assert.equal(yield* credentialCount(baseDir), mintingCommands.length);
+        }),
+      ).pipe(Effect.scoped),
+    ),
+  );
+
+  it.effect("are issued when the database cannot answer", () =>
+    provideCliTestLayers(
+      Effect.gen(function* () {
+        const directory = yield* makeFixtureDir("dume-agent-shell-test-");
+        const fs = yield* FileSystem.FileSystem;
+        const unreadable = NodePath.join(directory, "unreadable.sqlite");
+        yield* fs.writeFileString(unreadable, "not a database");
+        const withoutTables = NodePath.join(directory, "old.sqlite");
+        yield* Effect.flatMap(SqlClient.SqlClient, (sql) => sql`CREATE TABLE other (id)`).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename: withoutTables })),
+        );
+        for (const dbPath of [
+          NodePath.join(directory, "missing.sqlite"),
+          unreadable,
+          withoutTables,
+        ]) {
+          yield* refuseFromAgentShell(dbPath).pipe(inShellOf("parent"));
+        }
+        assert.isFalse(yield* fs.exists(NodePath.join(directory, "missing.sqlite")));
+      }).pipe(Effect.scoped),
+    ),
   );
 });

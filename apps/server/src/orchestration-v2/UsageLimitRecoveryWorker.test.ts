@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -80,6 +81,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
 
     const workerDeps = Layer.mergeAll(
       baseRuntime,
+      databaseLayer,
       observedProjectionStore,
       Scheduler.layer,
       ServerSettings.layerTest(settings),
@@ -210,6 +212,8 @@ describe("limitRecoveryCommand arming", () => {
     { cancel: "after its limit", cancelStatus: "failed", resumed: false },
     { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
     { cancel: "never", cancelStatus: null, resumed: true },
+    { cancel: "none, a workflow step waits", cancelStatus: null, resumed: false },
+    { cancel: "none, a workflow holds it", cancelStatus: null, resumed: false },
   ] as const)(
     "a delegated child whose task is cancelled $cancel resumes at the reset: $resumed",
     ({ cancel, cancelStatus, resumed }) =>
@@ -403,6 +407,48 @@ describe("limitRecoveryCommand arming", () => {
           }
           yield* Fiber.join(childFailed);
           yield* worker.drain();
+          if (cancel === "none, a workflow step waits") {
+            const sql = yield* SqlClient.SqlClient;
+            const at = DateTime.formatIso(now);
+            yield* sql`
+              INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key,
+                title, status, started_at, updated_at)
+              VALUES ('wf-run', 'w', 1, 'w', 'k', 'w', 'waiting', ${at}, ${at})
+            `;
+            yield* sql`
+              INSERT INTO workflow_steps (run_id, name, kind, status, thread_id, started_at)
+              VALUES ('wf-run', 'work', 'agent', 'running', ${childThreadId}, ${at})
+            `;
+          }
+          if (cancel === "none, a workflow holds it") {
+            const thread = (yield* orchestrator.getThreadProjection(childThreadId)).thread;
+            const hold = {
+              type: "thread.metadata.update",
+              threadId: childThreadId,
+              limitRecovery: {
+                runId: child.turn.runId,
+                resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                autoResume: false,
+              },
+            } as const;
+            assert.isUndefined(thread.limitRecovery?.workflowResumeAt);
+            yield* orchestrator.dispatch({
+              ...hold,
+              commandId: CommandId.make("workflow-hold"),
+              limitRecovery: {
+                ...hold.limitRecovery,
+                workflowResumeAt: DateTime.formatIso(DateTime.add(now, { minutes: 3 })),
+              },
+            });
+            const refused = yield* orchestrator
+              .dispatch({
+                ...hold,
+                commandId: CommandId.make("user-resume"),
+                limitRecovery: { ...hold.limitRecovery, autoResume: true },
+              })
+              .pipe(Effect.flip);
+            assert.include(String(refused.cause), "Its workflow continues this thread");
+          }
           yield* sweep;
           if (cancel === "after its limit") cancelled = yield* cancelTask;
           if (cancel === "never") {

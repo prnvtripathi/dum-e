@@ -29,6 +29,7 @@ import {
 } from "@dume/contracts/environmentHttp";
 import { parseOAuthScope } from "@dume/shared/oauthScope";
 import { causeErrorTag } from "@dume/shared/observability";
+import { DecisionActor, sessionActor } from "../decisionLog/DecisionActor.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -293,6 +294,7 @@ export const layerAuthenticatedAuth = Layer.effect(
             ...session,
             scopes: new Set(session.scopes),
           }),
+          Effect.provideService(DecisionActor, sessionActor(session)),
         );
         return yield* handler;
       }).pipe(Effect.catchTags({ EnvironmentAuthInvalidError: appendDpopChallengeOnUnauthorized }));

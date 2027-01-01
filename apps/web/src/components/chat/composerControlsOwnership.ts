@@ -9,6 +9,8 @@ export function resolveComposerControlsOwnership(input: {
   readonly collapsed: boolean;
   /** How many trailing blocks the width measurement moved into the overflow menu. */
   readonly measuredHiddenBlockCount: number;
+  /** The Plan first chip has its own block after the permissions one. */
+  readonly showPlanBlock?: boolean;
 }) {
   const accessDisplay = input.matchesDefault
     ? ("hidden" as const)
@@ -16,8 +18,15 @@ export function resolveComposerControlsOwnership(input: {
       ? ("icon" as const)
       : ("label" as const);
   const showModeBlock = accessDisplay !== "hidden";
-  const modeHidden = showModeBlock && input.measuredHiddenBlockCount > 0;
-  const hiddenBlockIds = modeHidden ? (["mode"] as const) : ([] as const);
+  const blockIds = [
+    ...(showModeBlock ? (["mode"] as const) : []),
+    ...(input.showPlanBlock ? (["plan"] as const) : []),
+  ];
+  // Trailing blocks leave first.
+  const hiddenBlockIds = blockIds.slice(
+    Math.max(0, blockIds.length - input.measuredHiddenBlockCount),
+  );
+  const modeHidden = hiddenBlockIds.some((id) => id === "mode");
   const overflowShowsPermissions = modeHidden;
   return {
     accessDisplay,
@@ -25,6 +34,7 @@ export function resolveComposerControlsOwnership(input: {
     hiddenBlockCount: hiddenBlockIds.length,
     hiddenBlockIds,
     overflowShowsPermissions,
+    overflowShowsPlan: hiddenBlockIds.some((id) => id === "plan"),
     /** Without a visible chip or an overflow menu holding it, the model picker answers composer.mode. */
     pickerOwnsModeShortcut: !overflowShowsPermissions && (accessDisplay === "hidden" || modeHidden),
   };

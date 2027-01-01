@@ -254,8 +254,12 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as DecisionLog from "../../decisionLog/DecisionLog.ts";
+import { denyListDecision } from "../../decisionLog/denyListDecision.ts";
 import { makeClaudeDenyListHook } from "../../denyList/claudeHook.ts";
 import { gitBranches } from "../../denyList/gitBranches.ts";
+import * as DenyList from "../../denyList/DenyList.ts";
+import { WORKTREE_PORT_ENV } from "../../workspace/WorktreePorts.ts";
 import { expandHomePath } from "@dume/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@dume/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@dume/provider-core/server/processGroup";
@@ -6707,6 +6711,8 @@ interface ClaudeLiveQueryContext {
   nativeThreadId: string;
   readonly settingsCwd: string | null;
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
+  /** Set when this process runs without the deny list. */
+  readonly denyListWarning?: string;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   /** Leaves out what may change without ending background work: folders and renewed tokens. */
@@ -7355,24 +7361,35 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverConfig = Option.getOrUndefined(
     yield* Effect.serviceOption(ServerConfig.ServerConfig),
   );
+  // Optional so standalone adapter layers in tests build without it.
+  const denyList = yield* Effect.serviceOption(DenyList.DenyList);
+  // Nothing is confirmed until a session starts with the callback.
+  if (Option.isSome(denyList)) yield* denyList.value.forget(adapterOptions.instanceId);
   const denyListContext = yield* Effect.context<never>();
-  const denyListHook = makeClaudeDenyListHook({
-    readGroups: () =>
-      Effect.runPromiseWith(denyListContext)(
-        Option.isSome(serverSettings)
-          ? Effect.map(serverSettings.value.getSettings, (settings) => settings.denyList)
-          : Effect.succeed(DEFAULT_SERVER_SETTINGS.denyList),
-      ),
-    facts: {
-      homeDir: adapterOptions.environment.HOME ?? hostHome,
-      stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
-      ...gitBranches,
-    },
-    onError: (cause) =>
-      Effect.runForkWith(denyListContext)(
-        Effect.logError("Claude deny list check failed", { cause }),
-      ),
-  });
+  const readDenyListGroups = (
+    Option.isSome(serverSettings)
+      ? Effect.map(serverSettings.value.getSettings, (settings) => settings.denyList)
+      : Effect.succeed(DEFAULT_SERVER_SETTINGS.denyList)
+  ).pipe(Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS.denyList));
+  const recordDecision = yield* DecisionLog.recorder;
+  const makeDenyListHook = (threadId: ThreadId) =>
+    makeClaudeDenyListHook({
+      onBlock: (action, group) => {
+        Effect.runForkWith(denyListContext)(
+          recordDecision(denyListDecision(threadId, action, group)),
+        );
+      },
+      readGroups: () => Effect.runPromiseWith(denyListContext)(readDenyListGroups),
+      facts: {
+        homeDir: adapterOptions.environment.HOME ?? hostHome,
+        stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
+        ...gitBranches,
+      },
+      onError: (cause) =>
+        Effect.runForkWith(denyListContext)(
+          Effect.logError("Claude deny list check failed", { cause }),
+        ),
+    });
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
@@ -7465,6 +7482,32 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       return undefined;
     };
     return { contents, readEnv, envSources };
+  });
+  // Claude Code 2.1.358 is bare with `--bare`, or when CLAUDE_CODE_SIMPLE is truthy in the
+  // environment it ends up with: a settings env wins over the process environment.
+  const startsBare = Effect.fn("ClaudeAdapter.startsBare")(function* (
+    cwd: string | null,
+    launchArgSettings: ClaudeSdkSettings | undefined,
+    options: ClaudeAgentSdkQueryOptions,
+  ) {
+    if (options.extraArgs !== undefined && "bare" in options.extraArgs) return true;
+    const managed = yield* Effect.forEach(
+      claudeManagedSettingsPaths(path, hostPlatform, adapterOptions.environment),
+      (file) => fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => undefined)),
+    );
+    const { envSources } = yield* readSettingsSnapshot(cwd, launchArgSettings);
+    const sources = [
+      ...managed.map((raw) =>
+        raw === undefined ? undefined : Option.getOrUndefined(decodeClaudeEnvSettings(raw))?.env,
+      ),
+      // The last source is the instance's environment; the query's also has the thread's.
+      ...envSources.slice(0, -1),
+      options.env,
+    ];
+    const value = sources
+      .map((source) => source?.["CLAUDE_CODE_SIMPLE"])
+      .find((found) => typeof found === "string");
+    return ["1", "true", "yes", "on"].includes(String(value).toLowerCase().trim());
   });
   const mcpWaitVariables = [
     "MCP_TIMEOUT",
@@ -7798,6 +7841,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
+        const denyListSession = Option.isSome(denyList)
+          ? yield* denyList.value.openSession(adapterOptions.instanceId, CLAUDE_PROVIDER)
+          : undefined;
+        // Threads already told this session runs without the deny list.
+        const unprotectedThreads = new Set<ThreadId>();
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -7933,6 +7981,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           options?: {
             readonly level: "info" | "warning";
             readonly sessionScoped?: boolean;
+            readonly title?: string;
           },
         ) {
           const now = yield* DateTime.now;
@@ -7960,7 +8009,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               type: "system_notice",
               ...(options === undefined ? {} : { level: options.level }),
               status: "completed",
-              title: notice,
+              title: options?.title ?? notice,
               message: notice,
               startedAt: now,
               completedAt: now,
@@ -17286,9 +17335,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
-            turnInput.runtimePolicy,
-          );
+          // A process keeps the worktree port it started with: a changed or missing one is
+          // no reason to replace it.
+          const { [WORKTREE_PORT_ENV]: _port, ...keyedEnvironment } =
+            turnInput.runtimePolicy.environment ?? {};
+          const keyedPolicy = { environment: keyedEnvironment };
+          const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(keyedPolicy);
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             { ...mcpOverrides, environmentKey },
@@ -17296,9 +17348,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, {
             ...mcpOverrides,
-            environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(
-              turnInput.runtimePolicy,
-            ),
+            environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(keyedPolicy),
           });
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -17613,7 +17663,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
-            denyListHook,
+            denyListHook: makeDenyListHook(turnInput.appThread.id),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
@@ -17682,6 +17732,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : Effect.void,
             ),
           );
+          // Claude Code skips SDK callbacks in bare mode, so only another mode has ours.
+          const bare =
+            denyListSession !== undefined &&
+            (yield* startsBare(turnInput.runtimePolicy.cwd, launchArgSettings, queryOptions));
+          if (denyListSession !== undefined && Option.isSome(denyList)) {
+            yield* denyListSession.unprotected("", bare ? DenyList.CLAUDE_IN_BARE_MODE : undefined);
+            if (!bare) {
+              yield* denyList.value.report(
+                adapterOptions.instanceId,
+                CLAUDE_PROVIDER,
+                DenyList.blockedExceptReads("A recursive search can still reach a .env file."),
+              );
+            }
+          }
+          const denyListWarning =
+            bare && Object.values(yield* readDenyListGroups).some(Boolean)
+              ? `${DenyList.CLAUDE_IN_BARE_MODE} Dum-E's deny list does not cover this Claude thread.`
+              : undefined;
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {
@@ -17707,6 +17775,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // A new process reads its own compaction point; the old one's is not carried over.
           autoCompactThresholds.delete(nativeThreadId);
           const context: ClaudeLiveQueryContext = {
+            ...(denyListWarning === undefined ? {} : { denyListWarning }),
             options: queryOptions,
             runtimePolicy: turnInput.runtimePolicy,
             queryPolicy,
@@ -18239,7 +18308,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               nativeSessionTitle: null,
               steeredSegmentUsage: [],
               steersClosed: false,
-              steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
+              steeredLedgerUsage: { inputTokens: 0, outputTokens: 0, cost: new Map() },
               rootModels: new Set(),
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
@@ -18357,6 +18426,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     updatedAt: startedAt,
                   },
                 });
+              }
+              if (
+                querySession.denyListWarning !== undefined &&
+                !unprotectedThreads.has(turnInput.threadId)
+              ) {
+                unprotectedThreads.add(turnInput.threadId);
+                yield* emitSystemNotice(
+                  context,
+                  `deny-list:${context.providerTurnId}`,
+                  querySession.denyListWarning,
+                  { level: "warning", title: "Deny list not enforced" },
+                );
               }
               // An init that arrived before this turn attached, as on a reused session.
               yield* announceAutoFallback(context, querySession);

@@ -61,7 +61,7 @@ property of `Dume`: take what you use at the top of the file, as the quick start
 `step(…)` without that line is a `ReferenceError`.
 
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
-- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
+- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`, `quota.check`, `agents.check`, `secrets.scan`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
 - **Triggers**: `every`, `daily`, `webhook`
 - **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
@@ -168,11 +168,14 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `environment`     | New thread | Linked environment id (`dume environment list`). Folder paths not yet registered there are registered automatically.                                |
 | `issue`           | Local only | `Issue` or `{ project, url }`. Links the thread to that issue (not applied in linked environments).                                                 |
 | `timeout`         | All        | Time limit for each attempt (e.g. `"2 hours"`); an automatic retry or a resume starts a new one. Past it, the turn is stopped and the step fails.   |
+| `deadline`        | All        | Absolute end in ms, as `Date.now()` gives. Caps every turn, retry and wait; no turn starts after it.                                                |
 | `quiet`           | All        | Idle grace period (e.g. `"45 minutes"`) for agents that wait across turns before submitting `returns`.                                              |
+| `limitWaits`      | All        | Usage limits to wait out before giving up: 3 for `agent`, 0 for `agent.try`. See Usage limits below.                                                |
 
 - **Worktrees:** Use a `worktree` workspace whenever two agents can edit the same repo at once (concurrent runs or parallel `agent` calls).
 - **Waiting across turns (`quiet`):** If an agent watches PR checks or background work and ends its turn while waiting to be woken, set `quiet: "45 minutes"` and tell it in `brief` to end waiting turns without submitting. The step prompts for the result only after the thread has been idle for `quiet`. Without `quiet`, it prompts as soon as a turn ends without output. Always set a `timeout` alongside `quiet`.
-- **Retries and pauses:** If a turn dies (crashes or is cut off), `agent` automatically tries once more (on a fresh thread, or the same thread if continuing `thread`). An agent that finishes its turn without valid `returns` is asked to correct it twice in the same thread, and then gives up without starting the job again. A timeout or manual stop does not auto-retry. A run paused by an agent that ran and gave up or timed out waits for a person—`resumeAfter` does not auto-resume it (`dume workflow resume` starts a fresh attempt). An agent that could not be started at all (no project at that folder, linked environment unreachable) pauses like a failed `step` and resumes on its own; `agent.try` returns that failure as data instead.
+- **Retries and pauses:** If a turn dies (crashes or is cut off), `agent` automatically tries once more (on a fresh thread, or the same thread if continuing `thread` or its `workspace` names a `branch`). An agent that finishes its turn without valid `returns` is asked to correct it twice in the same thread, and then gives up without starting the job again. A timeout or manual stop does not auto-retry. A run paused by an agent that ran and gave up or timed out waits for a person—`resumeAfter` does not auto-resume it (`dume workflow resume` starts a fresh attempt). An agent that could not be started at all (no project at that folder, linked environment unreachable) pauses like a failed `step` and resumes on its own; `agent.try` returns that failure as data instead.
+- **Usage limits:** When a turn hits a provider usage limit that resets within 6 hours, the step sleeps until 2 minutes after the reset (surviving restarts) and then sends "Continue where you left off." to the same thread, up to `limitWaits` times. The wait does not count against `timeout`. With no reset time or a later one, `agent` pauses. `agent.try` returns `usageLimited: true` and `resetAt` (when known) at once unless it sets `limitWaits`.
 - **Fallback with `agent.try`:**
 
 ```ts
@@ -252,6 +255,61 @@ workflow(
 (`deploy` is your own Effect helper.)
 
 A paused or cancelled run gives its place back at once, so anything of it still finishing, such as the other calls of an `Effect.all` inside the `within`, can overlap with the next holder.
+
+## Quota
+
+A run nobody watches asks before each agent turn whether the account still has room, so it never spends money or uses up the next day's quota. `quota.check` goes inside a `step`; `quota.Result` is the schema of its answer.
+
+```ts
+const { step, agent, stop, quota } = Dume;
+
+const room =
+  yield *
+  step(
+    "quota/1",
+    { returns: quota.Result },
+    quota.check({ instanceId: "claudeAgent", model: "claude-opus-5-6", session: 80, longer: 70 }),
+  );
+if (!room.ok) return yield * stop(room.reason);
+```
+
+- `session` caps the 5-hour limit and `longer` the weekly and monthly ones, in percent used. Give `agent` the same instance and model.
+- Yes: `{ ok: true, windows }`, the limits that apply to the model (`id`, `kind`, `usedPercent`, `resetsAt?`). For a cap counted from the night's first reading, keep that step's `windows`.
+- No: `{ ok: false, reason, resetsAt? }`. Besides a reached cap it says no when the limits cannot be read just now, none applies to the model, the account has none (API key), it can bill past them (extra usage or credits), or it is not an enabled Claude or Codex instance. `resetsAt` comes only with a reached cap.
+- Each step needs its own name, so number them in a loop. A check covers the start of a turn, not all of a long one.
+- `allowUnmetered: true` passes the free Replay (dev) agent and no real provider.
+
+## Unattended agents and secrets
+
+Both go inside a `step`, like `quota.check`, and both answer no when in doubt.
+
+```ts
+const { step, stop, agents, secrets } = Dume;
+
+const able =
+  yield *
+  step(
+    "agent-check/1",
+    { returns: agents.Result },
+    agents.check({ instanceId: "codex", model: "gpt-6.1-terra" }),
+  );
+if (!able.ok && !("notCheckedYet" in able)) return yield * stop(able.reason);
+
+const scan =
+  yield *
+  step(
+    "secret-scan/1",
+    { returns: secrets.Result },
+    secrets.scan({ cwd: "/home/me/app", commit: "my-branch", remote: "origin" }),
+  );
+if (!scan.ok) return yield * stop(scan.reason);
+```
+
+- `agents.check` says whether an agent can be left alone: an enabled, signed-in Claude or Codex instance that lists the model and can run in Auto mode, with all five deny list groups on and none "not enforced" for it. Pass `cwd` (absolute) when the folder's own settings may turn Auto off. It does not tell whether this particular model supports Auto.
+- Yes: `{ ok: true }`. No: `{ ok: false, reason }`.
+- `{ ok: false, reason, notCheckedYet: true }` means only that the instance has had no turn since the server started, so the deny list has nothing to report. Run a turn, then check again under a new step name, and treat any answer but yes as no.
+- `secrets.scan` reads what pushing `commit` to `remote` (default `origin`) would add, and pushes nothing. `cwd` is an absolute path in the repository.
+- Clean: `{ ok: true }`. Found: `{ ok: false, reason, matches: [{ type, file, line }], more }`; `file` is null for a commit message, and the text of a match is never returned. Could not scan, such as with no remote: `{ ok: false, reason }` without `matches`. Only `ok: true` means clean.
 
 ## Store and signals
 

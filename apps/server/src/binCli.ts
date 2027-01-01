@@ -36,9 +36,12 @@ import type { threadCommand } from "./cli/thread.ts";
 import type { traceCommand } from "./cli/trace.ts";
 import type { uninstallCommand } from "./cli/uninstall.ts";
 import type { statusCommand, upCommand } from "./cli/up.ts";
+import type { stopAllCommand } from "./cli/stopAll.ts";
+import type { telegramCommand } from "./cli/telegram.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { noteCommand } from "./cli/note.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import {
   extendConnectionAttemptTimeout,
@@ -104,7 +107,10 @@ type LoadedCliSubcommand =
   | typeof projectCommand
   | typeof threadCommand
   | typeof usageCommand
+  | typeof stopAllCommand
+  | typeof telegramCommand
   | typeof workflowCommand
+  | typeof noteCommand
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
@@ -200,6 +206,16 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
     },
     {
+      name: "stop-all",
+      description: "Stop every agent and refuse new work until a person releases it.",
+      load: () => import("./cli/stopAll.ts").then((m) => m.stopAllCommand),
+    },
+    {
+      name: "telegram",
+      description: "Connect or disconnect Telegram remote control.",
+      load: () => import("./cli/telegram.ts").then((m) => m.telegramCommand),
+    },
+    {
       name: "usage",
       description: "Read usage and subscription limits as JSON from the running local server.",
       load: () => import("./cli/usage.ts").then((m) => m.usageCommand),
@@ -208,6 +224,11 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
+    },
+    {
+      name: "note",
+      description: "Add and read a project's notes on the running server.",
+      load: () => import("./cli/note.ts").then((m) => m.noteCommand),
     },
     {
       name: "up",

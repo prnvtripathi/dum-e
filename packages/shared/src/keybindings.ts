@@ -96,6 +96,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+f", command: "projectSearch.toggle", when: "!terminalFocus" },
   { key: "mod+u", command: "usage.open", when: "!terminalFocus" },
   { key: "mod+alt+o", command: "overview.open", when: "!terminalFocus" },
+  // Also from a terminal: the moment to stop can come while typing in one.
+  { key: "mod+alt+.", command: "everything.stop" },
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },
   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
@@ -152,6 +154,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
     when: "!terminalFocus && !previewFocus && (!editableFocus || composerFocus)",
   },
   { key: "mod+shift+a", command: "composer.mode", when: "!terminalFocus" },
+  { key: "mod+alt+p", command: "composer.planFirst", when: "!terminalFocus" },
   { key: "mod+shift+x", command: "composer.workspace", when: "!terminalFocus" },
   { key: "mod+shift+g", command: "composer.branch", when: "!terminalFocus" },
   { key: "mod+shift+l", command: "composer.previousWorktree", when: "!terminalFocus" },

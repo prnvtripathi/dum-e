@@ -49,8 +49,11 @@ Dum-E is an open-source control plane for coding agents. It gives the coding age
 
 - [Working with threads](./thread-sidebar.md) — Starting threads, scratch threads, pinning, settling, snoozing, archiving, and side chats.
 - [Overview](./overview.md) — Threads that need you, what is running, and what finished since yesterday.
+- [Project notes](./project-notes.md) — What agents and you record about a project, and `dume note`.
 - [Messages and context](./composer.md) — Composer formatting, attachments, queueing/steering, `@` threads/models, `#` PRs, `/goal`, stash, and rewind.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
+- [Stop everything](./stop-everything.md) — Stopping every agent at once from the app or with `dume stop-all`, and releasing the stop.
+- [Run limits](./run-limits.md) — Caps on working time, turns, tokens and agents at once, and how to go on after one.
 - [Deny list](./deny-list.md) — Actions agents are blocked from in every permission mode, and the switches for them.
 - [Diffs and workspace files](./diffs.md) — Turn diffs, branch comparisons, commits view, file editor, and inline review comments.
 - [Source control](./source-control.md) — GitHub issues and pull requests, PR review guides, stacks, and PR watching.
@@ -75,6 +78,8 @@ Dum-E is an open-source control plane for coding agents. It gives the coding age
 - [Project configuration (`dume.json`) and actions](./dume-json.md) — Checked-in repo config, setup/dev/settle scripts, and schema reference.
 - [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders, submodules, and custom worktree layouts.
 - [Workflows](./workflows.md) — Durable multi-stage TypeScript workflows (Labs) with schedules, webhooks, and approvals.
+- [Overnight tasks](./overnight.md) — Building approved tasks while you are away, with checks, on branches of their own.
+- [Approved rules](./rules.md) — Turning a correction into a rule you approve word for word.
 - [Text generation models](./text-generation.md) — Fast/cheap API models for titles, commits, and PR descriptions.
 - [MCP servers and skills](./tools.md) — Adding MCP servers to agent sessions and hiding skills, in `settings.json`.
 - [Appearance and themes](./appearance.md) — Built-in themes, custom palettes/CSS, background images, LaTeX math, and environment themes.

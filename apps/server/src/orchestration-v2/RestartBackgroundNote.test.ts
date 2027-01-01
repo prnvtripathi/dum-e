@@ -3,6 +3,7 @@ import {
   MessageId,
   NodeId,
   ProviderThreadId,
+  ThreadId,
   RunAttemptId,
   RunId,
   TurnItemId,
@@ -25,6 +26,7 @@ import {
   delegatedDeliveryStartRetry,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
+  pendingDroppedLaunches,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
   previousTurnInterruptedOnFailure,
@@ -221,6 +223,7 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
       status: "interrupted",
       completionDelivery: { state: "disposed", observedByRunId: null },
       completedAt: at(1),
+      updatedAt: at(1),
       ...extra,
     }) as OrchestrationV2Subagent;
   const stopped = task("stopped", { title: "Build A" });
@@ -240,7 +243,55 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
       compactionMessageIds: new Set(),
     });
 
+  // Launch results Stop everything dropped are named until a later turn completes.
+  const launched = ThreadId.make("thread:launched");
+  const dropped = (droppedAt: DateTime.Utc) =>
+    pendingDroppedLaunches({
+      providerThreadId: claudeThread,
+      runs: [{ ...spawning, droppedLaunches: [{ threadId: launched, droppedAt }] }],
+      providerTurns: [turnFor(spawning)],
+      attempts: [{ id: spawning.activeAttemptId!, runId: spawning.id }],
+      compactionMessageIds: new Set(),
+    });
+  assert.deepEqual(dropped(at(1)), [launched]);
+  assert.deepEqual(dropped(DateTime.makeUnsafe(0)), []);
+
   assert.deepEqual(pending([spawning]), [stopped]);
+  // A finished task whose result Stop everything dropped is owed a note too.
+  const stoppedAll = {
+    ...spawning,
+    delegatedCompletion: { ...spawning.delegatedCompletion!, stopAll: true as const },
+  };
+  const unheard = task("unheard", { status: "completed" });
+  assert.deepEqual(
+    pendingStoppedDelegatedTasks({
+      providerThreadId: claudeThread,
+      runs: [stoppedAll],
+      providerTurns: [turnFor(spawning)],
+      attempts: [{ id: spawning.activeAttemptId!, runId: spawning.id }],
+      subagents: [unheard],
+      compactionMessageIds: new Set(),
+    }),
+    [unheard],
+  );
+  assert.include(stoppedDelegatedTasksNote([unheard]), "dropped their results");
+  // Finished before a later turn, but dropped after it: that turn never saw the result.
+  const droppedLate = task("late", { status: "completed", updatedAt: at(3) });
+  const between = run(2, claudeThread, { requestedAt: at(2) });
+  assert.deepEqual(
+    pendingStoppedDelegatedTasks({
+      providerThreadId: claudeThread,
+      runs: [stoppedAll, between],
+      providerTurns: [turnFor(spawning), turnFor(between)],
+      attempts: [spawning, between].map((source) => ({
+        id: source.activeAttemptId!,
+        runId: source.id,
+      })),
+      subagents: [droppedLate],
+      compactionMessageIds: new Set(),
+    }),
+    [droppedLate],
+  );
   // A /clear turn starts a fresh provider thread that never saw the stopped tasks.
   assert.deepEqual(pending([spawning], codexThread), []);
   assert.equal(stoppedDelegatedTasksNote([stopped]).split("\n")[1], "- Build A (task stopped)");

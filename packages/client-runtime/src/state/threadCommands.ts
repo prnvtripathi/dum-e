@@ -39,6 +39,7 @@ import {
   archiveThread,
   cancelQueuedRun,
   confirmSideChatTurn,
+  createThread,
   deleteThread,
   editQueuedRun,
   interruptThreadTurn,
@@ -322,6 +323,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   const sent = {
     armTitleRegeneration: threadCommand("regenerate-title", armTitleRegeneration),
 
+    create: threadCommand("create", createThread),
     delete: threadCommand("delete", deleteThread),
     archive: threadCommand("archive", archiveThread),
     unarchive: threadCommand("unarchive", unarchiveThread),

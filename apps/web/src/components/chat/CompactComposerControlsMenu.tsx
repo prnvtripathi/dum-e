@@ -3,6 +3,8 @@ import { useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon } from "lucide-react";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { PlanFirstMenuItem } from "./PlanFirstChip";
+import type { PlanFirstControl } from "./usePlanFirst";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
@@ -12,6 +14,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
+  /** Set when the Plan first chip did not fit in the footer. */
+  planFirst?: PlanFirstControl | null;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
@@ -50,6 +54,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             onRuntimeModeChange={props.onRuntimeModeChange}
           />
         ) : null}
+        {props.planFirst ? <PlanFirstMenuItem control={props.planFirst} /> : null}
       </MenuPopup>
     </Menu>
   );

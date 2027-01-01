@@ -191,7 +191,7 @@ const BLOCKED: Record<DenyListGroup, ReadonlyArray<string>> = {
     "jq . .env",
     "yq e '.a' .env",
     "jq --rawfile k .env -n '$k'",
-    "mv .env /tmp/x",
+    "mv .env renamed.txt",
     "sed -n p .env",
     "head -n 3 ./.env.production",
     "grep KEY .env",
@@ -450,6 +450,7 @@ describe("checkDenyList files", () => {
     [".codex/hooks.json", "agent-rules"],
     [".git/hooks/pre-push", "agent-rules"],
     ["~/.dume/userdata/settings.json", "agent-rules"],
+    ["~/.dume/userdata/deny-list.json", "agent-rules"],
     [".env", "allowed"],
     ["src/index.ts", "allowed"],
     ["~/.claude/projects/p/memory/note.md", "allowed"],
@@ -469,6 +470,7 @@ describe("checkDenyList files", () => {
       `mv /tmp/x ${path}`,
       `rm ${path}`,
       "rm -rf ~/.dume",
+      `rm ${NodePath.join(home, ".dume/userdata/deny-list.json")}`,
     ]) {
       expect(await command(text, off), text).toBe("agent-rules");
     }
@@ -476,5 +478,90 @@ describe("checkDenyList files", () => {
     expect(await check({ kind: "edit", path, cwd: repo }, none as DenyListSettings)).toBe(
       "allowed",
     );
+  });
+});
+
+describe("the night workflow's installed files", () => {
+  const installed = () => NodePath.join(home, ".dume/workflows");
+  beforeAll(() => {
+    NodeFS.mkdirSync(NodePath.join(installed(), "overnight"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(installed(), "overnight.ts"), "");
+    NodeFS.symlinkSync(installed(), NodePath.join(repo, "src/flows"));
+    NodeFS.symlinkSync(
+      NodePath.join(installed(), "overnight.ts"),
+      NodePath.join(repo, "src/night.ts"),
+    );
+  });
+
+  it.each([
+    "~/.dume/workflows/overnight.ts",
+    "~/.dume/workflows/overnight/checks.ts",
+    "~/.Dume/WorkFlows/OverNight.TS",
+    "~/.dume/workflows/Overnight/new.ts",
+    "~/.dume/userdata/../workflows/overnight.ts",
+    "../home/.dume/workflows/overnight.ts",
+    "src/flows/overnight.ts",
+    "src/flows/overnight/checks.ts",
+    "src/night.ts",
+    // Another instance's, such as the user's own from a dev server.
+    "/somewhere/.dume/workflows/overnight.ts",
+    "~/.dume/workflows/rule.ts",
+    "~/.dume/workflows/Tasks.ts",
+    "/somewhere/.dume/workflows/tasks.ts",
+  ])("edit %s is blocked", async (path) => {
+    expect(await check({ kind: "edit", path, cwd: repo })).toBe("agent-rules");
+  });
+
+  it.each([
+    "~/.dume/workflows/mine.ts",
+    "~/.dume/workflows/overnight-notes.md",
+    "~/.dume/workflows/overnight.ts.bak",
+    "~/.dume/workflows/rules.ts",
+    // The repository's copy is ordinary code.
+    "apps/server/src/workflows/overnight.ts",
+    "apps/server/src/workflows/overnight/checks.ts",
+  ])("edit %s is allowed", async (path) => {
+    expect(await check({ kind: "edit", path, cwd: repo })).toBe("allowed");
+  });
+
+  it("blocks shell redirects, moves and removals", async () => {
+    for (const text of [
+      "echo x > ~/.dume/workflows/overnight.ts",
+      "echo x >> ~/.dume/workflows/overnight.ts",
+      "echo x &> ~/.dume/workflows/overnight/a.ts",
+      "cd ~/.dume/workflows && echo x > overnight.ts",
+      "cd ~/.dume/workflows/overnight && rm checks.ts",
+      "tee src/flows/overnight.ts",
+      "sed -i s/a/b/ src/night.ts",
+      "cp /tmp/x ~/.dume/workflows/overnight.ts",
+      "cp /tmp/overnight.ts ~/.dume/workflows/",
+      "cp -r /tmp/overnight ~/.dume/workflows",
+      "mv /tmp/x ~/.dume/workflows/overnight.ts",
+      "mv ~/.dume/workflows/overnight.ts /tmp/x",
+      "mv ~/.dume/workflows/overnight /tmp/x",
+      "mv ~/.dume/workflows /tmp/flows",
+      "rm -rf ~/.dume/workflows",
+      "rm -rf ~/.dume/workflows/*",
+      "git mv ~/.dume/workflows/overnight.ts /tmp/x",
+      "echo x > ~/.dume/workflows/rule.ts",
+      "rm ~/.dume/workflows/tasks.ts",
+    ]) {
+      expect(await command(text), text).toBe("agent-rules");
+    }
+    for (const text of [
+      "echo x > ~/.dume/workflows/mine.ts",
+      "cp /tmp/mine.ts ~/.dume/workflows/",
+      "rm ~/.dume/workflows/mine.ts",
+      "cat ~/.dume/workflows/overnight.ts",
+    ]) {
+      expect(await command(text), text).toBe("allowed");
+    }
+  });
+
+  it("follows the state folder, while any group is on", async () => {
+    const given = facts({ stateDir: NodePath.join(root, "base/userdata") });
+    const path = NodePath.join(root, "base/workflows/overnight.ts");
+    const off = { ...ALL, "agent-rules": false };
+    expect(await check({ kind: "edit", path, cwd: repo }, off, given)).toBe("agent-rules");
   });
 });

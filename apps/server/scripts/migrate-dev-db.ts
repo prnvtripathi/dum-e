@@ -211,6 +211,7 @@ const RECOVERY_KIND_SET = {
   "subagent-results": true,
   "delegated-completions": true,
   "unread-steers": true,
+  "armed-resume": true,
 } satisfies Record<ProjectionStore.ProjectionRecoveryKind, true>;
 const RECOVERY_KINDS = Object.keys(
   RECOVERY_KIND_SET,
@@ -225,6 +226,14 @@ const CLEARED_TABLES: ReadonlyArray<string> = [
   "auth_sessions",
   "auth_pairing_links",
   "peer_environment_links",
+  // A stop belongs to the server it was pressed on.
+  "run_stop",
+  // A copy that kept these would poll the same bot as the server it came from.
+  "telegram_connection",
+  "telegram_buttons",
+  "telegram_alerts",
+  "telegram_settings",
+  "telegram_starts",
 ];
 
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";

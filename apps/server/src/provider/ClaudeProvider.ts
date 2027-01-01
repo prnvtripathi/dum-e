@@ -65,10 +65,11 @@ import {
   SkillOverrides,
 } from "./Drivers/ClaudeSkills.ts";
 import type { ProviderWorkspaceSnapshot } from "@dume/provider-core/server/driver";
-import { makeUnavailableUsageLimits } from "@dume/provider-core/server/usageLimits";
 import {
+  CLAUDE_USAGE_WITHOUT_NUMBERS,
   type ClaudeScopedLimitNames,
   claudeUsageResponseToLimits,
+  makeFailedClaudeUsageLimits,
   recordClaudeUsageResponse,
 } from "./claudeUsageLimits.ts";
 import {
@@ -104,7 +105,7 @@ function claudeProviderModels(
 
 const CLAUDE_PRESENTATION = {
   displayName: "Claude",
-  showInteractionModeToggle: true,
+  planFirst: "asks",
   reportsContextWindow: true,
 } as const;
 function toTitleCaseWords(value: string): string {
@@ -239,6 +240,7 @@ function claudeAuthStatus(
 
 // Bedrock initialization includes backend startup and awsAuthRefresh, taking longer than first-party auth.
 const CAPABILITIES_PROBE_TIMEOUT_MS = 25_000;
+const USAGE_PROBE_TIMEOUT_MS = 10_000;
 // Native CLI startup on Windows can exceed the shared probe deadline.
 const CLAUDE_VERSION_CHECK_TIMEOUT_MS = 20_000;
 
@@ -351,6 +353,8 @@ export type ClaudeCapabilitiesProbe = {
   /** Undefined means get_usage failed; absent windows on success mean no subscription windows, as with API keys. */
   readonly usage?: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly usageCheckedAt?: string;
+  /** Why the limits were not read, safe to show. */
+  readonly usageFailure?: string;
   /** Each settings source's `maxEffortLevel` caps; Claude Code clamps every higher effort. */
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
@@ -597,6 +601,18 @@ const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
   ),
 );
 
+const claudeStartTimeoutSeconds = (environment: NodeJS.ProcessEnv | undefined) =>
+  resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment) / 1_000;
+
+/** Why a failed probe left the limits unread, in words that are safe to show. */
+export const claudeStartFailure = (error: unknown, environment: NodeJS.ProcessEnv | undefined) =>
+  Cause.isTimeoutError(error)
+    ? `Claude Code did not start in ${claudeStartTimeoutSeconds(environment)} seconds.`
+    : "Claude Code could not start.";
+
+const logClaudeLimitsFailure = (cause: string, errorTag?: string) =>
+  Effect.logWarning("Claude limits read failed.", { cause, ...(errorTag ? { errorTag } : {}) });
+
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
 const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
@@ -707,7 +723,7 @@ const probeClaudeCapabilities = (
                     }),
                   catch: (cause) =>
                     new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
-                }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                }).pipe(Effect.timeout(USAGE_PROBE_TIMEOUT_MS), Effect.result)
               : Effect.undefined,
             includeSettings && getSettings
               ? Effect.tryPromise({
@@ -726,6 +742,20 @@ const probeClaudeCapabilities = (
                 rate_limits: usageResult.success.rate_limits,
               }
             : undefined;
+        const usageFailure =
+          usageResult && Result.isFailure(usageResult)
+            ? Cause.isTimeoutError(usageResult.failure)
+              ? `Claude Code did not answer in ${USAGE_PROBE_TIMEOUT_MS / 1_000} seconds.`
+              : "Claude Code's limits request failed."
+            : usage?.rate_limits_available && !usage.rate_limits
+              ? CLAUDE_USAGE_WITHOUT_NUMBERS
+              : undefined;
+        if (usageFailure) {
+          yield* logClaudeLimitsFailure(
+            usageFailure,
+            usageResult && Result.isFailure(usageResult) ? usageResult.failure._tag : undefined,
+          );
+        }
         const settings =
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
@@ -749,6 +779,7 @@ const probeClaudeCapabilities = (
           slashCommands: parseClaudeInitializationCommands(init.commands),
           ...(init.models?.length ? { models: init.models } : {}),
           ...(usage ? { usage, usageCheckedAt } : {}),
+          ...(usageFailure ? { usageFailure } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
         } satisfies ClaudeCapabilitiesProbe;
@@ -762,7 +793,13 @@ const probeClaudeCapabilities = (
     ),
     Effect.onError(() => abortProbe),
     Effect.tapError((error) =>
-      Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
+      Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }).pipe(
+        Effect.andThen(
+          includeUsage
+            ? logClaudeLimitsFailure(claudeStartFailure(error, environment), error._tag)
+            : Effect.void,
+        ),
+      ),
     ),
     Effect.scoped,
   );
@@ -1007,9 +1044,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         auth: { status: "unknown" },
         message: probeFailure
           ? Cause.isTimeoutError(probeFailure)
-            ? `Timed out after ${resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, resolvedEnvironment) / 1_000}s while checking Claude account status.`
+            ? `Timed out after ${claudeStartTimeoutSeconds(resolvedEnvironment)}s while checking Claude account status.`
             : "Claude Agent CLI failed while checking account status."
           : "Could not verify Claude authentication status from initialization result.",
+        // Without these a failed start would also drop the last good numbers.
+        ...(probeFailure
+          ? {
+              usageLimits: makeFailedClaudeUsageLimits(
+                checkedAt,
+                claudeStartFailure(probeFailure, resolvedEnvironment),
+              ),
+            }
+          : {}),
       },
     });
   }
@@ -1062,7 +1108,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
   const usageLimits = !capabilities.usage
-    ? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })
+    ? makeFailedClaudeUsageLimits(checkedAt, capabilities.usageFailure)
     : scopedLimitNames
       ? yield* recordClaudeUsageResponse(scopedLimitNames, {
           response: capabilities.usage,

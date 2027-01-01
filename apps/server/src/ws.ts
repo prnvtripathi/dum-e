@@ -1,3 +1,4 @@
+import { DecisionLogError } from "@dume/contracts/decisionLog";
 import {
   AcpRegistryOperationError,
   type AcpRegistryDisableProviderInput,
@@ -15,6 +16,7 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -91,6 +93,8 @@ import { ProviderSetupError } from "@dume/contracts/providerSetup";
 import type { UsageLimitSourceSnapshot } from "@dume/contracts/providerUsageLimits";
 import type { PullRequestRef } from "@dume/contracts/pullRequest";
 import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@dume/contracts/rpc";
+import { RunStopError } from "@dume/contracts/runStop";
+import { TelegramError } from "@dume/contracts/telegram";
 import type { ScheduledTaskListResult } from "@dume/contracts/scheduledTask";
 import {
   type CompactServerConfig,
@@ -162,6 +166,10 @@ import * as RpcServer from "effect/rpc/RpcServer";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
+import { sessionActor } from "./decisionLog/DecisionActor.ts";
+import { safetySettingDecisions } from "./decisionLog/settingsDecisions.ts";
+import * as DecisionLog from "./decisionLog/DecisionLog.ts";
+import * as DenyList from "./denyList/DenyList.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -178,6 +186,8 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import * as NightReport from "./workflows/NightReport.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import {
@@ -235,6 +245,7 @@ import {
 import { dedupeSnapshotBodies } from "@dume/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadPreviews from "./orchestration-v2/ThreadPreviews.ts";
+import * as ProjectNotes from "./project/ProjectNotes.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import {
@@ -349,6 +360,9 @@ import { sameUsageLimitCommandCoverage, withUsageLimitsCommands } from "@dume/sh
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as RunGate from "./orchestration-v2/RunGate.ts";
+import * as RunStopService from "./orchestration-v2/RunStopService.ts";
+import * as TelegramService from "./telegram/TelegramService.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1262,6 +1276,17 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.telegramConnect,
+  WS_METHODS.telegramDisconnect,
+  WS_METHODS.telegramPair,
+  WS_METHODS.telegramConfirm,
+  WS_METHODS.telegramCancelPairing,
+  WS_METHODS.telegramReconnect,
+  WS_METHODS.telegramSettings,
+  WS_METHODS.subscribeTelegram,
+  WS_METHODS.runStopStop,
+  WS_METHODS.runStopRelease,
+  WS_METHODS.subscribeRunStop,
 ] as const;
 export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_TAGS);
 
@@ -2164,6 +2189,7 @@ export const runGitStackedActionStream = (
     readonly refreshStatus: (cwd: string) => Effect.Effect<void>;
     readonly beforeCheckout: Effect.Effect<void, GitManagerServiceError>;
     readonly onSuccess: (result: GitRunStackedActionResult) => Effect.Effect<void>;
+    readonly omitCommitThread?: boolean;
   },
 ) =>
   Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
@@ -2175,6 +2201,7 @@ export const runGitStackedActionStream = (
         },
         // Checked once the branch name is ready: preparing it can take a while.
         beforeCheckout: deps.beforeCheckout,
+        ...(deps.omitCommitThread ? { omitCommitThread: true } : {}),
       })
       .pipe(
         Effect.tap(deps.onSuccess),
@@ -2212,6 +2239,22 @@ export const layerServerConfigWsRpc = (options: {
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const runStops = yield* RunStopService.RunStopService;
+      // Optional, as the decision log is: test runtimes are built without it.
+      const telegramService = yield* Effect.serviceOption(TelegramService.TelegramService);
+      const telegram = Effect.gen(function* () {
+        if (Option.isSome(telegramService)) return telegramService.value;
+        return yield* new TelegramError({ message: "This server has no Telegram." });
+      });
+      const recordDecision = yield* DecisionLog.recorder;
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const whenReady = <A>(change: Effect.Effect<A, RunStopError>) =>
+        startup.enqueueCommand(change).pipe(
+          Effect.catchTags({
+            ServerRuntimeStartupError: (cause) =>
+              Effect.fail(new RunStopError({ message: cause.message })),
+          }),
+        );
       const refusedUpdatesRef = yield* ServerSelfUpdate.RefusedUpdates;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
@@ -2385,6 +2428,28 @@ export const layerServerConfigWsRpc = (options: {
       });
 
       return ServerConfigWsRpcGroup.of({
+        [WS_METHODS.telegramConnect]: (input) =>
+          Effect.flatMap(telegram, (service) => service.connect(input.token)),
+        [WS_METHODS.telegramDisconnect]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.disconnect),
+        [WS_METHODS.telegramPair]: (_input) => Effect.flatMap(telegram, (service) => service.pair),
+        [WS_METHODS.telegramConfirm]: (input) =>
+          Effect.flatMap(telegram, (service) => service.confirm(input.userId)),
+        [WS_METHODS.telegramCancelPairing]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.cancelPairing),
+        [WS_METHODS.telegramReconnect]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.reconnect),
+        [WS_METHODS.telegramSettings]: (input) =>
+          Effect.flatMap(telegram, (service) => service.updateSettings(input)),
+        [WS_METHODS.subscribeTelegram]: (_input) =>
+          Option.match(telegramService, {
+            onNone: () => Stream.empty,
+            onSome: (service) => service.changes,
+          }),
+        [WS_METHODS.runStopStop]: (input) =>
+          whenReady(runStops.stop(input.from ?? "a connected device")),
+        [WS_METHODS.runStopRelease]: (_input) => whenReady(runStops.release),
+        [WS_METHODS.subscribeRunStop]: (_input) => runStops.changes,
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,
@@ -2403,9 +2468,20 @@ export const layerServerConfigWsRpc = (options: {
             sparseResult,
             settingsDefaultsDigest,
           }) {
+            const before =
+              patch.denyList === undefined &&
+              patch.runLimits === undefined &&
+              patch.workflowsEnabled === undefined
+                ? undefined
+                : yield* serverSettings.getSettings;
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(patch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, patch);
+            if (before !== undefined) {
+              yield* Effect.forEach(safetySettingDecisions(before, settings), recordDecision, {
+                discard: true,
+              });
+            }
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -3279,6 +3355,8 @@ const layerWsRpc = (
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const threadPreviews = yield* ThreadPreviews.ThreadPreviews;
+        const projectNotes = yield* ProjectNotes.ProjectNotes;
+        const decisionLog = yield* Effect.serviceOption(DecisionLog.DecisionLog);
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -3289,6 +3367,8 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const workflows = yield* Workflows.Workflows;
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const runGate = yield* RunGate.RunGate;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
@@ -3318,6 +3398,7 @@ const layerWsRpc = (
         const usage = yield* UsageService.UsageService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+        const denyList = yield* DenyList.DenyList;
         const repositoryIdentityResolver =
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
@@ -3725,7 +3806,9 @@ const layerWsRpc = (
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          message:
+                            RunGate.findRunRefusal(cause.cause)?.message ??
+                            "Failed to launch thread",
                           cause,
                           ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
                             ? { threadIdTaken: true as const }
@@ -3807,6 +3890,14 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsNightReport]: (_input) =>
+            NightReport.latest().pipe(
+              Effect.map((night) => ({ night })),
+              Effect.provideService(Workflows.Workflows, workflows),
+              Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
+              Effect.provideService(RunGate.RunGate, runGate),
+              Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
+            ),
           [WS_METHODS.workflowsAnswer]: (input) =>
             workflows
               .answer(
@@ -4233,6 +4324,8 @@ const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
+          [WS_METHODS.serverGetThreadCost]: (input) => usage.readThreadCost(input),
+          [WS_METHODS.serverGetProjectCosts]: (_input) => usage.readProjectCosts,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
@@ -4400,6 +4493,20 @@ const layerWsRpc = (
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
             ),
+          [WS_METHODS.projectNotesList]: (input) => projectNotes.list(input),
+          [WS_METHODS.projectNotesSave]: ({ projectId, noteId, text }) =>
+            noteId === undefined
+              ? projectNotes.add({ projectId, author: "user", thread: undefined, text })
+              : projectNotes.edit({ projectId, noteId, text }),
+          [WS_METHODS.projectNotesDelete]: (input) => projectNotes.remove(input),
+          [WS_METHODS.decisionLogList]: (input) =>
+            Option.match(decisionLog, {
+              onNone: () =>
+                Effect.fail(
+                  new DecisionLogError({ message: "This server keeps no decision log." }),
+                ),
+              onSome: (log) => log.list(input),
+            }),
           [WS_METHODS.projectsCreateNew]: (input) =>
             managedFolders
               .createNamedProject(input)
@@ -4434,6 +4541,21 @@ const layerWsRpc = (
           [WS_METHODS.projectCloneRetry]: (input) =>
             projectCloneTracker.retry(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
           [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
+          [WS_METHODS.subscribeDenyListStatus]: () =>
+            denyList.statusStream(
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const changes = yield* providerInstances.subscribeChanges;
+                  return Stream.concat(
+                    Stream.make(undefined),
+                    Stream.fromSubscription(changes),
+                  ).pipe(
+                    Stream.mapEffect(() => providerInstances.listInstances),
+                    Stream.map((instances) => instances.filter((instance) => instance.enabled)),
+                  );
+                }),
+              ),
+            ),
           [WS_METHODS.sourceControlPublishRepository]: (input) =>
             sourceControlRepositories.publishRepository(input).pipe(
               // A failed push still leaves the new remote added.
@@ -4676,6 +4798,7 @@ const layerWsRpc = (
                 Effect.map((services) =>
                   runGitStackedActionStream(input, {
                     gitWorkflow,
+                    omitCommitThread: !currentSession.scopes.includes(AuthOrchestrationReadScope),
                     refreshStatus: refreshStatusForCwd,
                     beforeCheckout: assertCheckoutIdle(
                       "GitWorkflowService.runStackedAction",
@@ -4800,7 +4923,10 @@ const layerWsRpc = (
             vcsProvisioning
               .initRepository(input)
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
-          [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
+          [WS_METHODS.reviewGetBranchCommits]: (input) =>
+            review.getBranchCommits(input, {
+              canReadThreads: currentSession.scopes.includes(AuthOrchestrationReadScope),
+            }),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
           [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
           [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
@@ -4912,7 +5038,7 @@ export const makeWsRoute = <E, R>(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
       const middleware = Layer.merge(
-        RpcAuthorization.layer(session.scopes),
+        RpcAuthorization.layer(session.scopes, sessionActor(session)),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: readClientSurface(request),

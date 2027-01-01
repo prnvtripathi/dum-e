@@ -22,6 +22,7 @@ import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
   forStep,
+  optionalStepServices,
   type InFlight,
   type InStep,
   KeyValues,
@@ -1123,6 +1124,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const forge = plainForge(
         Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
       );
+      const optional = yield* optionalStepServices;
       yield* Activity.make({
         name: "run/begin",
         execute: store
@@ -1202,7 +1204,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
+            forStep: (name) => forStep(store, keyValues, link, forge, optional, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);

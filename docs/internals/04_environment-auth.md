@@ -12,9 +12,20 @@ model.
   carries: a pairing link, an MCP sign-in approval and a link code from a linked environment. Revoking
   is not capped by the caller's scopes.
 - **Why the default grant includes management scopes.** `terminal:operate` and
-  `orchestration:operate` already grant OS-user execution (which can invoke `dume auth session issue`),
-  so withholding access management from the default grant would not be a real boundary.
-  Narrower clients receive explicit scopes.
+  `orchestration:operate` already grant OS-user execution (which can write credentials into the
+  database, whatever the CLI refuses), so withholding access management from the default grant would
+  not be a real boundary. Narrower clients receive explicit scopes.
+- **Agent shells are refused credentials, against accidents only.** `dume pair`,
+  `dume auth pairing create` and `dume auth session issue` refuse when `DUME_THREAD_ID` names a
+  thread that the target server created or started work on, or whose direct parent it did
+  ([`agentShell.ts`](../../apps/server/src/cli/agentShell.ts)). Command receipts decide that rather
+  than thread rows, so a dev database seeded from the live one, which keeps threads and no receipts,
+  still pairs; messaging a copied thread inside a dev server makes that server count it as its own
+  until it is reseeded. Pruning or copying these receipts would break one side or the other. Dum-E's own
+  terminals carry the variable too. This is not a boundary: an agent that unsets the variable, or
+  writes the database itself, gets through, as does one whose provider does not set it. A server's
+  startup pairing URL is not covered. Only a separate OS account or VM separates an agent from its
+  server.
 - **No recoverable secrets in read models.** Only the creation response returns a raw pairing
   credential; access listings expose metadata only.
 - **A device key groups, it does not prove.** Access listings name the key a session is bound to
@@ -76,6 +87,10 @@ model.
   read. A command that waited for another one's turn is checked again, who asked, file and
   approval, before it starts; one refused then ran nothing, so the project's `remove` does not run
   for it either.
+- **Only a person can push past the secret scan.** The Git driver reads every command marked
+  `pushes` for likely keys before Git starts ([pushSecretScan.ts](../../apps/server/src/vcs/pushSecretScan.ts)),
+  and pushes the commit it read. The approval travels on `git.runStackedAction` alone, so no MCP
+  tool may take one. A finding never carries the key. An agent's own `git push` is not scanned.
 - **A repository's push hooks run for an agent below Full access only as a person approved
   them.** `pull_request_create` pushes as the server's OS user, and Git would run the checkout's
   `pre-push` and `reference-transaction` hooks, which the agent may have written. By the rule
@@ -131,7 +146,8 @@ model.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
-  the linked environment (since full-access agents can already run `dume auth pairing create`). The
+  the linked environment (since a full-access agent already runs as the OS user that owns its
+  database). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
   than an MCP tool. The same route mints a code that links another environment at a chosen access
   level, and the linking side's RPC requires the caller to hold that level's scopes.

@@ -36,6 +36,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
+import { ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -3315,5 +3316,211 @@ describe("UsageService", () => {
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
         );
       }),
+  );
+});
+
+describe("the price of one thread", () => {
+  const seedTurn = (threadId: string, id: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns ${sql.insert({
+        provider_turn_id: id,
+        thread_id: threadId,
+        provider_thread_id: id,
+        node_id: id,
+        run_attempt_id: null,
+        ordinal: 1,
+        status: "completed",
+        payload_json: encodeUnknownJsonString({
+          model: "claude-fable-5",
+          status: "completed",
+          turnTokenUsage: {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 100,
+            outputTokens: 10,
+          },
+        }),
+      })}`;
+    });
+
+  it.effect("counts only that thread, dates the prices and says when there are none", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      let online = false;
+      const layer = layerService({
+        prefix: "thread-cost",
+        home,
+        settings,
+        ratesResponse: () =>
+          Effect.succeed(
+            online ? Response.json(COPY_RATES) : new Response("offline", { status: 503 }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        yield* seedTurn("mine", "turn-1");
+        yield* seedTurn("other", "turn-2");
+        const service = yield* UsageService.make;
+        const threadId = ThreadId.make("mine");
+
+        const unknown = yield* service.readThreadCost({ threadId });
+        assert.deepInclude(unknown, { usd: null, atLeast: true, pricesFrom: null });
+        assert.deepStrictEqual(unknown.reasons, ["noPrices"]);
+
+        online = true;
+        yield* TestClock.adjust("2 minutes");
+        const priced = yield* service.readThreadCost({ threadId });
+        assert.closeTo(priced.usd!, 100 * 1e-5 + 10 * 5e-5, 1e-12);
+        assert.isNotNull(priced.pricesFrom);
+        assert.isFalse(priced.pricesOld);
+
+        online = false;
+        yield* TestClock.adjust("8 days");
+        assert.isTrue((yield* service.readThreadCost({ threadId })).pricesOld);
+
+        const none = yield* service.readThreadCost({ threadId: ThreadId.make("never-ran") });
+        assert.deepInclude(none, { usd: null, atLeast: false });
+        assert.deepStrictEqual(none.models, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("the price of each project's last 30 days", () => {
+  it.effect("gives the number its threads add up to, deleted ones included", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      // Before the layers start, so their timers are not run through all the years.
+      yield* TestClock.setTime(Date.parse("2026-08-31T12:00:00Z"));
+      const layer = layerService({
+        prefix: "project-cost",
+        home,
+        settings,
+        ratesDocument: COPY_RATES,
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const [id, deleted] of [
+          ["kept", null],
+          ["gone", "2026-08-30T00:00:00Z"],
+        ] as const) {
+          yield* sql`INSERT INTO projection_projects ${sql.insert({
+            project_id: id,
+            title: id,
+            workspace_root: `/${id}`,
+            scripts_json: "[]",
+            created_at: "2026-08-01T00:00:00Z",
+            updated_at: "2026-08-01T00:00:00Z",
+            deleted_at: deleted,
+          })}`;
+        }
+        const thread = (id: string, projectId: string) =>
+          sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+            thread_id: id,
+            project_id: projectId,
+            title: id,
+            default_provider: "claudeAgent",
+            runtime_mode: "full-access",
+            interaction_mode: "default",
+            created_at: "2026-08-01T00:00:00Z",
+            updated_at: "2026-08-01T00:00:00Z",
+            deleted_at: "2026-08-30T00:00:00Z",
+            payload_json: "{}",
+          })}`;
+        let turns = 0;
+        const turn = (
+          threadId: string,
+          usage: object | null,
+          options: { model?: string; completedAt?: string } = {},
+        ) => {
+          turns += 1;
+          const completedAt = options.completedAt ?? "2026-08-30T10:00:00.000Z";
+          return sql`INSERT INTO orchestration_v2_projection_provider_turns ${sql.insert({
+            provider_turn_id: `turn-${turns}`,
+            thread_id: threadId,
+            provider_thread_id: `turn-${turns}`,
+            node_id: "node",
+            run_attempt_id: null,
+            ordinal: 1,
+            status: "completed",
+            started_at: completedAt,
+            completed_at: completedAt,
+            payload_json: encodeUnknownJsonString({
+              model: options.model ?? "claude-fable-5",
+              status: "completed",
+              ...(usage === null
+                ? {}
+                : {
+                    turnTokenUsage: {
+                      usageStatus: "complete",
+                      usageScope: "main_agent",
+                      hasSubagents: false,
+                      ...usage,
+                    },
+                  }),
+            }),
+          })}`;
+        };
+        const usage = {
+          inputTokens: 1000,
+          cachedInputTokens: 600,
+          cacheCreationTokens: 100,
+          outputTokens: 50,
+        };
+        yield* thread("a", "kept");
+        yield* thread("b", "kept");
+        yield* thread("c", "gone");
+        yield* turn("a", usage);
+        yield* turn("a", usage);
+        yield* turn("a", {
+          ...usage,
+          hasSubagents: true,
+          otherUsage: { inputTokens: 9, outputTokens: 3 },
+        });
+        // Two turns that count alike, each with Claude's own figure, stay two figures.
+        for (const _ of [1, 2]) {
+          yield* turn("b", {
+            ...usage,
+            hasSubagents: true,
+            otherUsage: { inputTokens: 9, outputTokens: 3 },
+            claudeCost: [{ model: "claude-fable-5", usd: 0.5 }],
+          });
+        }
+        yield* turn("a", { ...usage, localCommand: true });
+        yield* turn("a", usage, { completedAt: "2026-07-01T00:00:00.000Z" });
+        yield* turn("b", usage);
+        yield* turn("b", null);
+        yield* turn("c", usage, { model: "nobody-knows" });
+
+        const service = yield* UsageService.make;
+        const { projects } = yield* service.readProjectCosts;
+        assert.deepStrictEqual(
+          projects.map(({ usd: _usd, ...project }) => project),
+          [
+            {
+              projectId: ProjectId.make("kept"),
+              title: "kept",
+              deleted: false,
+              threads: 2,
+              uncountedThreads: 1,
+              atLeast: true,
+            },
+            {
+              projectId: ProjectId.make("gone"),
+              title: "gone",
+              deleted: true,
+              threads: 1,
+              uncountedThreads: 0,
+              atLeast: true,
+            },
+          ],
+        );
+        // The old turn aside, thread `a` and `b` hold four turns of the same priced tokens.
+        const oneTurn = 300 * 1e-5 + 600 * 1e-6 + 100 * 1.25e-5 + 50 * 5e-5;
+        assert.closeTo(projects[0]!.usd!, 4 * oneTurn + 1, 1e-12);
+        assert.isNull(projects[1]!.usd);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
   );
 });

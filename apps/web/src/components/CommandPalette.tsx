@@ -61,6 +61,8 @@ import { SourceControlProviderKind } from "@dume/contracts/sourceControl";
 import type { EnvironmentProject } from "@dume/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { openNextThreadNeedingYou } from "./overview/openNextThreadNeedingYou";
+import { requestStopEverything } from "./runStop/runStopStore";
+import { useStopEverythingSupported } from "./runStop/useStopEverythingSupported";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
@@ -68,6 +70,7 @@ import {
   ChartNoAxesColumnIcon,
   ArrowRightIcon,
   LayoutListIcon,
+  NotebookPenIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -76,6 +79,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
+  OctagonXIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
@@ -88,6 +92,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   WorkflowIcon,
+  ClipboardListIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
@@ -292,6 +297,8 @@ import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
+import type { PlanFirstControl } from "./chat/usePlanFirst";
+import type { PlanImplementControl } from "./chat/usePlanImplement";
 import { pickableProjectGroups } from "@dume/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@dume/client-runtime/state/new-thread-project";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
@@ -426,7 +433,17 @@ function OpenCommandPaletteDialog(props: {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
+  const canStopEverything = useStopEverythingSupported();
   const setEnvironmentPinned = useSetEnvironmentPinned();
+  const composerHandleRef = useComposerHandleContext();
+  // The composer's switch as it was when the palette opened; the dialog blocks it from changing.
+  const [planFirst, setPlanFirst] = useState<PlanFirstControl | null>(null);
+  const [planImplement, setPlanImplement] = useState<PlanImplementControl | null>(null);
+  // oxlint-disable-next-line dume/no-unreasoned-state-sync -- reads the composer's imperative handle, which cannot be read during render
+  useEffect(() => {
+    setPlanImplement(composerHandleRef?.current?.readPlanImplement() ?? null);
+    setPlanFirst(composerHandleRef?.current?.readPlanFirst() ?? null);
+  }, [composerHandleRef]);
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
   );
@@ -1637,6 +1654,43 @@ function OpenCommandPaletteDialog(props: {
 
   if (portForwardItem) actionItems.push(portForwardItem);
 
+  if (planFirst && !planFirst.disabled) {
+    actionItems.push({
+      kind: "action",
+      value: "action:plan-first",
+      title: planFirst.on ? gt`Turn off Plan first` : gt`Turn on Plan first`,
+      searchTerms: ["plan first", "plan mode", "planning", "read only"],
+      icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "composer.planFirst",
+      run: async () => {
+        planFirst.toggle();
+      },
+    });
+  }
+
+  if (planImplement) {
+    const implementItems = [
+      ["action:implement-plan", gt`Implement plan`, planImplement.implement],
+      [
+        "action:implement-plan-new-thread",
+        gt`Implement plan in a new thread`,
+        planImplement.implementInNewThread,
+      ],
+    ] as const;
+    for (const [value, title, implement] of implementItems) {
+      actionItems.push({
+        kind: "action",
+        value,
+        title,
+        searchTerms: ["implement", "plan", "build"],
+        icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          implement();
+        },
+      });
+    }
+  }
+
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"
       ? paletteRouteTarget.threadRef
@@ -2013,6 +2067,39 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/overview" });
     },
   });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:project-notes",
+    searchTerms: ["notes", "project notes", "memory", "what agents did"],
+    title: gt`Open project notes`,
+    icon: <NotebookPenIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({
+        to: "/overview",
+        search: {
+          project:
+            currentProjectEnvironmentId && currentProjectId
+              ? `${currentProjectEnvironmentId}:${currentProjectId}`
+              : undefined,
+        },
+      });
+    },
+  });
+
+  if (canStopEverything) {
+    actionItems.push({
+      kind: "action",
+      value: "action:stop-everything",
+      searchTerms: ["stop everything", "stop all", "halt", "pause", "kill", "agents", "emergency"],
+      title: gt`Stop everything`,
+      icon: <OctagonXIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "everything.stop",
+      run: async () => {
+        requestStopEverything();
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

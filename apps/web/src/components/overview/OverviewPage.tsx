@@ -25,6 +25,9 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { NightReportCards } from "./NightReportCards";
+import { ProjectCostsSection } from "./ProjectCostsSection";
+import { ProjectNotesSection } from "./ProjectNotesSection";
 import { useEnvironmentPreviews } from "./useOverviewPreviews";
 
 const ALL_PROJECTS = "all";
@@ -85,6 +88,9 @@ export function OverviewPage({ project }: { project: string | null }) {
     { now },
   );
   const selected = project ?? ALL_PROJECTS;
+  const selectedProject = projects.find(
+    (entry) => projectKey(entry.environmentId, entry.id) === project,
+  );
   const selectedLabel =
     project === null
       ? gt`All projects`
@@ -147,6 +153,7 @@ export function OverviewPage({ project }: { project: string | null }) {
         </WorkspacePageHeader>
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="readable">
+            <NightReportCards project={selectedProject ?? null} />
             <WithPreviews
               environmentIds={environments.map((entry) => entry.environmentId)}
               overview={overview}
@@ -188,6 +195,21 @@ export function OverviewPage({ project }: { project: string | null }) {
                 </>
               )}
             </WithPreviews>
+            <ProjectCostsSection
+              selected={
+                project === null ? null : (selectedProject ?? { environmentId: null, id: null })
+              }
+            />
+            {project === null ? (
+              <OverviewSection title={gt`Notes`} empty={gt`Choose a project to see its notes.`} />
+            ) : selectedProject ? (
+              <ProjectNotesSection
+                key={project}
+                environmentId={selectedProject.environmentId}
+                projectId={selectedProject.id}
+                machine={environmentLabels.get(selectedProject.environmentId)}
+              />
+            ) : null}
           </WorkspacePageContainer>
         </ScrollArea>
       </div>
@@ -197,9 +219,9 @@ export function OverviewPage({ project }: { project: string | null }) {
 
 function OverviewSection(props: {
   title: string;
-  count: number;
+  count?: number;
   empty: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <section className="flex flex-col gap-1">
@@ -207,7 +229,7 @@ function OverviewSection(props: {
         {props.title}
         <span className="text-muted-foreground tabular-nums">{props.count}</span>
       </h2>
-      {props.count === 0 ? (
+      {!props.count ? (
         <p className="px-2 text-muted-foreground text-sm">{props.empty}</p>
       ) : (
         props.children

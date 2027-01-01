@@ -15,6 +15,22 @@ Usage aggregates history across Codex, Claude Code, OpenCode, and Antigravity fr
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `OPENCODE_DATA_DIR`, and `ANTIGRAVITY_DATA_DIR`. Use absolute or `~/` paths. Set `DUME_HOST_ID` to pin a container's host identity.
 - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
 
+## See what one thread is worth
+
+Open a thread's details. **API price** shows what its turns would cost at public API prices. It is not a bill: on a subscription you do not pay it, and your [limits](#subscription-limits) are what matter. Select the row for the price and tokens of each model. Hide the row under **Settings → Appearance → Thread details**.
+
+- **about** is an estimate at today's prices, including for old turns. Fast speed and one-hour cache writes can make the real figure higher.
+- **at least** means something is missing: a turn reported no numbers or is still running, subagents or compaction ran inside a turn and have no price, a model has no price, or a model charges more for very long prompts. The details say which.
+- **Price unknown** means there is nothing to price with, such as a model with no price or no downloaded price list. It is never shown as $0. Your [own prices and **Map to** names](#custom-model-prices-and-filtering) apply.
+
+For a Claude turn with subagents or compaction, Dum-E uses Claude Code's own estimate for that turn, at its list prices. There is none right after a server restart, after `/clear` or a rollback, when Claude says its price is a guess, or for turns stored by an earlier version; those say **at least**. Your own price or **Map to** name for a model still wins, and then that model's subagent use stays unpriced.
+
+**Use Usage for totals, and this to find which thread it was.** They do not match: Usage reads each agent's own history, including work outside Dum-E, while a thread's price uses only what Dum-E stored for its turns and needs no permission to read that history. Agents a thread started in threads of their own count in their own rows. The environment needs to be up to date, and your connection needs permission to see diagnostics.
+
+**Overview** shows **Last 30 days, at API prices**: one line per project on each machine, largest first, with projects of unknown price last. It counts today and the 29 days before it, in the machine's own time zone, and includes deleted threads and projects. Choose a project to see only its line. "Use nobody counted" is the number of threads with a turn whose tokens were missing, so the project says **at least**. The list is kept for 5 minutes.
+
+The morning report on the Overview adds the night's price beside its tokens. It is worked out once, when the night ends, and saved with the result, so later price changes do not move it. Nights saved without one show none.
+
 ## See your year in Wrapped
 
 **Dum-E Wrapped 2026** is a short story about your year: your models, your hours, and what your agents did across all your computers. It ends with a card you can share.

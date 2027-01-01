@@ -58,6 +58,14 @@ import type {
 import type { SourceControlWritingStyleSettings } from "@dume/contracts/settings";
 import { SourceControlProviderError, type ChangeRequest } from "@dume/contracts/sourceControl";
 import type { ThreadPullRequestKey } from "@dume/contracts/threadPullRequest";
+import {
+  AGENT_TRAILER_LABELS,
+  COMMIT_THREAD_TRAILER_KEY,
+  formatCommitThreadTrailerValue,
+  isSafeCommitTrailerThreadId,
+} from "@dume/shared/commitThreadTrailer";
+import { findProviderModel } from "@dume/shared/listedModels";
+import { readCustomModelEntries } from "@dume/shared/model";
 import { hasProjectSettingsOverrides, resolveProjectSettings } from "@dume/shared/projectSettings";
 import {
   formatGeneratedBranchName,
@@ -96,11 +104,13 @@ import type { ProviderChangeRequestActivity } from "@dume/source-control-core/se
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@dume/shared/graphemes";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { pushSecretsMessage } from "../vcs/pushSecretScan.ts";
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@dume/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@dume/source-control-core/server/SourceControlRateLimit";
@@ -117,6 +127,8 @@ export interface GitRunStackedActionOptions {
   readonly progressReporter?: GitActionProgressReporter;
   /** Runs right before a feature branch is checked out, after its name is prepared. */
   readonly beforeCheckout?: Effect.Effect<void, GitManagerServiceError>;
+  /** Leaves the `Dume-Thread` line off, for a caller that may not read threads. */
+  readonly omitCommitThread?: boolean;
 }
 
 export interface GitLocalStatusOptions {
@@ -182,6 +194,9 @@ export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequ
 }
 
 const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
+const isGitCommandError = Schema.is(GitCommandError);
+const isPushStoppedByScan = (error: GitCommandError) =>
+  error.reason === "push_secrets_found" || error.reason === "push_scan_failed";
 
 export interface GitCreatePullRequestResult {
   readonly status: "created" | "opened_existing";
@@ -919,6 +934,12 @@ function toPullRequestHeadRemoteInfo(pr: {
   };
 }
 
+const MANIFEST_MODEL_SLUGS: ReadonlySet<string> = new Set(
+  Object.values(BUNDLED_MODEL_MANIFEST.providers ?? {}).flatMap((catalog) =>
+    catalog.models.map((model) => model.slug),
+  ),
+);
+
 export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
@@ -1090,8 +1111,14 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null,
     expectedBranch?: string,
+    approvedSecrets?: string,
+    onSecretsChecked?: Effect.Effect<void>,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
+    const result = yield* gitCore.pushCurrentBranch(cwd, branch, {
+      expectedBranch,
+      approvedSecrets,
+      onSecretsChecked,
+    });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -3011,6 +3038,51 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** The `Dume-Thread` value for this commit, or null when the project leaves it out. */
+  const readCommitThreadTrailer = Effect.fnUntraced(
+    function* (input: {
+      readonly cwd: string;
+      readonly threadId?: ThreadId | undefined;
+      readonly projectId?: ProjectId | undefined;
+    }) {
+      const { threadId } = input;
+      if (threadId === undefined || !isSafeCommitTrailerThreadId(threadId)) return null;
+      const { settings } = yield* projectSettingsFor(input);
+      if (!settings.addThreadToCommits) return null;
+      const thread = yield* threads.getThreadShell(threadId);
+      if (thread === null) return null;
+      const { instanceId, model } = thread.modelSelection;
+      const provider = (yield* providerRegistry.getProviders).find(
+        (entry) => entry.instanceId === instanceId,
+      );
+      const known = provider ? findProviderModel(provider, model) : undefined;
+      const config = settings.providerInstances?.[instanceId]?.config as
+        | { customModels?: unknown }
+        | undefined;
+      // OpenCode and ACP discover models the user configured and mark none custom, and the
+      // prefix is a provider the user may have named. Only a public model name is published.
+      const discovered = provider?.driver === "opencode" || provider?.driver === "acpRegistry";
+      const slug = known?.slug ?? model;
+      const publicSlug = discovered ? slug.slice(slug.lastIndexOf("/") + 1) : slug;
+      return formatCommitThreadTrailerValue({
+        threadId,
+        agent: provider ? (AGENT_TRAILER_LABELS[provider.driver] ?? null) : null,
+        model: publicSlug,
+        // A model the provider does not list was typed in by the user.
+        isCustomModel:
+          known === undefined ||
+          known.isCustom ||
+          (discovered && !MANIFEST_MODEL_SLUGS.has(publicSlug)) ||
+          readCustomModelEntries(config?.customModels).some((entry) => entry.slug === model),
+      });
+    },
+    Effect.catch((error) =>
+      Effect.logWarning("GitManager.readCommitThreadTrailer failed", {
+        errorTag: error._tag,
+      }).pipe(Effect.as(null)),
+    ),
+  );
+
   const runCommitStep = Effect.fn("runCommitStep")(function* (
     settings: SourceControlTextGenerationSettings,
     cwd: string,
@@ -3022,6 +3094,7 @@ export const make = Effect.gen(function* () {
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
     expectedBranch?: string,
+    threadTrailer?: string | null,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -3116,6 +3189,9 @@ export const make = Effect.gen(function* () {
       .commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
         ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+        ...(threadTrailer
+          ? { trailers: [{ key: COMMIT_THREAD_TRAILER_KEY, value: threadTrailer }] }
+          : {}),
         stage: {
           ...(filePaths ? { filePaths } : {}),
           ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
@@ -3563,6 +3639,26 @@ export const make = Effect.gen(function* () {
           })
         : gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: previousPushRemote });
     }).pipe(Effect.ignore);
+    // The branch keeps pushing to the normal remote after a stop, so a secret scan's finding
+    // must not send the person to Push anyway.
+    const privatePushFailed = (cause: GitCommandError) => {
+      const stopped =
+        cause.secretScan === undefined
+          ? cause
+          : new GitCommandError({
+              ...cause,
+              detail: pushSecretsMessage(
+                cause.secretScan,
+                `Do not use the Git menu for this: it would push ${branch} to the normal remote, not the private one. Remove the match and open the private pull request again. For a false match, ask the user to push ${branch} to the remote ${remoteName} from a terminal first.`,
+              ),
+              secretScan: { ...cause.secretScan, approval: null },
+            });
+      return fail(
+        "push-failed",
+        `Could not push ${branch} to ${companion.repository}: ${stopped.detail}`,
+        stopped,
+      );
+    };
     yield* gitCore
       .execute({
         operation: "GitManager.openPrivatePullRequest.push",
@@ -3572,17 +3668,13 @@ export const make = Effect.gen(function* () {
         pushes: true,
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            pushHooksUnapproved(branch, cause) ??
-            fail(
-              "push-failed",
-              `Could not push ${branch} to ${companion.repository}: ${cause.detail}`,
-              cause,
-            ),
-        ),
+        Effect.mapError((cause) => pushHooksUnapproved(branch, cause) ?? privatePushFailed(cause)),
+        // A push stopped before Git started leaves the branch pushing where it did.
         Effect.tapError((error) =>
-          error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
+          error._tag === "GitPushHooksUnapprovedError" ||
+          (isGitCommandError(error.cause) && isPushStoppedByScan(error.cause))
+            ? restorePushRemote
+            : Effect.void,
         ),
         Effect.tapError(() => invalidateStatus(cwd)),
       );
@@ -5183,6 +5275,8 @@ export const make = Effect.gen(function* () {
           );
         }
 
+        const commitThreadTrailer =
+          commitAction && !options?.omitCommitThread ? yield* readCommitThreadTrailer(input) : null;
         const commitStep = commitAction
           ? yield* Ref.set(currentPhase, Option.some("commit")).pipe(
               Effect.flatMap(() =>
@@ -5197,6 +5291,7 @@ export const make = Effect.gen(function* () {
                   options?.progressReporter,
                   progress.actionId,
                   stepBranch,
+                  commitThreadTrailer,
                 ),
               ),
             )
@@ -5230,7 +5325,7 @@ export const make = Effect.gen(function* () {
               .emit({
                 kind: "phase_started",
                 phase: "push",
-                label: "Pushing...",
+                label: "Checking for secrets...",
               })
               .pipe(
                 Effect.tap(() => Ref.set(currentPhase, Option.some("push"))),
@@ -5240,6 +5335,8 @@ export const make = Effect.gen(function* () {
                     currentBranch,
                     // The request is opened for the pushed branch, so push it by name.
                     stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
+                    input.approvedSecrets,
+                    progress.emit({ kind: "phase_started", phase: "push", label: "Pushing..." }),
                   ),
                 ),
               )

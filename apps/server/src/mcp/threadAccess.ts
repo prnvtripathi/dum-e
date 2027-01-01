@@ -31,6 +31,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -158,6 +159,14 @@ export const unavailable = () =>
     message: "The operation could not be completed.",
   });
 
+/** Tells the caller why nothing may start (a stop or a run limit), instead of "unavailable". */
+export const stopRefusal = (error: unknown) => {
+  const refusal = RunGate.findRunRefusal(error);
+  return refusal === undefined
+    ? undefined
+    : new OrchestratorMcpFailure({ code: "orchestration_error", message: refusal.message });
+};
+
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
 ) =>
@@ -182,7 +191,7 @@ export const dispatchFailure = (
               code: "orchestration_error",
               message: Array.from(error.detail).slice(0, 1000).join(""),
             })
-          : unavailable();
+          : (stopRefusal(error) ?? unavailable());
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;

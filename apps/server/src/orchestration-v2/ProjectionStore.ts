@@ -243,7 +243,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "unread-steers";
+  | "unread-steers"
+  | "armed-resume";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -1069,6 +1070,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /** Which of these threads exist here, and whether each was deleted. Missing ids are absent. */
+  readonly findThreadDeletions: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, boolean>, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -1228,6 +1233,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     planId: PlanId,
   ) => Effect.Effect<OrchestrationV2PlanArtifact | undefined, ProjectionStoreV2Error>;
+  /** Active proposed plans the thread made before this one, which implementing it replaces. */
+  readonly getEarlierActiveProposedPlans: (
+    threadId: ThreadId,
+    planId: PlanId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2PlanArtifact>, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest: (
     threadId: ThreadId,
     requestId: TurnItemId,
@@ -1569,6 +1579,9 @@ function preserveRunRecordedFields(
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
       : {}),
     ...(current.restartNoteRead === true ? { restartNoteRead: true as const } : {}),
+    ...(next.droppedLaunches === undefined && current.droppedLaunches !== undefined
+      ? { droppedLaunches: current.droppedLaunches }
+      : {}),
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
@@ -3281,18 +3294,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
+    // Fields a write may omit without erasing what the row already records.
+    const keepRecordedRunFields = (payload: Statement.Fragment) =>
+      [
+        "$.delegatedCompletion",
+        "$.restartCancelledBackgroundWork",
+        "$.restartNoteRead",
+        "$.explicitQueue",
+        "$.droppedLaunches",
+      ].reduce((kept, path) => {
+        const recorded = sql`orchestration_v2_projection_runs.payload_json`;
+        // '$' always exists, so nothing is inserted when the row has no value.
+        return sql`json_insert(
+          ${kept},
+          CASE WHEN json_type(${recorded}, ${path}) IS NULL THEN '$' ELSE ${path} END,
+          ${recorded} -> ${path}
+        )`;
+      }, payload);
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -3723,16 +3741,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(
-                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                        "$.restartCancelledBackgroundWork",
-                      ),
-                      "$.restartNoteRead",
-                    ),
-                    "$.explicitQueue",
-                  ),
+                  keepRecordedRunFields(sql`excluded.payload_json`),
                 )}
             `);
               break;
@@ -7782,6 +7791,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                   )
                 )
+                -- A thread a workflow elsewhere started is that workflow's to continue.
+                AND (
+                  json_extract(t.payload_json, '$.workflowRun.runId') IS NULL
+                  OR EXISTS (
+                    SELECT 1 FROM workflow_runs own
+                    WHERE own.run_id = json_extract(t.payload_json, '$.workflowRun.runId')
+                  )
+                )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
                 AND NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_threads parent
@@ -7798,6 +7815,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+            )
+            -- A workflow step waiting on the thread continues it itself, or has not yet said
+            -- that it waits. A paused run waits for nothing.
+            AND NOT EXISTS (
+              SELECT 1 FROM workflow_steps step
+              JOIN workflow_runs waiting ON waiting.run_id = step.run_id
+              WHERE step.thread_id = t.thread_id AND step.kind = 'agent'
+                AND step.status = 'running' AND step.environment_id IS NULL
+                AND waiting.ended_at IS NULL AND waiting.status <> 'paused'
             )`
             }
           ORDER BY t.thread_id
@@ -7933,6 +7959,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE active.thread_id = queued.thread_id
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
+              `;
+            case "armed-resume":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.limitRecovery.autoResume') IS 1
+                  ELSE 0 END
               `;
             case "unread-steers":
               return sql`
@@ -9499,6 +9532,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }),
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
+
+    const getEarlierActiveProposedPlans: ProjectionStoreV2Shape["getEarlierActiveProposedPlans"] = (
+      threadId,
+      planId,
+    ) =>
+      // Plan ids do not sort by age; an upsert keeps the row, so its rowid does.
+      sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_plans
+        WHERE thread_id = ${threadId} AND kind = 'proposed_plan' AND status = 'active'
+          AND rowid < (
+            SELECT rowid FROM orchestration_v2_projection_plans WHERE plan_id = ${planId}
+          )
+        ORDER BY rowid ASC`.pipe(
+        Effect.flatMap(Effect.forEach((row) => decodePlanJson(row.payload_json))),
+        Effect.mapError(controlReadError(threadId)),
+      );
 
     const hasUnpairedRunInterruptRequest: ProjectionStoreV2Shape["hasUnpairedRunInterruptRequest"] =
       Effect.fn("ProjectionStore.hasUnpairedRunInterruptRequest")(
@@ -15361,6 +15409,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const findThreadDeletions: ProjectionStoreV2Shape["findThreadDeletions"] = (threadIds) =>
+      sql<{ readonly thread_id: string; readonly deleted: number }>`
+        SELECT thread_id, deleted_at IS NOT NULL AS deleted
+        FROM orchestration_v2_projection_threads
+        WHERE ${sql.in("thread_id", threadIds)}
+      `.pipe(
+        Effect.map(
+          (rows) => new Map(rows.map((row) => [ThreadId.make(row.thread_id), row.deleted === 1])),
+        ),
+        Effect.mapError(shellSnapshotReadError),
+      );
+
     const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -15444,6 +15504,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      findThreadDeletions: readOnReader(findThreadDeletions),
       hasProviderThread: readOnReader(hasProviderThread),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
@@ -15503,6 +15564,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
+      getEarlierActiveProposedPlans: readOnReader(getEarlierActiveProposedPlans),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),

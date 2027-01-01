@@ -31,6 +31,8 @@ export type SettingsPath =
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/deny-list"
+  | "/settings/decision-log"
+  | "/settings/telegram"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -111,6 +113,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
   "/settings/deny-list": msg("Deny list"),
+  "/settings/decision-log": msg("Decision log"),
+  "/settings/telegram": msg("Telegram"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -157,6 +161,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/providers",
       "/settings/tools",
       "/settings/deny-list",
+      "/settings/decision-log",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -168,7 +173,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access"],
+    paths: ["/settings/connections", "/settings/access", "/settings/telegram"],
   },
   {
     heading: msg("More"),
@@ -529,6 +534,50 @@ const SETTINGS_ROWS = [
     title: msg("Resume after usage limits"),
     to: "/settings/threads",
     searchTerms: [msg("usage quota rate limit reset recover continue")],
+  },
+  {
+    id: "run-limit-time",
+    title: msg("Working time"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-turns",
+    title: msg("Turns without you"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-tokens",
+    title: msg("Tokens per thread"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "run-limit-agents",
+    title: msg("Agents at once"),
+    to: "/settings/threads",
+    searchTerms: [msg("run limit cap stop budget runaway loop unattended overnight")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "decision-log",
+    title: msg("Decision log"),
+    to: "/settings/decision-log",
+    searchTerms: [msg("approvals audit history who allowed denied blocked export")],
+  },
+  {
+    id: "telegram",
+    title: msg("Telegram"),
+    to: "/settings/telegram",
+    searchTerms: [msg("bot phone remote control status stop pair token")],
   },
   {
     id: "deny-list-force-push",
@@ -1279,6 +1328,13 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "add-thread-to-commits",
+    title: msg("Add the thread to commits"),
+    to: "/settings/source-control",
+    scope: "project-defaults",
+    searchTerms: [msg("commit message trailer dume-thread link open thread provenance")],
+  },
+  {
     id: "pull-request-merge-method",
     title: msg("Default merge method"),
     to: "/settings/source-control",
@@ -1574,6 +1630,10 @@ const SETTINGS_SUBSECTIONS = {
     title: msg("Usage limits"),
     rows: ["auto-resume-limited-threads", "snooze-limited-threads"],
   },
+  "run-limits": {
+    title: msg("Run limits"),
+    rows: ["run-limit-time", "run-limit-turns", "run-limit-tokens", "run-limit-agents"],
+  },
   "auto-settle": {
     title: msg("Auto-settle"),
     rows: [
@@ -1635,7 +1695,12 @@ const SETTINGS_SUBSECTIONS = {
   },
   "source-control-defaults": {
     title: msg("Repositories"),
-    rows: ["automatic-pull", "remove-agent-credits-on-merge", "pull-request-merge-method"],
+    rows: [
+      "automatic-pull",
+      "add-thread-to-commits",
+      "remove-agent-credits-on-merge",
+      "pull-request-merge-method",
+    ],
   },
   "project-defaults": {
     title: msg("New threads"),
@@ -1723,6 +1788,8 @@ const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id,
 
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
   "/settings/diagnostics": "environment",
+  "/settings/decision-log": "environment",
+  "/settings/telegram": "environment",
   "/settings/projects": "project",
   "/settings/general": null,
   "/settings/appearance": null,

@@ -47,6 +47,7 @@ ${themeRouting ? THEME_ROUTING : ""}- ${
       ? `Asked by name to change what Dum-E's own sidebar thread rows show: \`dume_theme_set\` does that too`
       : `\`dume_theme_set\` also arranges Dum-E's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and Dum-E's source only when asked to edit it. Any other sidebar is the project's: edit its files.
+- Project notes: \`project_notes\` lists what earlier agents and the user recorded. Read them before work that builds on earlier work. Before you end a turn that changed the project, or found something the code does not show, add one short note. No secrets, no progress logs. Subagents add none.
 - Dum-E tools may load late. Try the name once before calling it absent.`,
   `### Visuals and preview
 

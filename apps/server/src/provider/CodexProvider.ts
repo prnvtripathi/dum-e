@@ -45,6 +45,11 @@ import {
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
 import {
+  codexHookArgs,
+  codexHookTrustArgs,
+  findCodexDenyListHook,
+} from "../denyList/codexLaunch.ts";
+import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
@@ -156,7 +161,7 @@ const CODEX_CLI_VERSION_PATTERN =
 
 const CODEX_PRESENTATION = {
   displayName: "Codex",
-  showInteractionModeToggle: true,
+  planFirst: "asks",
   reportsContextWindow: true,
 } as const;
 
@@ -719,6 +724,8 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   readonly launchArgs?: string | undefined;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
+  /** The whole command line, in place of the one built from `launchArgs`. */
+  readonly args?: ReadonlyArray<string> | undefined;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const CodexClient = yield* Effect.tryPromise({
@@ -728,7 +735,7 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   const environment = yield* codexProcessEnvironment(input);
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
-    yield* resolveCodexAppServerArgs(input),
+    input.args ?? (yield* resolveCodexAppServerArgs(input)),
     { env: environment, extendEnv: true },
   );
   const child = yield* spawner
@@ -790,6 +797,55 @@ const stopCodexAfterStartupWork = (pid: number, processScope: Scope.Closeable) =
     Effect.timeoutOption(CODEX_STARTUP_WORK_GRACE),
     Effect.ensuring(Scope.close(processScope, Exit.void)),
   );
+
+/**
+ * The launch arguments that add Dum-E's deny list hook and trust it. A hook can only be trusted by
+ * its hash at launch, so a short-lived app-server is asked for it first. Without an answer this
+ * returns `args` themselves, with no hook.
+ */
+export const codexDenyListLaunchArgs = Effect.fn("codexDenyListLaunchArgs")(function* (input: {
+  readonly command: string;
+  readonly binaryPath: string;
+  /** The app-server command line the hook is added to. */
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hook = codexHookArgs(input.command);
+  const [subcommand = "app-server", ...rest] = input.args;
+  const sessionScope = yield* Scope.Scope;
+  const processScope = yield* Scope.fork(sessionScope);
+  let pid: number | undefined;
+  const listed = yield* Effect.gen(function* () {
+    const opened = yield* withCodexAppServerClient({
+      ...input,
+      args: [subcommand, ...hook, ...rest],
+    });
+    pid = opened.pid;
+    return yield* opened.client.request("hooks/list", { cwds: [input.cwd] });
+  }).pipe(
+    Scope.provide(processScope),
+    Effect.timeout("10 seconds"),
+    Effect.map((response) => findCodexDenyListHook(response, input.command)),
+    Effect.catch((cause) =>
+      Effect.logWarning("Could not ask Codex for the deny list hook's hash.", { cause }).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
+  yield* (
+    pid === undefined
+      ? Scope.close(processScope, Exit.void)
+      : stopCodexAfterStartupWork(pid, processScope).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        )
+  ).pipe(Effect.forkIn(sessionScope));
+  // Before the user's launch arguments, so theirs win and ours never replaces their hooks.
+  // Without the hash the hook would not run anyway.
+  if (listed === undefined) return input.args;
+  return [subcommand, ...hook, ...codexHookTrustArgs(listed.key, listed.currentHash), ...rest];
+});
 
 // Usage is an enrichment: a failure or a slow answer degrades to "no usage this
 // probe" rather than costing the account and models.

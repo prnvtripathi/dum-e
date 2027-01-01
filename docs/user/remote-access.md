@@ -18,6 +18,8 @@ Run agents on another machine, such as a Linux server, and drive them from the b
 3. Open the link in a browser on your computer, or paste it into **Settings → Environments → Add environment** in the desktop app.
 4. Install and sign in to your agents on the server, in **Settings → Providers** for that environment.
 
+`dume pair`, `dume auth pairing create` and `dume auth session issue` refuse to run for a server from inside one of its own threads, including that thread's terminal, so an agent cannot hand out access by mistake. Pair from the app, or use a terminal outside Dum-E. This is a guard against accidents, not against an agent that sets out to get around it.
+
 Check the setup with `dume status`. A pairing link works once and gives full control of the server, so treat it like a password.
 
 ## Linux server over SSH

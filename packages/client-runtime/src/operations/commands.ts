@@ -1,5 +1,6 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
+import { MANUAL_CONTINUATION_FALLBACK_TEXT } from "@dume/shared/orchestrationV2ThreadError";
 import { remapComposerContextAttachments } from "@dume/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@dume/contracts/agentTools";
 import {
@@ -658,6 +659,36 @@ function simpleThreadCommand(
   );
 }
 
+export interface CreateThreadInput extends ThreadCommandInput {
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+}
+
+/** An empty thread in an existing checkout. A first message that needs setup uses launch. */
+export const createThread = Effect.fn("EnvironmentCommands.createThread")(function* (
+  input: CreateThreadInput,
+) {
+  return yield* dispatch({
+    type: "thread.create",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    projectId: input.projectId,
+    title: input.title,
+    modelSelection: input.modelSelection,
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+    branch: input.branch,
+    worktreePath: input.worktreePath,
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
 export const deleteThread = Effect.fn("EnvironmentCommands.deleteThread")(function* (
   input: DeleteThreadInput,
 ) {
@@ -888,7 +919,6 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
 
 // Servers without native resume dispatch command.text verbatim; newer ones clear
 // it when manualContinuationOfRunId is set.
-const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,

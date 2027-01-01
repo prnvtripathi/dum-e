@@ -11,8 +11,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -63,6 +65,7 @@ const makeInMemoryAgents = () => {
           ...(input.environment === undefined ? {} : { environment: input.environment }),
         };
       }),
+    holdForLimit: () => Effect.void,
     result: (started) => Deferred.await(turn(started.turnId)),
     interrupt: (thread) =>
       Effect.suspend(() => {
@@ -760,6 +763,7 @@ it.effect(
       const started = yield* Deferred.make<void>();
       const { fileSystem, at, runtime } = yield* setup({
         agents: {
+          holdForLimit: () => Effect.void,
           start: (input) =>
             Effect.as(Deferred.succeed(started, undefined), {
               threadId: "thread",
@@ -843,6 +847,7 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
       );
       const { fileSystem, at, runtime } = yield* setup({
         agents: {
+          holdForLimit: () => Effect.void,
           start: (input) =>
             (input.key.endsWith(`/${late}`)
               ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(reply)))
@@ -922,6 +927,70 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a stop keeps workflows off, and a release repeats the step it cut off", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, directory, made } = yield* setup();
+    yield* fileSystem.writeFileString(
+      at("slow.ts"),
+      `Dume.workflow("slow", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Dume.step("work", { returns: Schema.String }, Effect.suspend(() =>
+    (globalThis.dumeSlowRuns = (globalThis.dumeSlowRuns ?? 0) + 1) === 1
+      ? Effect.never
+      : Effect.succeed("done"))),
+);
+`,
+    );
+    const runs = () => (globalThis as { dumeSlowRuns?: number }).dumeSlowRuns ?? 0;
+    const held = yield* Ref.make<string | null>(null);
+    yield* Effect.gen(function* () {
+      const { turn, context } = yield* WorkflowRuntime.gate(made, directory, Ref.get(held));
+      const workflows = Context.get(context, Workflows.Workflows);
+      yield* turn(true);
+      const { runId } = yield* workflows.start("slow", {}, { idempotencyKey: "s" });
+      yield* Effect.sleep("1 second").pipe(Effect.repeat({ until: () => runs() === 1 }));
+
+      yield* Ref.set(held, "Everything was stopped.");
+      yield* turn(true);
+      assert.equal((yield* Effect.flip(workflows.list())).message, "Everything was stopped.");
+      yield* turn(false);
+      assert.equal((yield* Effect.flip(workflows.list())).message, Workflows.OFF);
+      yield* turn(true);
+      assert.equal(runs(), 1);
+
+      yield* Ref.set(held, null);
+      yield* turn(true);
+      const done = yield* workflows.waitFor(runId, (run) => run.status === "completed");
+      assert.equal(done.result, "done");
+      assert.equal(runs(), 2);
+    }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a release misses the workflow schedules that came due, and nothing else", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* WorkflowsMigration;
+      yield* sql`
+        INSERT INTO workflow_triggers (trigger_id, next_at) VALUES
+          ('a/every:60000', '2026-07-01T08:00:00.000Z'),
+          ('a/daily:09:00:all', '2026-07-01T08:00:00.000Z'),
+          ('a/every:3600000', '2026-07-01T10:00:00.000Z'),
+          ('a/issues:project', '2026-07-01T08:00:00.000Z')
+      `;
+      yield* WorkflowRuntime.skipMissedSchedules;
+      const kept = yield* sql<{ trigger_id: string }>`
+        SELECT trigger_id FROM workflow_triggers ORDER BY trigger_id
+      `;
+      assert.deepStrictEqual(
+        kept.map((row) => row.trigger_id),
+        ["a/every:3600000", "a/issues:project"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
+  }),
 );
 
 it.effect("an answer reaches its run after the client that sent it disconnects", () =>

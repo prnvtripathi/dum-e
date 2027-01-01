@@ -110,8 +110,23 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issues: Schema.optionalKey(Schema.Boolean),
   /** Side chats: hidden `lineage.sideChat` forks. Older servers ignore the fork flag. */
   sideChats: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Implementing a plan turns the planning thread's Plan first off in the same command. Older
+   * servers would run the turn while still planning, so no Implement button where absent.
+   */
+  planImplement: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.getThreadPreviews`; the Overview shows no text where absent. */
   threadPreviews: Schema.optionalKey(Schema.Boolean),
+  /** Serves `workflows.nightReport`; the Overview shows no night card where absent. */
+  nightReport: Schema.optionalKey(Schema.Boolean),
+  /** Serves the `projectNotes.*` calls; the Overview asks to update where absent. */
+  projectNotes: Schema.optionalKey(Schema.Boolean),
+  /** Serves `decisionLog.list`; Settings asks to update where absent. */
+  decisionLog: Schema.optionalKey(Schema.Boolean),
+  /** Serves `server.getThreadCost`; thread details hide the price where absent. */
+  turnCost: Schema.optionalKey(Schema.Boolean),
+  /** Serves `server.getProjectCosts`; the Overview shows no prices where absent. */
+  projectCost: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),
@@ -126,6 +141,14 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   databaseStorage: Schema.optionalKey(Schema.Boolean),
   /** Honors the denyList setting. Older servers block nothing, so hide the switches where absent. */
   denyList: Schema.optionalKey(Schema.Boolean),
+  /** Enforces the runLimits setting. */
+  runLimits: Schema.optionalKey(Schema.Boolean),
+  /** Serves Stop everything and its release. */
+  runStop: Schema.optionalKey(Schema.Boolean),
+  /** Serves Telegram remote control and its settings. */
+  telegram: Schema.optionalKey(Schema.Boolean),
+  /** Serves `subscribeDenyListStatus`. */
+  denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),
   /** Settings patches take `{ update }` text generator entries; older servers reject them. */
   textGeneratorUpdates: Schema.optionalKey(Schema.Boolean),
@@ -263,6 +286,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
   reviewFileGroups: Schema.optionalKey(Schema.Boolean),
+  /** Supports the `addThreadToCommits` setting and `Dume-Thread` links in `review.getBranchCommits`. */
+  commitThreadLinks: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitHub issues through `issues.summaries`. */
   gitHubIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */

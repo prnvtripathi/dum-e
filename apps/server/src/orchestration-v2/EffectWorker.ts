@@ -27,6 +27,7 @@ import {
   orchestrationEffectClaimsTotal,
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
+import * as RunGate from "./RunGate.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
@@ -139,7 +140,10 @@ export const layerExecutor: Layer.Layer<
     ) =>
       providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }).pipe(
         Effect.catchCauseIf(
-          (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
+          // A start Stop everything refused is final: a later retry could run after release.
+          (cause) =>
+            !Cause.hasInterruptsOnly(cause) &&
+            (!willRetry || RunGate.findRunRefusal(Cause.squash(cause)) !== undefined),
           (cause) =>
             Effect.logWarning(
               "Last run start attempt failed",

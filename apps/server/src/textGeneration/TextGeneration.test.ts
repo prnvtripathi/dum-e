@@ -32,6 +32,8 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 
 const makeStaticSnapshot = (snapshot: ServerProvider): ManagedServerProvider => ({
   resolveMaintenance: () =>
@@ -209,9 +211,11 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
             ),
             Layer.provide(NodeServices.layer),
             Layer.provide(NodeCrypto.layer),
+            Layer.provide(SqlitePersistence.layerMemory),
           ),
           layerEmptySourceControlRegistry,
           ProviderInstallationGate.layer,
+          RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
         ).pipe(Layer.provideMerge(settingsLayer)),
       ),
     );
@@ -311,9 +315,11 @@ it.effect.each(["openrouter", "opencode"] as const)(
                 ),
                 Layer.provide(NodeServices.layer),
                 Layer.provide(NodeCrypto.layer),
+                Layer.provide(SqlitePersistence.layerMemory),
               ),
               layerEmptySourceControlRegistry,
               ProviderInstallationGate.layer,
+              RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
             ).pipe(
               Layer.provideMerge(
                 ServerSettings.layerTest({
@@ -397,9 +403,11 @@ it.effect("a provider update does not hold a branch name past its timeout", () =
             ),
             Layer.provide(NodeServices.layer),
             Layer.provide(NodeCrypto.layer),
+            Layer.provide(SqlitePersistence.layerMemory),
           ),
           layerEmptySourceControlRegistry,
           Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, gate),
+          RunGate.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
         ).pipe(Layer.provideMerge(ServerSettings.layerTest({}))),
       ),
     );
