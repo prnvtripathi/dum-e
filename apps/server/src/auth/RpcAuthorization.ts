@@ -260,6 +260,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectNotesDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.decisionLogList]: AuthSettingsWriteScope,
   [WS_METHODS.subscribeTelegram]: AuthSettingsWriteScope,
+  [WS_METHODS.runLimitLiftSet]: AuthSettingsWriteScope,
+  [WS_METHODS.runLimitLiftState]: AuthOrchestrationReadScope,
   [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
   [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
   [WS_METHODS.subscribeRunStop]: AuthOrchestrationReadScope,

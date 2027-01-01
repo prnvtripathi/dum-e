@@ -111,6 +111,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RunGate from "./RunGate.ts";
+import * as RunLimitLifts from "./RunLimitLifts.ts";
 import * as RunLimits from "./RunLimits.ts";
 import * as RunLimitWorker from "./RunLimitWorker.ts";
 import type { RunLimitsSettings } from "@dume/contracts/settings";
@@ -7547,6 +7548,88 @@ it.layer(
       yield* thread.send("over", "agent").pipe(Effect.flip);
       yield* sweep();
       assert.deepEqual(yield* thread.notices, ["Turn limit reached", "Turn limit reached"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a lift takes the time and turn limits off one thread for a day, and no other", () =>
+    Effect.gen(function* () {
+      yield* setLimits({ workingMinutes: 1, turns: 1, tokens: 100 });
+      const sweep = yield* RunLimitWorker.makeSweep;
+      const limits = yield* RunLimits.make;
+      const lifts = yield* RunLimitLifts.make;
+      const log = yield* DecisionLog.DecisionLog;
+      const sql = yield* SqlClient.SqlClient;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("limit-lift");
+      const other = ThreadId.make("limit-lift-other");
+      const thread = yield* makeThread(threadId);
+      yield* thread.send("first");
+      yield* thread.update("first", { status: "completed" });
+      yield* thread.send("one", "agent");
+      yield* thread.update("one", { status: "completed" });
+      yield* thread.send("wake", "wake");
+      yield* sweep();
+      assert.deepEqual(yield* lifts.state(threadId), { until: null, reached: "turns" });
+
+      // Lifted, the held wake can be resumed, and working on past the time limit stops nothing.
+      const now = yield* DateTime.now;
+      const lifted = yield* lifts.set({ threadId, on: true });
+      assert.deepEqual(lifted, {
+        until: DateTime.formatIso(DateTime.add(now, { hours: 24 })),
+        reached: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("limit-lift-resume"),
+        threadId,
+      });
+      yield* thread.update("wake", { status: "running" });
+      yield* sweep();
+      for (let tick = 0; tick < 15; tick++) {
+        yield* TestClock.adjust("5 seconds");
+        yield* sweep();
+      }
+      assert.equal((yield* thread.runFor("wake")).status, "running");
+      assert.isUndefined(yield* limits.reached(threadId));
+      assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
+
+      // A message of yours does not end it. The token limit is not lifted, nor is another thread.
+      yield* limits.reset(threadId);
+      assert.deepEqual(yield* lifts.state(threadId), lifted);
+      yield* limits.countTurn(other);
+      assert.equal((yield* limits.reached(other))?.limit, "turns");
+      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_turns (
+          provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status,
+          completed_at, payload_json
+        ) VALUES (
+          'lift-tokens', ${threadId}, 'lift-provider', 'node', 99, 'completed', ${completedAt},
+          '{"turnTokenUsage":{"inputTokens":60,"outputTokens":40}}'
+        )
+      `;
+      assert.equal((yield* limits.reached(threadId))?.limit, "tokens");
+
+      yield* setLimits({ turns: 1 });
+      yield* limits.countTurn(threadId);
+      assert.isUndefined(yield* limits.reached(threadId));
+      yield* TestClock.adjust("24 hours");
+      assert.equal((yield* limits.reached(threadId))?.limit, "turns");
+      assert.equal((yield* lifts.state(threadId)).until, null);
+
+      yield* lifts.set({ threadId, on: true });
+      yield* lifts.set({ threadId, on: false });
+      assert.equal((yield* limits.reached(threadId))?.limit, "turns");
+      yield* log.drain;
+      const { entries } = yield* log.list({ kind: "safety_setting" });
+      assert.deepEqual(
+        entries.filter((entry) => entry.threadId === threadId).map((entry) => entry.action),
+        [
+          "Time and turn limits on again for this thread",
+          "No time or turn limit on this thread for 24 hours",
+          "No time or turn limit on this thread for 24 hours",
+        ],
+      );
     }).pipe(Effect.scoped),
   );
 

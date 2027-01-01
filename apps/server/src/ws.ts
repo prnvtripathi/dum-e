@@ -361,6 +361,7 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as RunGate from "./orchestration-v2/RunGate.ts";
+import * as RunLimitLifts from "./orchestration-v2/RunLimitLifts.ts";
 import * as RunStopService from "./orchestration-v2/RunStopService.ts";
 import * as TelegramService from "./telegram/TelegramService.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -1284,6 +1285,8 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.telegramReconnect,
   WS_METHODS.telegramSettings,
   WS_METHODS.subscribeTelegram,
+  WS_METHODS.runLimitLiftSet,
+  WS_METHODS.runLimitLiftState,
   WS_METHODS.runStopStop,
   WS_METHODS.runStopRelease,
   WS_METHODS.subscribeRunStop,
@@ -2240,6 +2243,7 @@ export const layerServerConfigWsRpc = (options: {
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const runStops = yield* RunStopService.RunStopService;
+      const runLimitLifts = yield* RunLimitLifts.make;
       // Optional, as the decision log is: test runtimes are built without it.
       const telegramService = yield* Effect.serviceOption(TelegramService.TelegramService);
       const telegram = Effect.gen(function* () {
@@ -2446,6 +2450,8 @@ export const layerServerConfigWsRpc = (options: {
             onNone: () => Stream.empty,
             onSome: (service) => service.changes,
           }),
+        [WS_METHODS.runLimitLiftSet]: (input) => runLimitLifts.set(input),
+        [WS_METHODS.runLimitLiftState]: ({ threadId }) => runLimitLifts.state(threadId),
         [WS_METHODS.runStopStop]: (input) =>
           whenReady(runStops.stop(input.from ?? "a connected device")),
         [WS_METHODS.runStopRelease]: (_input) => whenReady(runStops.release),

@@ -255,6 +255,7 @@ export const make = Effect.gen(function* () {
       deleteOldToolCalls: true,
       databaseStorage: true,
       denyList: true,
+      runLimitLift: true,
       runStop: true,
       telegram: true,
       runLimits: true,
