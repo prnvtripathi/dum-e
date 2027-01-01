@@ -9,6 +9,7 @@
 // oxlint-disable effecttsgo/global-error-in-effect-catch, effecttsgo/effect-fn-opportunity
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import {
   type MainAt,
@@ -32,9 +33,18 @@ import {
 } from "./overnight/prompts.ts";
 import { protectedChanges } from "./overnight/protected.ts";
 import { runClean, scratchRepo } from "./overnight/run.ts";
+import {
+  candidates,
+  mergeCommands,
+  mergeLimits,
+  projectSettings,
+  readSettings,
+} from "./overnight/settings.ts";
 
 const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets, nightData } = Dume;
 
+/** Beside this file, so that copying a new version of the workflow leaves it alone. */
+const SETTINGS = NodeURL.fileURLToPath(new URL("./overnight/settings.json", import.meta.url));
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const APPROVAL_WINDOW = 12 * HOUR;
@@ -67,9 +77,10 @@ const Task = Schema.Struct({
 const Input = Schema.Struct({
   /** The repository's folder, as it is added to Dum-E. */
   project: Text,
-  builder: Model,
+  /** Left out: the one in `settings.json`. */
+  builder: Schema.optional(Model),
   /** Reads each checked change. Another model than the builder's. */
-  reviewer: Model,
+  reviewer: Schema.optional(Model),
   tasks: Schema.Array(Task).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
   setup: Schema.optional(Commands),
   /** What every task starts from: the project folder's HEAD when left out. */
@@ -118,6 +129,13 @@ const Night = Schema.Struct({
   threadLinks: Schema.Boolean,
   /** Absent in a night approved before there was a line, which then writes none. */
   writtenSummary: Schema.optional(Schema.Boolean),
+  // From `settings.json`, read once with the input. Absent when it says nothing.
+  protect: Schema.optional(Commands),
+  never: Schema.optional(Commands),
+  mayAssume: Schema.optional(Commands),
+  builderNote: Schema.optional(Schema.String),
+  reviewerNote: Schema.optional(Schema.String),
+  caps: Schema.optional(Schema.Struct({ session: Schema.Number, longer: Schema.Number })),
 });
 
 const Built = Schema.Struct({
@@ -346,9 +364,21 @@ const prepare = (input: typeof Input.Type, runId: string) =>
         return refuse(`Task ${index + 1} can only need an earlier task.`);
       }
     }
-    const limits = { ...DEFAULTS, ...input.limits };
-    if (input.reviewer.model === input.builder.model) {
-      return refuse("The reviewer must be a different model from the builder.");
+    const read = yield* Effect.try({
+      try: () => ({ settings: readSettings(SETTINGS) }),
+      catch: (error) => error as Error,
+    }).pipe(Effect.catch((error) => Effect.succeed({ reason: error.message })));
+    if ("reason" in read) return refuse(read.reason);
+    const { settings } = read;
+    const limits = mergeLimits(DEFAULTS, settings.limits, input.limits);
+    const roles = {
+      builder: candidates(input.builder, settings.builder),
+      reviewer: candidates(input.reviewer, settings.reviewer),
+    };
+    for (const [role, models] of Object.entries(roles)) {
+      if (models.length === 0) {
+        return refuse(`No ${role} is named, in the input or in settings.json.`);
+      }
     }
     if (limits.session > 100 || limits.longer > 100) {
       return refuse("Quota caps are percents, up to 100.");
@@ -379,6 +409,15 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     if (/"name"\s*:\s*"@dume\/monorepo"/.test(manifest) || /[/:]dum-e(\.git)?\s/i.test(remotes)) {
       return refuse("The night never works on Dum-E's own repository.");
     }
+    const own = yield* promised(() =>
+      projectSettings(settings, project).then(
+        (found) => ({ found }),
+        (error: Error) => ({ reason: `${SETTINGS}: ${error.message}` }),
+      ),
+    );
+    if ("reason" in own) return refuse(own.reason);
+    const { setup, tasks } = mergeCommands(own.found, input);
+    const { protect, never } = own.found;
     const now = new Date();
     const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
       .map((part) => String(part).padStart(2, "0"))
@@ -388,37 +427,66 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     for (const branch of [
       "overnight",
       combined,
-      ...input.tasks.map((_, index) => branchOf(date, index + 1)),
+      ...tasks.map((_, index) => branchOf(date, index + 1)),
     ]) {
       if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== undefined) {
         return refuse(`The branch ${branch} is already there. Rename or delete it first.`);
       }
     }
+    const remote = input.remote ?? "origin";
+    const scan = yield* secrets.scan({ cwd: project, commit: base, remote });
+    if (!scan.ok) return refuse(scan.reason);
+    const guarded = { limits, trial: input.trial ?? false };
+    /** The first of a role's models that may work now, and why an earlier one was passed over. */
+    const pick = Effect.fnUntraced(function* (models: ReadonlyArray<Role>) {
+      const reasons: Array<string> = [];
+      for (const who of models) {
+        const allowed = yield* agentCheck(guarded, who, project);
+        // Codex, and Claude after a restart, show the deny list only once they have had a turn.
+        if (!allowed.ok && !("notCheckedYet" in allowed)) {
+          reasons.push(allowed.reason);
+          continue;
+        }
+        const room = yield* quotaCheck(guarded, who);
+        if (!room.ok) {
+          reasons.push(room.reason);
+          continue;
+        }
+        return { ok: true as const, who, note: reasons[0] };
+      }
+      return refuse(reasons.join(" Its fallback: "));
+    });
+    const builder = yield* pick(roles.builder);
+    if (!builder.ok) return builder;
+    const reviewer = yield* pick(roles.reviewer);
+    if (!reviewer.ok) return reviewer;
+    if (reviewer.who.model === builder.who.model) {
+      return refuse("The reviewer must be a different model from the builder.");
+    }
     const night = {
       project,
       base,
       date,
-      remote: input.remote ?? "origin",
-      builder: input.builder,
-      reviewer: input.reviewer,
-      setup: input.setup ?? [],
-      tasks: input.tasks,
+      remote,
+      builder: builder.who,
+      reviewer: reviewer.who,
+      setup,
+      tasks,
       limits,
-      trial: input.trial ?? false,
+      trial: guarded.trial,
       askedAt: now.getTime(),
       branch: combined,
       threadLinks: input.threadLinks ?? true,
       writtenSummary: input.writtenSummary ?? true,
+      ...(protect?.length ? { protect } : {}),
+      ...(never?.length ? { never } : {}),
+      ...(settings.mayAssume?.length ? { mayAssume: settings.mayAssume } : {}),
+      ...(builder.note === undefined ? {} : { builderNote: builder.note }),
+      ...(reviewer.note === undefined ? {} : { reviewerNote: reviewer.note }),
+      ...(settings.limits?.session === undefined && settings.limits?.longer === undefined
+        ? {}
+        : { caps: { session: limits.session, longer: limits.longer } }),
     };
-    const scan = yield* secrets.scan({ cwd: project, commit: base, remote: night.remote });
-    if (!scan.ok) return refuse(scan.reason);
-    for (const who of [night.builder, night.reviewer]) {
-      const allowed = yield* agentCheck(night, who, project);
-      // Codex, and Claude after a restart, show the deny list only once they have had a turn.
-      if (!allowed.ok && !("notCheckedYet" in allowed)) return refuse(allowed.reason);
-      const room = yield* quotaCheck(night, who);
-      if (!room.ok) return refuse(room.reason);
-    }
     const failed = yield* Effect.interruptible(
       promised((signal) =>
         runClean({
@@ -493,7 +561,14 @@ const check = (
       return park(`${scan.reason}${where}`);
     }
     const changed = yield* promised(() =>
-      protectedChanges({ cwd: project, base: from, commit: tip, mayChange: task.mayChange ?? [] }),
+      protectedChanges({
+        cwd: project,
+        base: from,
+        commit: tip,
+        mayChange: task.mayChange ?? [],
+        protect: night.protect,
+        never: night.never,
+      }),
     );
     if (changed.length > 0) {
       const reason = `Changed protected files: ${cut(changed.join(", "), 2_000)}`;
@@ -804,7 +879,7 @@ const runTask = Effect.fnUntraced(function* (
       limitWaits: 3,
       ...(thread === undefined
         ? {
-            brief: buildBrief(night.setup, task),
+            brief: buildBrief(night.setup, task, night),
             model: night.builder,
             project,
             title: `Overnight ${number}: ${task.title}`,

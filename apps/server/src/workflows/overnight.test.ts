@@ -24,6 +24,11 @@ import { afterAll } from "vite-plus/test";
 import { question } from "../../../../workflows/overnight/prompts.ts";
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
 import { runClean } from "../../../../workflows/overnight/run.ts";
+import {
+  mergeCommands,
+  mergeLimits,
+  parseSettings,
+} from "../../../../workflows/overnight/settings.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
@@ -208,6 +213,7 @@ const nightRuntime = Effect.fnUntraced(function* (
   quota = room,
   checks = safe,
   nightData = NightData.unavailableNightData,
+  file = NIGHT,
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(scratch, "home-"));
   const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
@@ -236,7 +242,7 @@ const nightRuntime = Effect.fnUntraced(function* (
         Layer.provide(NodeCrypto.layer),
       ),
     ),
-    NIGHT,
+    file,
     Effect.succeed(true),
   );
   return { runtime, database };
@@ -1444,5 +1450,186 @@ it.live("while everything is stopped the runs are still read, and nothing starts
       workflows.answer(open.runId, "start-1", { choice: "Start" }, Effect.succeed(app)),
     );
     assert.equal(unanswered.message, "Everything is stopped.");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** The night's files, installed apart so that a settings file can lie beside them. */
+const installed = (settings: string | object) => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(scratch, "installed-"));
+  const from = NodePath.dirname(NIGHT);
+  NodeFS.cpSync(NodePath.join(from, "overnight"), NodePath.join(folder, "overnight"), {
+    recursive: true,
+  });
+  NodeFS.copyFileSync(NIGHT, NodePath.join(folder, "overnight.ts"));
+  write(folder, {
+    "overnight/settings.json": typeof settings === "string" ? settings : encodeJson(settings),
+  });
+  return NodePath.join(folder, "overnight.ts");
+};
+
+it("a settings file is refused by field, and only ever makes a night's limits lower", () => {
+  const refused: ReadonlyArray<readonly [object | string, string]> = [
+    ["{", "It is not JSON"],
+    [[], "The file must be an object."],
+    [{ biulder: {} }, '"biulder" is not a field.'],
+    [{ builder: { instanceId: "codex" } }, '"builder.model" is missing.'],
+    [
+      { reviewer: { instanceId: "a", model: "b", fallback: { instanceId: "a", mode: "b" } } },
+      '"reviewer.fallback.mode" is not a field.',
+    ],
+    [{ limits: { session: 101 } }, '"limits.session" is a percent, up to 100.'],
+    [{ limits: { taskMinutes: 5 } }, '"limits.taskMinutes" is not a field.'],
+    [{ mayAssume: "names" }, '"mayAssume" must be a list.'],
+    [{ projects: { "/a": { nevr: [] } } }, '"projects./a.nevr" is not a field.'],
+    [{ projects: { "/a": { never: ["infra/../x"] } } }, '"projects./a.never[0]" must be'],
+    [{ projects: { "/a": { never: ["/etc"] } } }, '"projects./a.never[0]" must be'],
+    [{ projects: { "/a": { protect: ["src/**"] } } }, '"projects./a.protect[0]" takes no'],
+    [{ projects: { "/a": { checks: [""] } } }, '"projects./a.checks[0]" must be text.'],
+  ];
+  for (const [settings, why] of refused) {
+    const content = typeof settings === "string" ? settings : encodeJson(settings);
+    assert.throws(() => parseSettings(content), why);
+  }
+
+  const defaults = { nightHours: 8, session: 80, longer: 70, taskMinutes: 120 };
+  assert.deepStrictEqual(
+    mergeLimits(defaults, { nightHours: 6, session: 90 }, { nightHours: 7, session: 50 }),
+    { ...defaults, nightHours: 6, session: 50 },
+  );
+  // Nothing else named, the file's holds, also above the default.
+  assert.equal(mergeLimits(defaults, { session: 90 }, undefined).session, 90);
+  assert.deepStrictEqual(mergeLimits(defaults, undefined, undefined), defaults);
+
+  const own = { setup: ["install"], checks: ["lint", "test"] };
+  const tasks = [{ checks: ["test"] }];
+  assert.deepStrictEqual(mergeCommands(own, { tasks }), {
+    setup: ["install"],
+    tasks: [{ checks: ["test", "lint"] }],
+  });
+  assert.deepStrictEqual(mergeCommands(own, { setup: ["mine"], tasks }).setup, ["mine"]);
+});
+
+it.live("what is never to change beats mayChange, by any name a Mac would take it for", () =>
+  Effect.gen(function* () {
+    const { root } = makeRepo("shop");
+    const base = commit(root, { "Migrations/1.sql": "one", "infra/a": "a", "prices.ts": "1" });
+    git(root, "mv", "infra/a", "moved");
+    const head = commit(root, {
+      "Migrations/2.sql": "two",
+      "prices.ts": "2",
+      "free.ts": "free",
+      "infrared.txt": "beside, not inside",
+    });
+    const changed = (mayChange: ReadonlyArray<string>) =>
+      Effect.promise(() =>
+        protectedChanges({
+          cwd: root,
+          base,
+          commit: head,
+          mayChange,
+          protect: ["Prices.ts"],
+          never: ["migrations/", "infra"],
+        }),
+      );
+    const never = ["Migrations/2.sql (never to be changed)", "infra/a (never to be changed)"];
+    assert.deepStrictEqual(yield* changed([]), [
+      ...never,
+      "prices.ts (protected in your settings)",
+    ]);
+    assert.deepStrictEqual(yield* changed(["Migrations/2.sql", "infra/a", "prices.ts"]), never);
+  }),
+);
+
+it.live("the settings file names the models, adds its checks and parks what it forbids", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const sonnet = { instanceId: "claudeAgent", model: "sonnet" };
+    const file = installed({
+      builder: sonnet,
+      reviewer: {
+        instanceId: "codex",
+        model: "gpt",
+        fallback: { instanceId: "claudeAgent", model: "opus" },
+      },
+      limits: { nightHours: 6 },
+      mayAssume: ["Names of new files"],
+      projects: {
+        // Another spelling of the same folder.
+        [`${root}/`]: { checks: ["test -f cart.txt"], never: ["secret/"] },
+      },
+    });
+    const overLimit = Quota.of({
+      check: (options) =>
+        options.instanceId === "codex"
+          ? Effect.succeed({ ok: false as const, reason: "codex is over its limit." })
+          : room.check(options),
+    });
+    const prompts: Array<string> = [];
+    const workflows = yield* startRuntime(
+      builders(prompts, writes({ one: { "secret/key": "a" } })),
+      overLimit,
+      safe,
+      undefined,
+      file,
+    );
+    const {
+      builder: _builder,
+      reviewer: _reviewer,
+      ...named
+    } = input(root, [task("one", { mayChange: ["secret/key"] })]);
+    const { runId } = yield* workflows.start("overnight", named, { idempotencyKey: "one" });
+    yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
+    const { body } = (
+      (yield* workflows.get(runId)).questions[0]!.request as {
+        readonly data: { readonly body: string };
+      }
+    ).data;
+    assert.include(body, "Build: claudeAgent sonnet\n");
+    assert.include(body, "claudeAgent opus (fallback, because codex is over its limit\\.)");
+    assert.include(body, "`test -f cart.txt`");
+    assert.include(body, "No task may change: `secret/`");
+    assert.include(body, "A builder decides without asking: Names of new files");
+    assert.include(body, "Up to 6 hours");
+
+    // Read once: a later edit does not reach the night that is waiting.
+    write(NodePath.dirname(file), { "overnight/settings.json": "{}" });
+    yield* workflows.answer(runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+    const done = yield* workflows.waitFor(
+      runId,
+      (run) => run.status === "completed" || run.status === "paused",
+    );
+    assert.equal(done.status, "completed", done.detail ?? "");
+    const [one] = (done.result as unknown as Ran).tasks;
+    assert.equal(one!.status, "parked");
+    assert.include(one!.reason, "secret/key (never to be changed)");
+    assert.include(prompts[0], "Never change these, whatever the task says: secret/.");
+    assert.include(prompts[0], "Names of new files");
+    assert.include(prompts[0], "test -f cart.txt");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a settings file that is not understood stops the night and names the field", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const stoppedBy = (settings: object, key: string) =>
+      Effect.gen(function* () {
+        const workflows = yield* startRuntime(
+          builders([]),
+          room,
+          safe,
+          undefined,
+          installed(settings),
+        );
+        const { runId } = yield* workflows.start("overnight", input(root, [task("one")]), {
+          idempotencyKey: key,
+        });
+        return (yield* workflows.waitFor(runId, (run) => run.status === "stopped")).detail!;
+      });
+    assert.include(yield* stoppedBy({ quietHours: 1 }, "a"), '"quietHours" is not a field.');
+    const gone = NodePath.join(scratch, "no-such-project");
+    assert.include(
+      yield* stoppedBy({ projects: { [gone]: { never: ["a"] } } }, "b"),
+      `"projects.${gone}" is not the absolute path of a repository's folder.`,
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
