@@ -116,6 +116,8 @@ const taskBranch = (tree: string) =>
 interface Turn {
   readonly files?: Record<string, string>;
   readonly output?: unknown;
+  /** The turn ends on a usage limit that has already reset. */
+  readonly limited?: boolean;
 }
 type Script = (turn: {
   /** The title in the first line of the thread's brief. */
@@ -184,12 +186,23 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
           turn.output === undefined
             ? { status: "done", ...(turn.files === undefined ? {} : { commit: head() }) }
             : { commit: head(), ...(turn.output as object) };
-        results.set(input.key, {
-          ending: "completed",
-          detail: "",
-          reply: "",
-          output: output as AgentResult["output"],
-        });
+        results.set(
+          input.key,
+          turn.limited
+            ? {
+                ending: "failed",
+                detail: "Usage limit reached.",
+                reply: "",
+                usageLimited: true,
+                resetAt: "2020-01-01T00:00:00.000Z",
+              }
+            : {
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output: output as AgentResult["output"],
+              },
+        );
         return { threadId, turnId: input.key };
       }),
     holdForLimit: () => Effect.void,
@@ -902,6 +915,99 @@ it.live("a task gets no turn without quota, and a distant reset ends the night",
       ["parked", "not_run", "not_run"],
     );
     assert.deepStrictEqual(prompts, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("after a usage limit the night's caps are read again before an agent goes on", () =>
+  Effect.gen(function* () {
+    // The build's first turn hits a limit, in a night whose week is then full, or is not.
+    let full = false;
+    let filled = false;
+    const quota = Quota.of({
+      check: (options) =>
+        full
+          ? Effect.succeed({ ok: false as const, reason: "The weekly limit is used up." })
+          : room.check(options),
+    });
+    const limitedOnce: Script = ({ review, round }) => {
+      if (review) return passes;
+      if (round > 0) return { files: { a: "a" } };
+      full = filled;
+      return { limited: true };
+    };
+    const first = makeShop();
+    const went = yield* runNight(first.root, [task("one")], limitedOnce, { quota });
+    assert.deepStrictEqual(statuses(went.result), ["combined"]);
+    assert.equal(went.prompts[1], "Continue where you left off.");
+
+    filled = true;
+    const second = makeShop();
+    const held = yield* runNight(second.root, [task("one")], limitedOnce, { quota });
+    assert.deepStrictEqual(statuses(held.result), ["parked"]);
+    assert.include(held.result.tasks[0]!.reason, "weekly limit");
+    assert.equal(held.prompts.length, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("Claude Haiku cannot build unattended", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const workflows = yield* startRuntime(builders([]));
+    const { runId } = yield* workflows.start(
+      "overnight",
+      {
+        ...input(root, [task("one")]),
+        builder: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
+      },
+      { idempotencyKey: "haiku" },
+    );
+    const done = yield* workflows.waitFor(runId, (run) => run.status === "stopped");
+    assert.include(done.detail, "Haiku");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a check ends the processes a crashed server left, and no one else's", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const folder = `/tmp/dume-night-${process.getuid?.()}`;
+    const left = (name: string, owner: number) => {
+      const child = NodeChildProcess.spawn("/bin/sh", ["-c", "sleep 30"], {
+        detached: true,
+        stdio: "ignore",
+      });
+      const started = NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", `${child.pid}`], {
+        encoding: "utf8",
+      }).stdout.trim();
+      NodeFS.mkdirSync(`${folder}/${name}`, { recursive: true });
+      NodeFS.writeFileSync(
+        `${folder}/${name}/running`,
+        JSON.stringify({ owner, group: child.pid, started }),
+      );
+      return child;
+    };
+    const dead = NodeChildProcess.spawnSync("true").pid;
+    const orphan = left("test-orphan", dead);
+    const owned = left("test-owned", process.pid);
+    const ended = new Promise<string | null>((resolve) =>
+      orphan.once("exit", (_code, signal) => resolve(signal)),
+    );
+    yield* Effect.promise(() =>
+      runClean({
+        repo: root,
+        commit: base,
+        key: `${root}/sweep`,
+        commands: ["true"],
+        commandMs: 10_000,
+        totalMs: 60_000,
+      }),
+    );
+    assert.equal(yield* Effect.promise(() => ended), "SIGKILL");
+    assert.equal(owned.signalCode, null);
+    assert.equal(owned.exitCode, null);
+    process.kill(-owned.pid!, "SIGKILL");
+    for (const name of ["test-orphan", "test-owned"]) {
+      NodeFS.rmSync(`${folder}/${name}`, { recursive: true, force: true });
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
