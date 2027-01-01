@@ -105,7 +105,7 @@ function claudeProviderModels(
 
 const CLAUDE_PRESENTATION = {
   displayName: "Claude",
-  showInteractionModeToggle: true,
+  planFirst: "asks",
   reportsContextWindow: true,
 } as const;
 function toTitleCaseWords(value: string): string {

@@ -1116,21 +1116,26 @@ it.effect("implements a proposed plan that the command projection leaves out", (
       createdBy: "user",
       creationSource: "web",
     });
-    yield* projections.apply({
-      id: EventId.make("plan:implement-plan"),
-      type: "plan.updated",
-      threadId,
-      occurredAt: now,
-      payload: {
-        id: planId,
+    // Plan ids do not sort by age, so these run against it.
+    const olderId = PlanId.make("plan:z-older");
+    const newerId = PlanId.make("plan:a-newer");
+    for (const id of [olderId, planId, newerId]) {
+      yield* projections.apply({
+        id: EventId.make(id),
+        type: "plan.updated",
         threadId,
-        runId: null,
-        nodeId: NodeId.make("node:implement-plan"),
-        kind: "proposed_plan",
-        status: "active",
-        markdown: "# Plan\n\n1. Do the thing.",
-      },
-    });
+        occurredAt: now,
+        payload: {
+          id,
+          threadId,
+          runId: null,
+          nodeId: NodeId.make(`node:${id}`),
+          kind: "proposed_plan",
+          status: "active",
+          markdown: "# Plan\n\n1. Do the thing.",
+        },
+      });
+    }
 
     yield* orchestrator.dispatch({
       type: "message.dispatch",
@@ -1145,7 +1150,30 @@ it.effect("implements a proposed plan that the command projection leaves out", (
       creationSource: "web",
     });
 
-    assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
+    const statusOf = (id: typeof planId) =>
+      projections.getPlan(threadId, id).pipe(Effect.map((plan) => plan?.status));
+    assert.equal(yield* statusOf(planId), "completed");
+    assert.equal(yield* statusOf(olderId), "superseded");
+    assert.equal(yield* statusOf(newerId), "active");
+
+    // A second implement of the same plan, or of one it replaced, is refused.
+    for (const spent of [planId, olderId]) {
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`implement-again:${spent}`),
+          threadId,
+          messageId: MessageId.make(`implement-again:${spent}`),
+          text: "Implement the plan.",
+          attachments: [],
+          sourcePlanRef: { threadId, planId: spent },
+          dispatchMode: { type: "defer_start" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.flip);
+      assert.include(String(refused.cause), "is not active");
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -1024,3 +1024,16 @@ describe("sparse ServerSettings wire encoding", () => {
     });
   });
 });
+
+describe("ServerProvider plan-first support", () => {
+  it("decodes with and without it, and still decodes what an older server sends", () => {
+    expect(decodeServerProvider({ ...baseProviderSnapshot, planFirst: "asks" }).planFirst).toBe(
+      "asks",
+    );
+    const older = decodeServerProvider({
+      ...baseProviderSnapshot,
+      showInteractionModeToggle: true,
+    });
+    expect(older.planFirst).toBeUndefined();
+  });
+});
