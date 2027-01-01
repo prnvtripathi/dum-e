@@ -66,7 +66,7 @@ export const prepare = (input: typeof Input.Type, runId: string) =>
         return refuse(`No ${role} is named, in the input or in settings.json.`);
       }
     }
-    if (limits.session > 100 || limits.longer > 100) {
+    if (limits.session > 100 || limits.longer > 100 || limits.points > 100) {
       return refuse("Quota caps are percents, up to 100.");
     }
     if (!NodePath.isAbsolute(project) || !NodeFS.existsSync(project)) {

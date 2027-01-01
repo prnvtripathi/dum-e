@@ -8,15 +8,19 @@ const { agents, quota, secrets } = Dume;
 export const promised = <A>(run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error) => error as Error });
 
-type Guarded = Pick<NightOf, "limits" | "trial">;
+type Guarded = Pick<NightOf, "limits" | "trial" | "began">;
 
-export const quotaCheck = (night: Guarded, who: Role): ReturnType<typeof quota.check> =>
-  quota.check({
+export const quotaCheck = (night: Guarded, who: Role): ReturnType<typeof quota.check> => {
+  const { session, longer, points } = night.limits;
+  const start = night.began?.filter((each) => each.account === who.instanceId);
+  return quota.check({
     ...who,
-    session: night.limits.session,
-    longer: night.limits.longer,
+    session,
+    longer,
+    ...(points === undefined || start === undefined ? {} : { night: { points, start } }),
     allowUnmetered: night.trial,
   });
+};
 
 // Only the Replay agent passes `quota.check` with no limit windows: a real account without any is
 // refused. That is how a trial knows it, and the one guard a trial gets past is `agents.check`.

@@ -108,6 +108,8 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 | `pullRequests`   | `false` pushes nothing and opens no pull requests                                                                                                                       |
 | `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
 
+`limits` also takes `points`, 10 by default. No turn starts once a weekly or monthly limit is that many points above where it was when the night began, so one night cannot use up most of a week. Your other use of the account in those hours counts too. `longer` still holds, and 100 turns `points` off. If a limit could not be read at the start, only `longer` applies to it.
+
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
 
 ## Settings for every night
@@ -122,7 +124,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
     "model": "gpt-6.1",
     "fallback": { "instanceId": "claudeAgent", "model": "claude-opus-5-6" }
   },
-  "limits": { "nightHours": 6, "session": 70, "longer": 60 },
+  "limits": { "nightHours": 6, "session": 70, "longer": 60, "points": 8 },
   "mayAssume": ["Names of new files and tests", "Wording of error messages"],
   "projects": {
     "/Users/you/code/shop-api": {

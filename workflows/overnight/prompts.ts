@@ -81,13 +81,27 @@ const modelName = (model: Model) => plain(`${model.instanceId} ${model.model}`);
 const fellBack = (why: string | undefined) =>
   why === undefined ? "" : ` (fallback, because ${plain(why)})`;
 
-/** Percent used at which no further turn starts: the 5-hour limit, and weekly or monthly ones. */
-export const DEFAULT_CAPS = { session: 80, longer: 70 };
+/**
+ * Percent used at which no further turn starts: the 5-hour limit, and weekly or monthly ones. Those
+ * also stop this many points above where the night began.
+ */
+export const DEFAULT_CAPS = { session: 80, longer: 70, points: 10 };
 
 /** The caps the night goes by. One above the usual says so, since it may come from the input. */
-const capLines = ({ session, longer }: typeof DEFAULT_CAPS) => {
-  if (session <= DEFAULT_CAPS.session && longer <= DEFAULT_CAPS.longer) {
-    return [`- No turn starts past ${session}% of a 5-hour limit or ${longer}% of a longer one`];
+const capLines = ({
+  session,
+  longer,
+  points = 100,
+}: Omit<typeof DEFAULT_CAPS, "points"> & { readonly points?: number | undefined }) => {
+  const above = `${points} points above where the night began`;
+  if (
+    session <= DEFAULT_CAPS.session &&
+    longer <= DEFAULT_CAPS.longer &&
+    points <= DEFAULT_CAPS.points
+  ) {
+    return [
+      `- No turn starts past ${session}% of a 5-hour limit or ${longer}% of a longer one, or ${above}`,
+    ];
   }
   const line = (cap: number, usual: number, of: string) =>
     cap > usual
@@ -96,6 +110,11 @@ const capLines = ({ session, longer }: typeof DEFAULT_CAPS) => {
   return [
     line(session, DEFAULT_CAPS.session, "the 5-hour window"),
     line(longer, DEFAULT_CAPS.longer, "a longer one"),
+    points >= 100
+      ? `- **No stop for what the night itself uses of a longer one (usually ${DEFAULT_CAPS.points} points)**`
+      : points > DEFAULT_CAPS.points
+        ? `- **Stops ${above} (usually ${DEFAULT_CAPS.points})**`
+        : `- Stops ${above}`,
   ];
 };
 
@@ -127,6 +146,7 @@ export const question = (night: {
     readonly taskMinutes: number;
     readonly session: number;
     readonly longer: number;
+    readonly points?: number | undefined;
   };
 }) => ({
   title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${visible(NodePath.basename(night.project))}?`,

@@ -135,6 +135,57 @@ it.effect("says no at a cap, with when the limit resets", () =>
   }),
 );
 
+it.effect("holds a night to some points above where it began, and never above the cap", () =>
+  Effect.gen(function* () {
+    const later = (hours: number) => iso(Date.parse(RESETS) + hours * 3_600_000);
+    const ask = (
+      usedPercent: number,
+      from: number | undefined,
+      resets: { readonly before?: string; readonly now?: string } = {},
+      kind: ServerProviderUsageWindow["kind"] = "weekly",
+    ) =>
+      answer(
+        provider(),
+        (now) =>
+          read(
+            [window("seven_day", kind, usedPercent, resets.now ? { resetsAt: resets.now } : {})],
+            now,
+          ),
+        {
+          longer: 70,
+          night: {
+            points: 10,
+            start:
+              from === undefined
+                ? []
+                : [
+                    {
+                      window: "seven_day",
+                      percent: from,
+                      ...(resets.before ? { resetsAt: resets.before } : {}),
+                    },
+                  ],
+          },
+        },
+      );
+    assert.isTrue((yield* ask(39, 30)).ok);
+    refused(yield* ask(40, 30), /seven_day used 10 points since the night began/);
+    refused(yield* ask(40, 30, {}, "monthly"), /used 10 points/);
+    // The cap still holds when it comes first.
+    assert.isTrue((yield* ask(69, 65)).ok);
+    refused(yield* ask(70, 65), /at 70%, and the cap is 70%/);
+    // The limit started again: its use since then counts from nothing.
+    assert.isTrue((yield* ask(5, 60)).ok);
+    refused(yield* ask(10, 60), /used 10 points/);
+    refused(yield* ask(65, 60, { before: RESETS, now: later(168) }), /used 65 points/);
+    // Providers report one reset a little differently each time.
+    assert.isTrue((yield* ask(65, 60, { before: RESETS, now: later(0.5) })).ok);
+    // Nothing to measure from, and a 5-hour limit, go by the cap alone.
+    assert.isTrue((yield* ask(69, undefined)).ok);
+    assert.isTrue((yield* ask(69, 30, {}, "session")).ok);
+  }),
+);
+
 it.effect("says no when no limit that applies was reported", () =>
   Effect.gen(function* () {
     refused(yield* answer(provider(), (now) => read([], now)), /reported no limit/);

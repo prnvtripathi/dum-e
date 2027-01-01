@@ -50,6 +50,7 @@ export const Input = Schema.Struct({
       nightHours: Schema.optionalKey(Positive),
       session: Schema.optionalKey(Positive),
       longer: Schema.optionalKey(Positive),
+      points: Schema.optionalKey(Positive),
     }),
   ),
   /** `false` pushes nothing and opens no pull requests, as in a trial left to itself. */
@@ -78,6 +79,8 @@ export const Night = Schema.Struct({
     nightHours: Schema.Number,
     session: Schema.Number,
     longer: Schema.Number,
+    /** Absent in a night approved before this cap, which then has none. */
+    points: Schema.optionalKey(Schema.Number),
   }),
   trial: Schema.Boolean,
   askedAt: Schema.Number,
@@ -96,7 +99,10 @@ export const Night = Schema.Struct({
   reviewerNote: Schema.optional(Schema.String),
 });
 
-export type NightOf = typeof Night.Type;
+export type NightOf = typeof Night.Type & {
+  /** Each account's longer limits when the night began. */
+  readonly began?: typeof Weekly.Type | undefined;
+};
 
 export const Built = Schema.Struct({
   status: Schema.Literals(["done", "blocked", "tests_look_wrong"]),
@@ -239,8 +245,16 @@ export const Used = Schema.Struct({
   ),
 });
 
+/** A night's reading of its accounts' weekly and monthly limits. */
 export const Weekly = Schema.Array(
-  Schema.Struct({ account: Schema.String, window: Schema.String, percent: Schema.Number }),
+  Schema.Struct({
+    account: Schema.String,
+    window: Schema.String,
+    percent: Schema.Number,
+    resetsAt: Schema.optionalKey(Schema.String),
+    /** Of an account's limits, the one the report names. */
+    shown: Schema.optionalKey(Schema.Boolean),
+  }),
 );
 
 export const MainSchema = Schema.Struct({

@@ -5,7 +5,7 @@ import { type NightOf, type TaskOutcome, Used, Weekly } from "./types.ts";
 
 const { step, nightData } = Dume;
 
-/** How full each of the night's accounts is for the week. One that cannot be read is left out. */
+/** How full each of the night's accounts is for the week and month, left out when it cannot be read. */
 export const weekly = (night: NightOf, name: string) =>
   step.try(
     name,
@@ -13,15 +13,26 @@ export const weekly = (night: NightOf, name: string) =>
     Effect.gen(function* () {
       const read: Array<(typeof Weekly.Type)[number]> = [];
       for (const who of [night.builder, night.reviewer]) {
-        if (read.some((each) => each.account === who.instanceId)) continue;
         // No cap of the night's: a reading is wanted however full the account is.
         const room = yield* quotaCheck(
           { trial: night.trial, limits: { ...night.limits, session: 100, longer: 100 } },
           who,
         );
-        const window = room.ok ? room.windows.find((each) => each.kind === "weekly") : undefined;
-        if (window !== undefined) {
-          read.push({ account: who.instanceId, window: window.id, percent: window.usedPercent });
+        const account = who.instanceId;
+        for (const window of room.ok ? room.windows : []) {
+          if (window.kind !== "weekly" && window.kind !== "monthly") continue;
+          // The two roles may share an account, and then most of its limits.
+          if (read.some((each) => each.account === account && each.window === window.id)) continue;
+          const shown =
+            window.kind === "weekly" &&
+            !read.some((each) => each.account === account && each.shown);
+          read.push({
+            account,
+            window: window.id,
+            percent: window.usedPercent,
+            ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+            ...(shown ? { shown } : {}),
+          });
         }
       }
       return read;
@@ -51,6 +62,7 @@ export const reportExtras = Effect.fnUntraced(function* (
     Effect.suspend(() => nightData.used(input.threads)),
   );
   const limits = (after.outcome === "done" ? after.value : []).flatMap((now) => {
+    if (now.shown !== true) return [];
     const then = input.before.find(
       (each) => each.account === now.account && each.window === now.window,
     );

@@ -54,7 +54,7 @@ import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
 import * as NightReport from "./NightReport.ts";
-import { Quota } from "./quota.ts";
+import { Quota, type QuotaOptions } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { unavailable, WorkflowForge, WorkflowForgeError } from "./WorkflowForge.ts";
@@ -1349,6 +1349,54 @@ it.live("after a usage limit the night's caps are read again before an agent goe
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live("every check after the start knows where the account's longer limits began", () =>
+  Effect.gen(function* () {
+    const asked: Array<QuotaOptions> = [];
+    const window = (id: string, kind: "weekly" | "monthly", usedPercent: number) => ({
+      id,
+      label: id,
+      kind,
+      usedPercent,
+    });
+    const quota = Quota.of({
+      check: (options) =>
+        Effect.sync(() => {
+          asked.push(options);
+          return {
+            ok: true as const,
+            windows:
+              options.instanceId === "codex"
+                ? [window("codex-week", "weekly", 20)]
+                : [window("month", "monthly", 40), window("week", "weekly", 30)],
+          };
+        }),
+    });
+    const { root } = makeShop();
+    const { result } = yield* runNight(root, [task("one")], writes({ one: { a: "a" } }), { quota });
+    assert.deepStrictEqual(statuses(result), ["combined"]);
+    const known = asked.filter((options) => options.night !== undefined);
+    const starts = (instanceId: string) => [
+      ...new Set(
+        known
+          .filter((options) => options.instanceId === instanceId)
+          .map(({ night }) =>
+            JSON.stringify([
+              night!.points,
+              ...night!.start.map((each) => [each.window, each.percent]),
+            ]),
+          ),
+      ),
+    ];
+    assert.deepStrictEqual(starts("claudeAgent"), [
+      JSON.stringify([10, ["month", 40], ["week", 30]]),
+    ]);
+    assert.deepStrictEqual(starts("codex"), [JSON.stringify([10, ["codex-week", 20]])]);
+    // Before the start there is nothing to measure from: two checks for the question, two readings.
+    assert.isTrue(asked.slice(0, 4).every((options) => options.night === undefined));
+    assert.isAtLeast(known.length, 4);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("Claude Haiku cannot build unattended", () =>
   Effect.gen(function* () {
     const { root } = makeShop();
@@ -2058,7 +2106,8 @@ it("the Start question shows each task's text literally, after the list and the 
     "last",
   ].join("\n");
   const model = { instanceId: "claudeAgent", model: "sonnet" };
-  const { body } = question({
+  const limits = { nightHours: 8, taskMinutes: 120, session: 100, longer: 60, points: 10 };
+  const night = {
     trial: false,
     project: "/code/shop",
     base: "0123456789abcdef",
@@ -2068,12 +2117,25 @@ it("the Start question shows each task's text literally, after the list and the 
     threadLinks: false,
     setup: [],
     tasks: [{ title: "good\u202E", text, checks: ["true\u200B"] }],
-    limits: { nightHours: 8, taskMinutes: 120, session: 100, longer: 60 },
-  });
+    limits,
+  };
+  const { body } = question(night);
   // A cap above the usual one says so; one below it does not need to.
   assert.include(body, "Stops at 100% of the 5-hour window (usually 80%)");
   assert.include(body, "60% of a longer one");
   assert.notInclude(body, "(usually 70%)");
+  assert.include(body, "- Stops 10 points above where the night began");
+  const caps = (more: Partial<typeof limits>) =>
+    question({ ...night, limits: { ...limits, session: 80, ...more } }).body;
+  assert.include(
+    caps({}),
+    "past 80% of a 5-hour limit or 60% of a longer one, or 10 points above where the night began",
+  );
+  assert.include(
+    caps({ points: 20 }),
+    "**Stops 20 points above where the night began (usually 10)**",
+  );
+  assert.include(caps({ points: 100 }), "No stop for what the night itself uses");
   // A fence longer than any in the text, so nothing in it can close the block early.
   assert.include(
     body,

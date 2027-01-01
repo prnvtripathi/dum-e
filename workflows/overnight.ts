@@ -100,19 +100,19 @@ export default workflow(
     );
     if (prepared.outcome === "failed") return yield* stop(prepared.reason);
     if (!prepared.value.ok) return yield* stop(prepared.value.reason);
-    const night = prepared.value.night;
-    const { limits, project } = night;
+    const approved = prepared.value.night;
+    const { limits, project } = approved;
     yield* title(
-      `${night.trial ? "Trial night" : "Overnight"}: ${night.tasks.length} task(s) in ${NodePath.basename(project)}`,
+      `${approved.trial ? "Trial night" : "Overnight"}: ${approved.tasks.length} task(s) in ${NodePath.basename(project)}`,
     );
 
     // Only an answer given in the app carries a session. An agent's answer asks again.
-    let lastAnswer = night.askedAt;
+    let lastAnswer = approved.askedAt;
     let startedAt: number | undefined;
     for (let asked = 1; startedAt === undefined; asked++) {
-      const left = night.askedAt + APPROVAL_WINDOW - lastAnswer;
+      const left = approved.askedAt + APPROVAL_WINDOW - lastAnswer;
       if (left <= 0 || asked > 20) break;
-      const { title: heading, body } = question(night);
+      const { title: heading, body } = question(approved);
       const answer = yield* ask(`start-${asked}`, {
         title: heading,
         data: { body },
@@ -133,10 +133,12 @@ export default workflow(
     const found = yield* step(
       "main-start",
       { returns: MainSchema },
-      promised(() => mainAt(project, night.remote)),
+      promised(() => mainAt(project, approved.remote)),
     );
 
-    const limitsAtStart = yield* weekly(night, "limits-start");
+    const limitsAtStart = yield* weekly(approved, "limits-start");
+    const began = limitsAtStart.outcome === "done" ? limitsAtStart.value : [];
+    const night: NightOf = { ...approved, began };
     const attempt = ({ number, from }: Work, resume?: Resume) =>
       Effect.gen(function* () {
         const done: Tried =
@@ -237,7 +239,7 @@ export default workflow(
     const extras = yield* reportExtras(night, {
       threads,
       builds,
-      before: limitsAtStart.outcome === "done" ? limitsAtStart.value : [],
+      before: began,
       facts: [summary, ...open].join("\n"),
     });
     return {
