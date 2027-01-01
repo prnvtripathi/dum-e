@@ -16,7 +16,8 @@ present, but no build with Xcode has run yet. Look at it in the Dock in light, d
 
 ## 3. Agent controls, overnight work and orchestration
 
-**Status:** planned, not started.
+**Status:** 3.1 to 3.14 are built and tested in isolated copies, on 2027-01-01. 3.15 to 3.17 are not started. No real
+night has run yet, and the real Telegram service has not been used.
 
 **Goal:** approve a short list of tasks in the evening and wake up to checked, reviewable changes, with agents
 you can limit, stop and explain. Expect several small changes per night, or a rough first version of a new
@@ -116,6 +117,9 @@ and asks after each Codex upgrade.
 
 ### 3.2 Deny list and enforcement panel
 
+**Status:** built. [Guide](docs/user/deny-list.md). Agents can still write new workflow files, which run inside the
+server; only the shipped ones are protected.
+
 **Problem:** new threads default to Full access, where Claude, Codex and OpenCode normally act without
 asking Dum-E.
 
@@ -145,6 +149,8 @@ a subagent, or the panel says it is not enforced.
 
 ### 3.3 Run limits and Stop everything
 
+**Status:** built. [Guide](docs/user/run-limits.md).
+
 **What it does:** caps time, turns, tokens and agents running at once. Reaching a cap stops the run and
 records why. One button and one `dume` command stop all turns, pause schedules, workflows and queued
 messages, and block new starts until released.
@@ -160,6 +166,9 @@ keep running after a stop. Dum-E cannot see spending by a script that uses its o
 restart.
 
 ### 3.4 Usage-limit recovery and quota gates
+
+**Status:** built, without the "10 points a night" rule. A wait that starts mid-turn can overrun its time limit by up
+to six hours.
 
 **Problem:** when a workflow's agent hits a usage limit, the run pauses until a person resumes it.
 Auto-resume covers ordinary threads only. Found by reading the code, so reproduce it first.
@@ -186,6 +195,8 @@ sleeping inside `within` keeps its place in the pool and can block other tasks.
 
 ### 3.5 Worktree ports
 
+**Status:** built. OpenCode agents do not get the port variable yet.
+
 **What it does:** gives each worktree a stable port, so parallel tasks do not clash.
 
 **How to build it:** add a port variable beside `DUME_WORKTREE_PATH` in `packages/shared/src/projectScripts.ts`,
@@ -196,6 +207,8 @@ and pass it to agents too.
 **Done when:** two worktrees of one project run their dev servers at the same time.
 
 ### 3.6 Secret scan and commit links
+
+**Status:** built.
 
 **What it does:** scans changes for secrets before Dum-E pushes, and stops on a match. Optionally adds a
 commit line with the thread ID, agent and model, so you can go from a commit to its conversation.
@@ -209,6 +222,9 @@ shell skip this, so turn on GitHub push protection as well.
 **Done when:** a test key is caught before a pull request opens, and a commit opens its thread.
 
 ### 3.7 Overnight build, check and review loop
+
+**Status:** built. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one. Squash merges are
+not noticed, and a server crash can leave check processes running.
 
 **What it does:** takes approved tasks one at a time and leaves tested work on a branch other than `main`.
 
@@ -235,6 +251,9 @@ question, and nothing reaches `main` without a person.
 
 ### 3.8 Evening planning and morning report
 
+**Status:** built. [Guide](docs/user/overnight.md). The report reads step names and reason text from `overnight.ts`, so
+renaming a step there can empty part of the card. No screenshots are attached.
+
 **What it does:** turns a rough idea into approved tasks, then reports what happened.
 
 **Evening:** a thread with a small skill asks five to ten questions and writes a one-page spec, non-goals
@@ -251,6 +270,8 @@ used, and what to review first. Attach a screenshot or recording for interface w
 
 ### 3.9 Decision log
 
+**Status:** built.
+
 **What it does:** keeps a lasting record of approvals, denials, automatic approvals, mode changes, limits
 reached and stops, with the exact action, the rule, the thread, and who or what decided. Exports as JSONL.
 
@@ -264,6 +285,9 @@ screen. Decide how long to keep entries.
 **Done when:** you can answer "who allowed this, and when" after its thread is deleted.
 
 ### 3.10 Telegram remote control
+
+**Status:** built. [Guide](docs/user/telegram.md). Tested only against a fake Telegram server. Left out: **Tonight**,
+retry, skip, screenshots and a test message.
 
 **What it does:** lets you start tasks, check and steer overnight runs, and answer agents from your phone. The
 server asks Telegram for new messages, so nothing needs a public address.
@@ -349,6 +373,8 @@ from a phone, and a message from another account does nothing.
 
 ### 3.11 Plan mode in the web app
 
+**Status:** built. Planning with one agent and building with another has not been tried live.
+
 **What it does:** a "plan first" switch in the composer, then **Implement**, optionally in a new thread or
 with another model. In one vendor study, people approved 97% of permission prompts but rejected 39% of
 plans, so plans are where attention pays off.
@@ -364,6 +390,8 @@ while planning, and label it "requested" where it does not.
 
 ### 3.12 Cost per thread and project
 
+**Status:** built. [Guide](docs/user/usage.md).
+
 **What it does:** shows estimated cost beside the thread's context meter, with totals by project.
 
 **How to build it:** model and tokens are already stored for each turn, and a pricing table exists.
@@ -372,6 +400,8 @@ Calculate it on the server.
 **Watch for:** label it an estimate. It is not what a subscription bills.
 
 ### 3.13 Approved rules and personal settings
+
+**Status:** built. [Guide](docs/user/rules.md). No evals were run for the new skill texts.
 
 **What it does:** learns your preferences one rule at a time, with your approval. Research found that
 automatic memory often does not help coding agents.
@@ -390,6 +420,8 @@ automatic memory often does not help coding agents.
 Overnight agents must not edit their own rules. Changing instructions Dum-E sends to models needs evals.
 
 ### 3.14 More task sources
+
+**Status:** GitHub labels and a notes folder are built. Sentry is not.
 
 - **GitHub Issues:** approved tasks by label. Works today through `issues.list`, so 3.7 uses it first.
 - **Markdown or Obsidian folder:** a `step` reads quick ideas from a folder. They still need approval.
