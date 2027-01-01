@@ -309,6 +309,10 @@ export const NightReport = Schema.Struct({
           outputTokens: Schema.Number,
         }),
       ),
+      /** At public API prices when the night ended. Absent from nights saved without it. */
+      price: Schema.optionalKey(
+        Schema.Struct({ atLeast: Schema.Boolean, usd: Schema.NullOr(Schema.Number) }),
+      ),
       /** Each account's weekly limit in percent, which your own use moves too. */
       limits: Schema.optionalKey(
         Schema.Array(

@@ -11,6 +11,13 @@ export function createThreadCostEnvironmentAtoms<R, E>(
   threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>,
 ) {
   return {
+    // Read when the Overview shows them, and kept for 5 minutes. Nothing polls.
+    projects: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:project-costs",
+      tag: WS_METHODS.serverGetProjectCosts,
+      staleTimeMs: 5 * 60_000,
+      idleTtlMs: 5 * 60_000,
+    }),
     // Read while shown, and again when a run moves on. Nothing polls.
     thread: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:thread-cost",

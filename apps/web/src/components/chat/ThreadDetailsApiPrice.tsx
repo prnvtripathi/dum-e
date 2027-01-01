@@ -7,6 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 
 import { getFormattingLocale } from "../../i18n/runtime";
+import { useApiPriceText } from "../../lib/apiPrice";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -37,9 +38,6 @@ export function ThreadDetailsApiPrice(props: {
   return <ApiPriceRow cost={query.data ?? null} failed={query.error !== null} />;
 }
 
-const priceFormat = (usd: number) =>
-  new Intl.NumberFormat(getFormattingLocale(), { style: "currency", currency: "USD" }).format(usd);
-
 function ApiPriceRow({
   cost,
   failed,
@@ -48,18 +46,10 @@ function ApiPriceRow({
   readonly failed: boolean;
 }) {
   const gt = useGT();
+  const amount = useApiPriceText();
   // A thread with no turn yet has no price to show, not even an unknown one.
   if (cost === null ? !failed : cost.models.length === 0 && cost.reasons.length === 0) return null;
 
-  // A lower bound rounds down; no price that is above zero reads as zero.
-  const amount = (usd: number | null, atLeast: boolean) => {
-    const shown = usd !== null && atLeast ? Math.floor(usd * 100) / 100 : usd;
-    if (shown === null || (atLeast && shown === 0)) return gt`Price unknown`;
-    if (shown > 0 && shown < 0.01) return gt`under ${{ price: priceFormat(0.01) }}`;
-    return atLeast
-      ? gt`at least ${{ price: priceFormat(shown) }}`
-      : gt`about ${{ price: priceFormat(shown) }}`;
-  };
   const value = cost === null ? gt`Couldn't read` : amount(cost.usd, cost.atLeast);
   const label = gt`API price`;
 
