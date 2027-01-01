@@ -11,7 +11,7 @@ The agents and your checks run on the computer that runs the server, under your 
 It stays off until you do all three:
 
 1. Turn on **Settings → Labs → Workflows** ([Workflows](./workflows.md)). Also turn on every deny list group ([Deny list](./deny-list.md)).
-2. Copy [`workflows/overnight.ts` and `workflows/overnight/`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) from Dum-E's repository into `~/.dume/workflows/`.
+2. Nothing to copy: while Workflows is on, Dum-E writes `overnight.ts`, `overnight/`, `tasks.ts` and `rule.ts` into `~/.dume/workflows/` and keeps them up to date. If you change one of them, Dum-E leaves all of them as they are; delete the changed file to get Dum-E's again.
 3. Press **Start** on the question each night. Only an answer given in the app counts. Without one in 12 hours, nothing runs.
 
 It runs on macOS and Linux. On a Mac, keep the computer awake with `caffeinate -s` and keep it plugged in.
@@ -24,7 +24,7 @@ Copy [`skills/dume-overnight/SKILL.md`](https://github.com/prnvtripathi/dum-e/tr
 
 The `tasks` workflow lists GitHub issues with a label, and notes from a folder, and asks you which to take into tonight's plan. It starts no agent and no night.
 
-Copy [`workflows/tasks.ts`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) into `~/.dume/workflows/`, beside `overnight/`, and name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
+Name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
 
 ```json
 {

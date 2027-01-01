@@ -5,7 +5,7 @@ Correct an agent once. It suggests one short rule, you approve the exact words i
 ## Turn it on
 
 1. Turn on **Settings → Labs → Workflows** ([Workflows](./workflows.md)), and the deny list group for agent rules ([Deny list](./deny-list.md)).
-2. Copy [`workflows/rule.ts` and `workflows/overnight/`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) from Dum-E's repository into `~/.dume/workflows/`.
+2. Dum-E writes `rule.ts` into `~/.dume/workflows/` while Workflows is on ([overnight runs](./overnight.md#turn-it-on)).
 3. Copy [`skills/dume-rules/SKILL.md`](https://github.com/prnvtripathi/dum-e/tree/main/skills/dume-rules) into your agent's skills folder (`~/.claude/skills/dume-rules/` for Claude, `~/.agents/skills/dume-rules/` for Codex).
 
 The agent you correct suggests the rule, so it can forget to. Say "remember that" to ask.
