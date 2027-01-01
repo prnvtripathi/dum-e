@@ -167,7 +167,7 @@ export function denyTextRules(
     ...(groups["agent-rules"] ? rules("edit", "deny", RULE_FILES) : []),
     ...(anyGroup
       ? rules("edit", "deny", [
-          ...["settings.json", "deny-list.json", "secrets/*"].flatMap(own),
+          ...["settings.json", "deny-list.json", "codex-planning.json", "secrets/*"].flatMap(own),
           // Workflow files run inside the server.
           ...beside("workflows/*"),
         ])

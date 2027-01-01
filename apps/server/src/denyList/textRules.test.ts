@@ -53,6 +53,7 @@ describe("denyTextRules", () => {
     ["edit", "AGENTS.md", "deny"],
     ["edit", "pkg/.claude/settings.local.json", "deny"],
     ["edit", "/home/me/.dume/userdata/deny-list.json", "deny"],
+    ["edit", "/home/me/.dume/userdata/codex-planning.json", "deny"],
     ["edit", "docs/claude.md", "allow"],
     ["edit", ".env", "allow"],
     ["read", ".env.local.example", "allow"],

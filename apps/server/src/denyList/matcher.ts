@@ -189,14 +189,15 @@ function isDumeOwn(path: string, states: string[], night: string[]): boolean {
   // Another instance's too, as with the settings below.
   if (/\/\.dume\/workflows(\/.*)?$/.test(path)) return true;
   if (night.some((file) => within(path, file) || within(file, path))) return true;
-  // The settings, and the switches Codex's hook reads.
-  if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
+  // The settings, and the two files Codex's hook reads.
+  if (/\/\.dume\/[^/]+\/(settings|deny-list|codex-planning)\.json$/.test(path)) return true;
   if (/\/\.dume(\/userdata)?$/.test(path)) return true;
   return states.some(
     (state) =>
       // Those files, or a folder that holds them, which `rm` or `mv` would take along.
       within(`${state}/settings.json`, path) ||
       within(`${state}/deny-list.json`, path) ||
+      within(`${state}/codex-planning.json`, path) ||
       (within(path, `${state}/secrets`) && !within(path, `${state}/secrets/files`)),
   );
 }

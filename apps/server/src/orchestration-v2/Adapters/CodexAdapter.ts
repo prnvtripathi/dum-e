@@ -160,6 +160,7 @@ import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { readCodexBlock } from "../../denyList/codexBlock.ts";
+import { shownCodexCommand } from "../../denyList/codexPlanning.ts";
 import * as DecisionLog from "../../decisionLog/DecisionLog.ts";
 import { denyListDecision } from "../../decisionLog/denyListDecision.ts";
 import * as DenyList from "../../denyList/DenyList.ts";
@@ -334,7 +335,7 @@ function codexCommandApprovalPrompt(
   const network = input.networkApprovalContext;
   return (
     [
-      ...(input.command?.trim() ? [input.command] : []),
+      ...(input.command?.trim() ? [shownCodexCommand(input.command)] : []),
       ...(input.cwd?.trim() ? [`cwd ${input.cwd}`] : []),
       ...(network ? [`network ${network.protocol} ${network.host}`] : []),
     ].join("\n") || undefined
@@ -3307,9 +3308,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const rootProviderThreads = new Map<string, OrchestrationV2ProviderThread>();
         yield* Scope.addFinalizer(
           scope,
-          Effect.sync(() => {
+          Effect.gen(function* () {
             for (const thread of rootProviderThreads.values()) threadCwds.delete(thread.id);
             for (const load of mcpStartupLoads.values()) load.ended = true;
+            if (denyList === undefined) return;
+            for (const threadId of rootProviderThreads.keys())
+              yield* denyList.setCodexPlanning(threadId, false).pipe(Effect.ignore);
           }),
         );
         const goalHolds = new Map<string, CodexGoalHold>();
@@ -7103,6 +7107,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             endMcpStartupLoad(payload.threadId);
             const closedThread = rootProviderThreads.get(payload.threadId);
             if (closedThread !== undefined) threadCwds.delete(closedThread.id);
+            if (denyList !== undefined)
+              yield* denyList.setCodexPlanning(payload.threadId, false).pipe(Effect.ignore);
             yield* endOrphanTurn(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
           }).pipe(
@@ -7258,20 +7264,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
 
             if (payload.item.type === "commandExecution") {
-              if (!codexItemStatus(payload.item.status).completed) {
+              const item = {
+                ...payload.item,
+                command: shownCodexCommand(payload.item.command),
+              };
+              if (!codexItemStatus(item.status).completed) {
                 yield* trackRunningCommandItem(payload.turnId, {
-                  id: payload.item.id,
-                  command: payload.item.command,
-                  ...(payload.item.aggregatedOutput === null ||
-                  payload.item.aggregatedOutput === undefined
+                  id: item.id,
+                  command: item.command,
+                  ...(item.aggregatedOutput === null || item.aggregatedOutput === undefined
                     ? {}
-                    : { aggregatedOutput: payload.item.aggregatedOutput }),
-                  ...(typeof payload.item.processId === "string"
-                    ? { processId: payload.item.processId }
-                    : {}),
+                    : { aggregatedOutput: item.aggregatedOutput }),
+                  ...(typeof item.processId === "string" ? { processId: item.processId } : {}),
                 });
               }
-              const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
+              const artifacts = yield* buildCommandExecutionArtifacts(context, item);
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
@@ -7282,7 +7289,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 driver: CODEX_PROVIDER,
                 turnItem: artifacts.turnItem,
               });
-              yield* reportSubagentProgress(context, payload.item.command);
+              yield* reportSubagentProgress(context, item.command);
               return;
             }
 
@@ -7423,8 +7430,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return [true, updated] as const;
                 },
               );
-              const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
-              const item = payload.item;
+              const item = {
+                ...payload.item,
+                command: shownCodexCommand(payload.item.command),
+              };
+              const artifacts = yield* buildCommandExecutionArtifacts(context, item);
               // Untracking can let an update close this dispatch fiber. Hand the wake to
               // the server queue before accepting an interruption.
               yield* Effect.gen(function* () {
@@ -7944,7 +7954,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
             if (
               ownRequest === undefined &&
-              context.input.runtimePolicy.runtimeMode === "full-access"
+              context.input.runtimePolicy.runtimeMode === "full-access" &&
+              !isCodexPlanning(context.input.runtimePolicy)
             ) {
               return acceptance;
             }
@@ -9812,6 +9823,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
+            // The hold ends here and not with the turn, which a subagent can outlive.
+            if (denyList !== undefined) {
+              yield* denyList
+                .setCodexPlanning(threadId, isCodexPlanning(turnInput.runtimePolicy))
+                .pipe(
+                  Effect.mapError((cause) =>
+                    toProtocolError("Dum-E could not hold Codex to planning.", cause),
+                  ),
+                );
+            }
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);

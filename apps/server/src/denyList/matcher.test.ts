@@ -451,6 +451,7 @@ describe("checkDenyList files", () => {
     [".git/hooks/pre-push", "agent-rules"],
     ["~/.dume/userdata/settings.json", "agent-rules"],
     ["~/.dume/userdata/deny-list.json", "agent-rules"],
+    ["~/.dume/userdata/codex-planning.json", "agent-rules"],
     [".env", "allowed"],
     ["src/index.ts", "allowed"],
     ["~/.claude/projects/p/memory/note.md", "allowed"],
