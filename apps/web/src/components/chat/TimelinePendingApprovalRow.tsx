@@ -1,6 +1,7 @@
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  WITHOUT_SANDBOX_NOTICE,
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@dume/client-runtime/state/thread-requests";
@@ -95,6 +96,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
           />
         )}
       </div>
+      {approval.withoutSandbox ? <p className="text-warning">{m(WITHOUT_SANDBOX_NOTICE)}</p> : null}
       {approval.reason ? (
         <p className="text-muted-foreground select-text wrap-anywhere">{approval.reason}</p>
       ) : null}

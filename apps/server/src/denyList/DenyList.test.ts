@@ -8,6 +8,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/provider
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -15,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as ServerConfig from "../config.ts";
@@ -218,6 +220,65 @@ describe("DenyList", () => {
         }).pipe(Effect.provide(layerOn(broken as Layer.Layer<never>)));
       }
     }),
+  );
+
+  it.live("gives every agent the folder set with DUME_WORKFLOWS", () =>
+    Effect.gen(function* () {
+      const given = (DUME_WORKFLOWS?: string) =>
+        Effect.gen(function* () {
+          const denyList = yield* DenyList.DenyList;
+          const patterns = (yield* denyList.textRules("2.x")).map((rule) => rule.pattern);
+          return { ...denyList, patterns };
+        }).pipe(
+          Effect.provide(layer),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown(DUME_WORKFLOWS === undefined ? {} : { DUME_WORKFLOWS }),
+          ),
+        );
+      const flows = NodePath.resolve("some/flows");
+      const set = yield* given("some/flows");
+      expect(set.workflows).toBe(flows);
+      expect(set.codexHookCommand).toContain(flows);
+      expect(set.patterns).toContain(`${flows}/*`);
+      for (const unset of [undefined, ""]) {
+        const denyList = yield* given(unset);
+        expect(denyList.workflows).toBeUndefined();
+        expect(denyList.codexHookCommand).not.toContain(process.cwd() + "'");
+      }
+    }),
+  );
+
+  it.effect("keeps when each Codex thread began to plan, and starts with none", () =>
+    Effect.gen(function* () {
+      const files = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const file = `${stateDir}/codex-planning.json`;
+      const saved = files.readFileString(file).pipe(Effect.map((text) => JSON.parse(text)));
+      yield* files.writeFileString(file, `{"stale":1}`);
+      yield* Effect.gen(function* () {
+        const denyList = yield* DenyList.DenyList;
+        expect(yield* files.exists(file)).toBe(false);
+        yield* denyList.setCodexPlanning("a", true);
+        yield* denyList.setCodexPlanning("b", true);
+        const began = yield* saved;
+        expect(Object.keys(began)).toEqual(["a", "b"]);
+        // A second planning turn keeps the time, so the subagents of the first stay usable.
+        yield* TestClock.adjust("1 minute");
+        yield* denyList.setCodexPlanning("a", true);
+        expect(yield* saved).toEqual(began);
+        yield* denyList.setCodexPlanning("a", false);
+        yield* denyList.setCodexPlanning("never", false);
+        expect(yield* saved).toEqual({ b: began.b });
+      }).pipe(Effect.provide(DenyList.layer));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest(),
+          ServerConfig.layerTest(process.cwd(), { prefix: "deny-list-" }),
+        ).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    ),
   );
 
   it.live("does not take a hook that cannot start for a denial", () =>

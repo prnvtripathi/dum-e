@@ -5,7 +5,7 @@ import type { ProjectId } from "@dume/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { priceTurns, sumTurns, type Prices } from "./turnCost.ts";
+import { decodeTurn, priceSum, startSum, type Prices } from "./turnCost.ts";
 
 export interface ProjectTurns {
   readonly projectId: string;
@@ -29,6 +29,11 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
         provider_turn_id,
         json_extract(payload_json, '$.turnTokenUsage.claudeCost') AS claude_cost,
         json_extract(payload_json, '$.turnTokenUsage.models') AS root_models,
+        json_extract(payload_json, '$.turnTokenUsage.byModel') AS by_model,
+        -- A turn with Claude's figure, or with several models, stays on its own.
+        json_type(payload_json, '$.turnTokenUsage.claudeCost') IS NOT NULL
+          OR json_type(payload_json, '$.turnTokenUsage.models[1]') IS NOT NULL
+          OR json_type(payload_json, '$.turnTokenUsage.byModel') IS NOT NULL AS alone,
         COALESCE(
           json_extract(payload_json, '$.model'),
           json_extract(payload_json, '$.turnTokenUsage.models[0]')
@@ -57,7 +62,8 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
             'usageScope', 'main_agent',
             'hasSubagents', json(CASE WHEN subagents THEN 'true' ELSE 'false' END),
             'claudeCost', json(claude_cost),
-            'models', CASE WHEN claude_cost IS NOT NULL THEN json(root_models) END,
+            'byModel', json(by_model),
+            'models', CASE WHEN alone THEN json(root_models) END,
             'inputTokens', SUM(input),
             'cachedInputTokens', SUM(cached),
             'cacheCreationTokens', SUM(written),
@@ -71,8 +77,7 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
       FROM turns
       GROUP BY thread_id, model, state, usage_status, subagents, has_other,
         input IS NULL AND output IS NULL,
-        -- A turn with Claude's figure stays on its own.
-        CASE WHEN claude_cost IS NOT NULL THEN provider_turn_id END
+        CASE WHEN alone THEN provider_turn_id END
     )
     SELECT thread.project_id AS "projectId", sums.thread_id AS "threadId",
       project.title AS title, project.deleted_at IS NOT NULL AS deleted, sums.payload AS payload
@@ -82,44 +87,59 @@ export const readProjectTurns = Effect.fn("projectCost.readProjectTurns")(functi
   `;
 });
 
-const groupBy = <A>(rows: ReadonlyArray<A>, key: (row: A) => string) => {
-  const groups = new Map<string, [A, ...Array<A>]>();
-  for (const row of rows) {
-    const group = groups.get(key(row));
-    if (group === undefined) groups.set(key(row), [row]);
-    else group.push(row);
-  }
-  return [...groups.values()];
-};
+/** Rows added up before other work gets a turn; some milliseconds of it. */
+const ROWS_AT_ONCE = 500;
 
 /** One line per project, largest first; those with no known price come last. */
-export const priceProjects = (
+export const priceProjects = Effect.fn("projectCost.priceProjects")(function* (
   rows: ReadonlyArray<ProjectTurns>,
   prices: Prices,
-): Array<ProjectCost> =>
-  groupBy(rows, (row) => row.projectId)
-    .map((project) => {
-      const threads = groupBy(project, (row) => row.threadId);
-      const cost = priceTurns(
-        project.map((row) => row.payload),
-        prices,
-      );
-      return {
-        projectId: project[0].projectId as ProjectId,
-        title: project[0].title,
-        deleted: project[0].deleted === 1,
-        threads: threads.length,
-        uncountedThreads: threads.filter((thread) => {
-          const sum = sumTurns(thread.map((row) => row.payload));
-          return sum.missingUsage || sum.uncountedSubagents;
-        }).length,
-        atLeast: cost.atLeast,
-        usd: cost.usd,
-      };
-    })
-    .toSorted(
-      (left, right) =>
-        (right.usd ?? -1) - (left.usd ?? -1) ||
-        right.threads - left.threads ||
-        left.projectId.localeCompare(right.projectId),
-    );
+) {
+  const projects = new Map<
+    string,
+    {
+      readonly row: ProjectTurns;
+      readonly sum: ReturnType<typeof startSum>;
+      readonly threads: Map<string, ReturnType<typeof startSum>>;
+    }
+  >();
+  for (const [index, row] of rows.entries()) {
+    if (index > 0 && index % ROWS_AT_ONCE === 0) yield* Effect.yieldNow;
+    let project = projects.get(row.projectId);
+    if (project === undefined) {
+      project = { row, sum: startSum(), threads: new Map() };
+      projects.set(row.projectId, project);
+    }
+    let thread = project.threads.get(row.threadId);
+    if (thread === undefined) {
+      thread = startSum();
+      project.threads.set(row.threadId, thread);
+    }
+    const turn = decodeTurn(row.payload);
+    project.sum.add(turn);
+    thread.add(turn);
+  }
+  const costs: Array<ProjectCost> = [];
+  for (const { row, sum, threads } of projects.values()) {
+    yield* Effect.yieldNow;
+    const cost = priceSum(sum.total(), prices);
+    costs.push({
+      projectId: row.projectId as ProjectId,
+      title: row.title,
+      deleted: row.deleted === 1,
+      threads: threads.size,
+      uncountedThreads: [...threads.values()].filter((thread) => {
+        const { missingUsage, uncountedSubagents } = thread.total();
+        return missingUsage || uncountedSubagents;
+      }).length,
+      atLeast: cost.atLeast,
+      usd: cost.usd,
+    });
+  }
+  return costs.toSorted(
+    (left, right) =>
+      (right.usd ?? -1) - (left.usd ?? -1) ||
+      right.threads - left.threads ||
+      left.projectId.localeCompare(right.projectId),
+  );
+});

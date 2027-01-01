@@ -79,6 +79,7 @@ import {
   ProviderApprovalDecision,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalPushHooks,
+  ProviderApprovalSubject,
   ProviderApprovalOption,
   ProviderInteractionMode,
   ProviderRequestKind,
@@ -2437,8 +2438,11 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       prompt: Schema.optional(Schema.String),
       reason: Schema.optional(Schema.String),
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
+      /** The command asks to run outside the agent's own sandbox. */
+      withoutSandbox: Schema.optional(Schema.Boolean),
       appName: Schema.optional(Schema.String),
       pushHooks: Schema.optional(ProviderApprovalPushHooks),
+      subject: Schema.optional(ProviderApprovalSubject),
       options: Schema.optional(Schema.Array(ProviderApprovalOption)),
     }),
     Schema.Struct({

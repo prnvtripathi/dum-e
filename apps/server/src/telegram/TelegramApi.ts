@@ -37,9 +37,12 @@ export type TelegramMethod =
   | "getWebhookInfo"
   | "getUpdates"
   | "sendMessage"
+  | "sendPhoto"
   | "editMessageText"
   | "answerCallbackQuery";
 
+// A photo may be 10 MB, over a home's upload.
+const PHOTO_TIMEOUT = Duration.minutes(2);
 const TIMED_OUT = "Telegram did not answer in time";
 
 /** The method, Telegram's code and a fixed reason. Never anything Telegram or `fetch` wrote. */
@@ -68,7 +71,9 @@ const reasonFor = (code: number): string =>
       ? "another program uses this bot"
       : code === 429
         ? "too many requests"
-        : "Telegram refused the request";
+        : code === 403
+          ? "the bot is blocked there. Open its chat and press Start"
+          : "Telegram refused the request";
 
 const Reply = Schema.Struct({
   ok: Schema.Boolean,
@@ -120,10 +125,24 @@ export class TelegramApi extends Context.Service<
         readonly silent?: boolean | undefined;
       },
     ) => Effect.Effect<{ readonly message_id: number }, TelegramApiError>;
-    /** Replaces the text and takes the buttons away. */
+    readonly sendPhoto: (
+      token: string,
+      input: {
+        readonly chatId: number;
+        readonly bytes: Uint8Array;
+        readonly type: string;
+        readonly caption: string;
+      },
+    ) => Effect.Effect<{ readonly message_id: number }, TelegramApiError>;
+    /** Replaces the text and the buttons. Without `buttons`, none are left. */
     readonly editMessageText: (
       token: string,
-      input: { readonly chatId: number; readonly messageId: number; readonly text: string },
+      input: {
+        readonly chatId: number;
+        readonly messageId: number;
+        readonly text: string;
+        readonly buttons?: ReadonlyArray<TelegramButton> | undefined;
+      },
     ) => Effect.Effect<void, TelegramApiError>;
     readonly answerCallbackQuery: (
       token: string,
@@ -131,6 +150,16 @@ export class TelegramApi extends Context.Service<
     ) => Effect.Effect<void, TelegramApiError>;
   }
 >()("dume/telegram/TelegramApi") {}
+
+const keyboard = (buttons: ReadonlyArray<TelegramButton> | undefined) =>
+  buttons === undefined
+    ? {}
+    : {
+        reply_markup: {
+          // One to a row, so a long choice can be read.
+          inline_keyboard: buttons.map(({ text, data }) => [{ text, callback_data: data }]),
+        },
+      };
 
 export const make = Effect.fnUntraced(function* (
   baseUrl: string | undefined,
@@ -153,7 +182,9 @@ export const make = Effect.fnUntraced(function* (
       }
       const response = yield* http.execute(
         HttpClientRequest.post(`${baseUrl}/bot${token}/${method}`).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
+          body instanceof FormData
+            ? HttpClientRequest.bodyFormData(body)
+            : HttpClientRequest.bodyJsonUnsafe(body),
         ),
       );
       const reply = yield* decodeReply(yield* response.json);
@@ -213,20 +244,19 @@ export const make = Effect.fnUntraced(function* (
           text: input.text,
           link_preview_options: { is_disabled: true },
           ...(input.silent === true ? { disable_notification: true } : {}),
-          ...(input.buttons === undefined
-            ? {}
-            : {
-                reply_markup: {
-                  // One to a row, so a long choice can be read.
-                  inline_keyboard: input.buttons.map(({ text, data }) => [
-                    { text, callback_data: data },
-                  ]),
-                },
-              }),
+          ...keyboard(input.buttons),
         },
         decodeSent,
       ),
     ),
+    sendPhoto: Effect.fn("TelegramApi.sendPhoto")((token, input) => {
+      const form = new FormData();
+      form.set("chat_id", String(input.chatId));
+      form.set("caption", input.caption);
+      // Named here, so the file's own name and place stay on this machine.
+      form.set("photo", new Blob([Uint8Array.from(input.bytes)], { type: input.type }), "photo");
+      return call(token, "sendPhoto", form, decodeSent, PHOTO_TIMEOUT);
+    }),
     editMessageText: Effect.fn("TelegramApi.editMessageText")((token, input) =>
       call(
         token,
@@ -236,6 +266,7 @@ export const make = Effect.fnUntraced(function* (
           message_id: input.messageId,
           text: input.text,
           link_preview_options: { is_disabled: true },
+          ...keyboard(input.buttons),
         },
         ignore,
       ),

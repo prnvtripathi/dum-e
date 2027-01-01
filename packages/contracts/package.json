@@ -65,6 +65,7 @@
     "./rpc": "./src/rpc.ts",
     "./projectNotes": "./src/projectNotes.ts",
     "./decisionLog": "./src/decisionLog.ts",
+    "./runLimitLift": "./src/runLimitLift.ts",
     "./runStop": "./src/runStop.ts",
     "./telegram": "./src/telegram.ts",
     "./scheduledTask": "./src/scheduledTask.ts",

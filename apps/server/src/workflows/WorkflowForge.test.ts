@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -180,7 +181,15 @@ const makeForge = (
               ),
             ).pipe(Layer.provide(issueServiceLayer));
       return WorkflowForge.layer.pipe(
-        Layer.provide(Layer.mergeAll(issuesLayer, prHarness.layer, projectServiceLayer)),
+        Layer.provide(
+          Layer.mergeAll(
+            issuesLayer,
+            prHarness.layer,
+            projectServiceLayer,
+            // Nothing here opens a pull request, which is all the forge uses it for.
+            Layer.succeed(GitManager.GitManager, {} as GitManager.GitManager["Service"]),
+          ),
+        ),
       );
     }),
   );
@@ -280,6 +289,44 @@ const issueListResult = {
   viewers: {},
   nextCursors: {},
 };
+
+it.effect("a listing of all issues follows every page, up to a limit, and is never partial", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "dume-workflow-forge-" });
+    let total = 450;
+    let failsAt = Infinity;
+    const row = issueListResult.entries[0]!;
+    yield* Effect.gen(function* () {
+      const { issues } = yield* WorkflowForge.WorkflowForge;
+      const all = issues.list({ project: workspaceRoot, all: true });
+      const keys = (yield* all).map((issue) => issue.key);
+      assert.lengthOf(keys, 450);
+      assert.deepStrictEqual([keys[0], keys.at(-1)], ["450", "1"]);
+      assert.lengthOf(yield* issues.list({ project: workspaceRoot }), 200);
+      total = 1_200;
+      assert.lengthOf(yield* all, 1_000);
+      failsAt = 2;
+      assert.include((yield* Effect.flip(all)).message, "Could not list issues");
+    }).pipe(
+      Effect.provide(
+        makeForge(workspaceRoot, (input) => {
+          const page = Number(input.cursors?.github ?? 0);
+          const from = total - page * 200;
+          return Effect.succeed({
+            ...issueListResult,
+            entries: Array.from({ length: Math.min(200, from) }, (_, index) => ({
+              ...row,
+              key: `${from - index}`,
+            })),
+            errors: page >= failsAt ? issueListResult.errors : [],
+            nextCursors: from > 200 ? { github: `${page + 1}` } : {},
+          });
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
 
 it.effect("an issue listing missing a tracker scope says it is incomplete", () =>
   Effect.gen(function* () {

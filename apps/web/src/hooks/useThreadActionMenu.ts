@@ -14,7 +14,7 @@ import {
   squashAtomCommandFailure,
 } from "@dume/client-runtime/state/runtime";
 import { canSnooze, effectiveSnoozed } from "@dume/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@dume/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@dume/contracts/auth";
 import type { ThreadId } from "@dume/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
 import type { ContextMenuSource } from "@dume/contracts/ipc";
@@ -46,9 +46,11 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsRunLimitLift,
   readProjects,
   readThreadShell,
 } from "../state/entities";
+import { useSetRunLimitLift } from "../state/runLimitLift";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
@@ -128,6 +130,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const setRunLimitLift = useSetRunLimitLift();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -188,6 +191,9 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canMoveWorkspace: canMoveThreadWorkspace(thread),
+        canLiftRunLimits:
+          readEnvironmentSupportsRunLimitLift(threadRef.environmentId) &&
+          readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
@@ -315,6 +321,11 @@ export function useThreadActionMenu(input: {
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
+          );
+          return;
+        case "lift-run-limits":
+          await reportFailure(m(msg("Failed to lift the limits")), () =>
+            setRunLimitLift(threadRef, true),
           );
           return;
         case "rename":

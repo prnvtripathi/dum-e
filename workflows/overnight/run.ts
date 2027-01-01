@@ -60,10 +60,9 @@ function privateFolder(): string {
  */
 export async function scratchRepo(key: string, text: string) {
   const name = NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
-  const cwd = NodePath.join(privateFolder(), `${name}-scan`);
+  // A folder of its own each time: a step that was interrupted may still be at work in the last one.
+  const cwd = NodeFS.mkdtempSync(NodePath.join(privateFolder(), `${name}-scan-`));
   const remove = () => NodeFS.rmSync(cwd, { recursive: true, force: true });
-  remove();
-  NodeFS.mkdirSync(cwd);
   await git(cwd, "init", "--quiet");
   NodeFS.writeFileSync(NodePath.join(cwd, "output.txt"), text);
   await git(cwd, "add", "--force", "output.txt");
@@ -74,7 +73,42 @@ export async function scratchRepo(key: string, text: string) {
   return { cwd, remove };
 }
 
+const startOf = (pid: number) =>
+  NodeChildProcess.spawnSync("ps", ["-o", "lstart=", "-p", `${pid}`], {
+    encoding: "utf8",
+  }).stdout.trim();
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** Ends what a server that crashed during a check left running. */
+function endOrphans(folder: string) {
+  for (const name of NodeFS.readdirSync(folder)) {
+    const record = NodePath.join(folder, name, "running");
+    try {
+      const { owner, group, started } = JSON.parse(NodeFS.readFileSync(record, "utf8"));
+      // Not below 2: signalling group 1 or 0 would reach far more than a check.
+      if (!Number.isInteger(group) || group < 2 || alive(owner)) continue;
+      // A pid is not given out while its group has members, so a leader that started at another
+      // time is someone else's process.
+      const leader = startOf(group);
+      if (leader === "" || leader === started) process.kill(-group, "SIGKILL");
+      NodeFS.rmSync(record, { force: true });
+    } catch {
+      // No check was running there, or nothing of it is left.
+    }
+  }
+}
+
 function runCommand(input: {
+  /** Where the running process group is noted, for a server that does not live to end it. */
+  readonly record: string;
   readonly command: string;
   readonly cwd: string;
   readonly env: Record<string, string>;
@@ -96,6 +130,10 @@ function runCommand(input: {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    if (child.pid !== undefined) {
+      const running = { owner: process.pid, group: child.pid, started: startOf(child.pid) };
+      NodeFS.writeFileSync(input.record, JSON.stringify(running));
+    }
     let output = "";
     let why = "";
     const keep = (chunk: Buffer) => {
@@ -132,6 +170,7 @@ function runCommand(input: {
     child.once("exit", (code, signal) => {
       // Whatever it left running goes now, and with it what still holds its output open.
       killGroup();
+      NodeFS.rmSync(input.record, { force: true });
       const giveUp = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -168,12 +207,32 @@ function makeWritable(folder: string) {
   }
 }
 
+/** The last run of each key, until that run ends. */
+const running = new Map<string, Promise<unknown>>();
+
+/**
+ * One run of a key at a time. A run that was interrupted is still clearing its folder when the step
+ * runs again, and would take the new checkout with it.
+ */
+export function runClean(input: Parameters<typeof checkOut>[0]) {
+  const next = (running.get(input.key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => checkOut(input));
+  running.set(input.key, next);
+  const clear = () => {
+    if (running.get(input.key) === next) running.delete(input.key);
+  };
+  // Both ways, so that a failed run leaves no unhandled rejection here.
+  next.then(clear, clear);
+  return next;
+}
+
 /**
  * Runs `commands` in a clean checkout of `commit`, with a short environment, an empty home folder
  * and ports of its own. Resolves to undefined when all pass, and else says which did not. Safe to
  * run again after being cut off: `key` names the folder, which is cleared first.
  */
-export async function runClean(input: {
+async function checkOut(input: {
   readonly repo: string;
   readonly commit: string;
   readonly key: string;
@@ -192,6 +251,7 @@ export async function runClean(input: {
     await git(input.repo, "worktree", "remove", "--force", "--force", tree).catch(() => {});
     NodeFS.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   };
+  endOrphans(privateFolder());
   await clear();
   try {
     const home = NodePath.join(root, "home");
@@ -215,6 +275,7 @@ export async function runClean(input: {
     for (const command of input.commands) {
       const attempt = () =>
         runCommand({
+          record: NodePath.join(root, "running"),
           command,
           cwd: tree,
           env,

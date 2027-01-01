@@ -1,6 +1,6 @@
 # Overnight tasks
 
-The `overnight` workflow builds up to five small tasks while you are away, one at a time, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It pushes nothing and leaves your other branches alone: you read that branch in the morning and merge it yourself.
+The `overnight` workflow builds up to twelve small tasks while you are away, up to three at once, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It also pushes each combined task's own branch and opens a [pull request](#pull-requests) for it. It merges nothing and leaves your other branches alone: you decide in the morning.
 
 ## This is not a sandbox
 
@@ -11,7 +11,7 @@ The agents and your checks run on the computer that runs the server, under your 
 It stays off until you do all three:
 
 1. Turn on **Settings → Labs → Workflows** ([Workflows](./workflows.md)). Also turn on every deny list group ([Deny list](./deny-list.md)).
-2. Copy [`workflows/overnight.ts` and `workflows/overnight/`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) from Dum-E's repository into `~/.dume/workflows/`.
+2. Nothing to copy: while Workflows is on, Dum-E writes `overnight.ts`, `overnight/`, `tasks.ts` and `rule.ts` into `~/.dume/workflows/` and keeps them up to date. If you change one of them, Dum-E leaves all of them as they are; delete the changed file to get Dum-E's again.
 3. Press **Start** on the question each night. Only an answer given in the app counts. Without one in 12 hours, nothing runs.
 
 It runs on macOS and Linux. On a Mac, keep the computer awake with `caffeinate -s` and keep it plugged in.
@@ -24,7 +24,7 @@ Copy [`skills/dume-overnight/SKILL.md`](https://github.com/prnvtripathi/dum-e/tr
 
 The `tasks` workflow lists GitHub issues with a label, and notes from a folder, and asks you which to take into tonight's plan. It starts no agent and no night.
 
-Copy [`workflows/tasks.ts`](https://github.com/prnvtripathi/dum-e/tree/main/workflows) into `~/.dume/workflows/`, beside `overnight/`, and name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
+Name the sources for a project in [`settings.json`](#settings-for-every-night). Either one can be left out:
 
 ```json
 {
@@ -44,7 +44,7 @@ dume workflow start tasks --key "tasks-$(date +%F)-1" --input '{"project":"/User
 
 Open **Workflows**, read the question, choose **Pick** and give the numbers. Only an answer given in the app counts, and it waits 12 hours. The result holds the items you picked, as they were shown.
 
-- **Issues:** open ones with the label, oldest first, up to 10. The title and description only, no comments. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
+- **Issues:** open ones with the label, oldest first, up to 10. Each is shown with its description and then its comments, of which the oldest are left out when they do not all fit. Up to 1,000 labelled issues are read. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
 - **Notes:** up to 10 `.md` files straight inside the folder, by name. No subfolders, dot-files or links. Nothing is moved or changed. A first line that is a heading becomes the title.
 - **Shown in full or not offered.** Text over 4,000 characters, or holding something like a key, is listed without it and cannot be picked. At most 10 are offered, notes before issues.
 
@@ -52,7 +52,7 @@ A label is not an approval: an issue form can add one by itself, and an author c
 
 ## Write the night's input
 
-Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add), and it cannot be Dum-E's own repository.
+Add the repository to Dum-E as a project first. Git needs your `user.name` and `user.email` there, for the merge commits. It needs a remote (the secret scan asks what a push would add). Dum-E's own repository works too: tasks are built and checked apart from the app you are running, which is never restarted or updated.
 
 ```json
 {
@@ -70,8 +70,16 @@ Add the repository to Dum-E as a project first. Git needs your `user.name` and `
       "title": "Export button",
       "text": "Add a CSV export button to the cart page.",
       "checks": ["pnpm test"],
+      "proof": "screenshot",
       "needs": [1],
       "mayChange": ["package.json"]
+    },
+    {
+      "title": "Try the checkout",
+      "text": "Start the app with `pnpm dev`. Try an empty cart, one item and removing the last one.",
+      "kind": "test",
+      "checks": [],
+      "proof": "screenshot"
     }
   ]
 }
@@ -85,17 +93,22 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 
 | Field            | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builder`        | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
+| `builder`        | The Claude or Codex instance, as named in Settings, and the model. Not Claude Haiku, which asks before each file edit                                                   |
 | `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
 | `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
 | `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
-| `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from the night's branch                                                                      |
+| `kind`           | `test` for a [test task](#test-tasks), which has `"checks": []`                                                                                                         |
+| `proof`          | `screenshot` or `recording`: [proof](#proof) the task must have before it is ready                                                                                      |
+| `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from their work and nothing else                                                             |
 | `mayChange`      | Protected files this task may change, as paths from the repository's root                                                                                               |
 | `base`           | What the tasks start from. The project folder's current commit by default                                                                                               |
 | `remote`         | The remote the secret scan compares against, `origin` by default                                                                                                        |
 | `limits`         | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
 | `threadLinks`    | `false` leaves the build thread's ID off the merge commits                                                                                                              |
+| `pullRequests`   | `false` pushes nothing and opens no pull requests                                                                                                                       |
 | `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
+
+`limits` also takes `points`, 10 by default. No turn starts once a weekly or monthly limit is that many points above where it was when the night began, so one night cannot use up most of a week. Your other use of the account in those hours counts too. `longer` still holds, and 100 turns `points` off. If a limit could not be read at the start, only `longer` applies to it.
 
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
 
@@ -111,7 +124,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
     "model": "gpt-6.1",
     "fallback": { "instanceId": "claudeAgent", "model": "claude-opus-5-6" }
   },
-  "limits": { "nightHours": 6, "session": 70, "longer": 60 },
+  "limits": { "nightHours": 6, "session": 70, "longer": 60, "points": 8 },
   "mayAssume": ["Names of new files and tests", "Wording of error messages"],
   "projects": {
     "/Users/you/code/shop-api": {
@@ -127,7 +140,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
 | Field                 | Meaning                                                                                    | Against the night's input                |
 | --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
 | `builder`, `reviewer` | The models. `fallback` is taken if the first fails its check or quota before you are asked | The input wins, and has no fallback      |
-| `limits`              | `nightHours`, `session` and `longer` only                                                  | The lower number wins                    |
+| `limits`              | `nightHours`, `session`, `longer` and `points`                                             | The lower number wins                    |
 | `setup`, `checks`     | Commands for one project                                                                   | The input's `setup` wins. All checks run |
 | `protect`             | Files or folders protected like the ones [below](#protected-files)                         | `mayChange` can allow a file             |
 | `never`               | Files or folders no task may change                                                        | Nothing can allow it                     |
@@ -142,6 +155,8 @@ The file is read once, before the question, which shows what came of it. A later
 It runs your setup and checks on the unchanged code, confirms both agents may work unattended, reads their quota and tries the secret scan. If any of these fails, the run stops at once with the reason.
 
 A check command ended by a signal from outside, as when the server is shutting down, is run once more before it counts against the task.
+
+If the server crashes during a check, what the check started keeps running until the next check on that computer, which ends it.
 
 The question lists the tasks, their checks and the night's limits, then each task's text in full, as written. A character you would not see, or that reorders text, shows as its code, such as `⟨U+202E⟩`.
 
@@ -161,6 +176,28 @@ Each reviewed task is merged into `overnight/<date>` with a merge commit of its 
 
 Each merge commit ends with `Dume-Thread: workflow:<id>`, which opens the build thread ([commit links](./source-control.md)). The ID says nothing about you, but it is public once you push.
 
+## Tasks at once
+
+Tasks that need nothing of each other are built together, in groups. The next group starts when the whole group is done. How many start depends on the fuller of the two accounts' 5-hour limits: three under 70%, two from 70%. They are merged into the night's branch one at a time, in order.
+
+## Proof
+
+A task with `proof` is not ready on its checks and review alone. After the review passes, an agent of the builder's model runs the app in a fresh worktree and saves screenshots with Dum-E's browser tools, and a recording if asked. The reviewer opens the screenshots and says whether they show the task done. Only files those tools saved in that agent's thread count. A task with none, or with ones the reviewer rejects, is parked.
+
+It shows that something was captured; whether it is right is the reviewer's judgement. The reviewer does not watch the recording, which is for you.
+
+## Test tasks
+
+A task with `"kind": "test"` changes nothing. An agent of the builder's model works through what its `text` asks and reports what works and each bug, and the reviewer's model says whether all of it was covered. There are no checks, commit or pull request, and bugs are left for you or another night. If it has `proof`, a report without those files is parked. A test task may need an earlier one and tests its work; nothing may need a test task.
+
+## Pull requests
+
+Once a task is combined, the night pushes its branch and opens a pull request against the default branch, then waits up to an hour for CI. A task that needs one other is opened against that task's branch. One that needs several is opened against the default branch and shows their commits until they merge.
+
+A failing CI goes back to the builder, within the same two fix rounds. A task whose CI still fails is not listed as ready. If a pull request cannot be opened, the task stays on the night's branch and the result says why.
+
+Pushing runs your repository's CI on code an agent wrote, with whatever that CI can reach. Merging a pull request during the night moves the default branch, which [stops the night](#if-main-moves). To push nothing, set `"pullRequests": false`.
+
 ## If `main` moves
 
 The night notes where the default branch is, here and on the remote, and looks again after every agent turn. If either has moved, even by your own push, the night stops: it says from which commit to which, and combines nothing more. This notices a change and cannot prevent one. If the remote cannot be read, the night goes on, and the result says `main` is not confirmed unchanged.
@@ -171,7 +208,9 @@ A task that changes a path under your `never` is parked whatever `mayChange` say
 
 ## The morning
 
-The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
+The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. Nights before the newest are listed under it as **Earlier nights**, up to five from those three days, and each opens its report. A squash merge counts as merged. If `main` has changed the same lines since, Git cannot tell, and the card does not say.
+
+A night waiting for **Start** can be read and started from its card. **Open report** shows the pull requests in the order to merge them, charts of outcomes, timing, change size and the 5-hour limit, and each task's checks, review findings and [proof](#proof). If Dum-E's Telegram alerts are on, the morning message lists the pull requests too.
 
 The card also shows:
 
@@ -193,7 +232,7 @@ The run's result starts with a summary, then the night's branch and its commit, 
 
 Each task that was built also says how many fix rounds it used.
 
-A 5-hour limit that resets before the night ends is waited out. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
+A 5-hour limit that resets before the night ends is waited out, and the quota caps are read again before the agent goes on. Rename or delete the old `overnight` branches before a second night on the same date. [Stop everything](./stop-everything.md) pauses the night. Cancelling a run lets a check that is already running finish.
 
 ### Merge it
 
@@ -221,4 +260,4 @@ Also drop the tasks that needed it, newest first. The night checked the branch w
 
 ## Try it without cost
 
-In a development copy of Dum-E, add `"trial": true` and use the Replay (dev) agent: `"builder": { "instanceId": "devReplay", "model": "worker" }` and `"reviewer": { "instanceId": "devReplay", "model": "reviewer" }`. Both follow `.dume-worker.json` in the repository instead of thinking. A review's prompt starts with `Review: <title>`, so put the rules for reviews above the rules for builds. A trial lets that agent, and nothing else, past the unattended-work check. All other checks still apply.
+In a development copy of Dum-E, add `"trial": true` and use the Replay (dev) agent: `"builder": { "instanceId": "devReplay", "model": "worker" }` and `"reviewer": { "instanceId": "devReplay", "model": "reviewer" }`. Both follow `.dume-worker.json` in the repository instead of thinking. A review's prompt starts with `Review: <title>`, so put the rules for reviews above the rules for builds. A trial lets that agent, and nothing else, past the unattended-work check. All other checks still apply. A trial pushes nothing and opens no pull requests unless you also set `"pullRequests": true`.

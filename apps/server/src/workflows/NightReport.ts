@@ -4,7 +4,10 @@
 import type {
   NightReport,
   NightReportDecision,
+  NightReportEarlier,
   NightReportTask,
+  WorkflowRun,
+  WorkflowRunDetail,
   WorkflowRunStatus,
   WorkflowStep,
 } from "@dume/contracts/workflow";
@@ -15,18 +18,23 @@ import * as Effect from "effect/Effect";
 
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ProjectNotes from "../project/ProjectNotes.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { readBranch } from "./nightBranch.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** How long an ended night stays on the card. */
 const KEPT_MS = Duration.toMillis(Duration.days(3));
+/** How many nights before the last one are listed, out of how many runs. */
+const EARLIER = 5;
+const RUNS_READ = 12;
 const TITLE_LENGTH = 200;
 const DETAIL_LENGTH = 500;
-/** A night has up to five tasks; a workflow of your own may have more. */
+/** A night has up to twelve tasks; a workflow of your own may have more. */
 const LISTED = 20;
 const NOTES_PER_TASK = 2;
 const NOTE_LENGTH = 200;
-const GIT_TIMEOUT_MS = 5_000;
+const FILES = 16;
+const PATH_LENGTH = 1_000;
+const READINGS = 200;
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -66,6 +74,66 @@ const size = (value: unknown) => {
     : { files, added, removed };
 };
 
+const lines = (values: unknown, of: (value: unknown) => unknown = (value) => value) => {
+  const kept = (list(values) ?? []).slice(0, LISTED).flatMap((value) => line(of(value)) ?? []);
+  return kept.length === 0 ? undefined : kept;
+};
+
+/** The files a browser tool saved, or nothing when none can be read. */
+function proofOf(value: unknown): NightReportTask["proof"] {
+  const found = fields(value);
+  const threadId = string(found?.threadId);
+  const files = (list(found?.files) ?? []).slice(0, FILES).flatMap((value) => {
+    const file = fields(value);
+    const path = string(file?.path);
+    const kind = string(file?.kind);
+    return path === undefined ||
+      path.length > PATH_LENGTH ||
+      (kind !== "screenshot" && kind !== "recording")
+      ? []
+      : [{ kind: kind as "screenshot" | "recording", path }];
+  });
+  if (threadId === undefined || files.length === 0) return undefined;
+  const note = line(found?.note);
+  return { threadId, files, ...(note === undefined ? {} : { note }) };
+}
+
+const testsOf = (value: unknown): NightReportTask["tests"] => {
+  const items = (list(value) ?? []).slice(0, LISTED).flatMap((value) => {
+    const item = fields(value);
+    const what = line(item?.what);
+    const detail = line(item?.detail);
+    return what === undefined || typeof item?.ok !== "boolean"
+      ? []
+      : [{ what, ok: item.ok, ...(detail === undefined ? {} : { detail }) }];
+  });
+  return items.length === 0 ? undefined : items;
+};
+
+const timeOf = (value: unknown) => {
+  const of = fields(value);
+  const from = count(of?.from);
+  const to = count(of?.to);
+  return from === undefined || to === undefined || to < from ? undefined : { from, to };
+};
+
+/** What the steps that asked for a turn read of each account, oldest first. */
+const usageOf = (steps: ReadonlyArray<WorkflowStep>): NightReport["usage"] => {
+  const readings = steps
+    .flatMap((step) => {
+      const value = stepValue(step);
+      const account = line(value?.account, TITLE_LENGTH);
+      const at = count(value?.now);
+      const percent = value?.session;
+      return account === undefined || at === undefined || typeof percent !== "number"
+        ? []
+        : [{ account, at, percent }];
+    })
+    .toSorted((left, right) => left.at - right.at)
+    .slice(-READINGS);
+  return readings.length === 0 ? undefined : readings;
+};
+
 const task = (input: {
   readonly number?: number | undefined;
   readonly title?: unknown;
@@ -74,16 +142,28 @@ const task = (input: {
   readonly rounds?: number | undefined;
   readonly openFindings?: number | undefined;
   readonly size?: NightReportTask["size"];
+  readonly pullRequest?: NightReportTask["pullRequest"];
+  readonly checks?: NightReportTask["checks"];
+  readonly findings?: NightReportTask["findings"];
+  readonly proof?: NightReportTask["proof"];
+  readonly tests?: NightReportTask["tests"];
+  readonly time?: NightReportTask["time"];
 }): NightReportTask => {
   const threadId = string(input.threadId);
   return {
     title: line(input.title, TITLE_LENGTH) ?? "",
     ...(input.number === undefined ? {} : { number: input.number }),
     ...(input.detail === undefined ? {} : { detail: input.detail }),
+    ...(input.pullRequest === undefined ? {} : { pullRequest: input.pullRequest }),
     ...(threadId === undefined || threadId.length > TITLE_LENGTH ? {} : { threadId }),
     ...(input.rounds === undefined ? {} : { rounds: input.rounds }),
     ...(input.openFindings === undefined ? {} : { openFindings: input.openFindings }),
     ...(input.size === undefined ? {} : { size: input.size }),
+    ...(input.checks === undefined ? {} : { checks: input.checks }),
+    ...(input.findings === undefined ? {} : { findings: input.findings }),
+    ...(input.proof === undefined ? {} : { proof: input.proof }),
+    ...(input.tests === undefined ? {} : { tests: input.tests }),
+    ...(input.time === undefined ? {} : { time: input.time }),
   };
 };
 
@@ -144,6 +224,7 @@ const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>
     ...grouped.decisions.map((decision) => decision.task),
     ...grouped.ready,
     ...grouped.failed,
+    ...grouped.tested,
     ...grouped.didNotRun,
     ...grouped.unknown,
   ].flatMap((task) => (task?.threadId === undefined ? [] : [task.threadId]));
@@ -162,16 +243,29 @@ const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>
     ),
     ready: grouped.ready.map(noted),
     failed: grouped.failed.map(noted),
+    tested: grouped.tested.map(noted),
     didNotRun: grouped.didNotRun.map(noted),
     unknown: grouped.unknown.map(noted),
   };
 });
+
+function pullRequest(value: unknown): NightReportTask["pullRequest"] {
+  const found = fields(value);
+  const url = string(found?.url);
+  const ci = string(found?.ci);
+  // The page links to it, so nothing but a web address gets there.
+  if (url === undefined || !url.startsWith("https://")) return undefined;
+  return ci === "passing" || ci === "failing" || ci === "pending" || ci === "none"
+    ? { url, ci }
+    : undefined;
+}
 
 /** The tasks of a finished night, by what each asks of you. */
 function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>) {
   const decisions: Array<NightReportDecision> = [];
   const ready: Array<NightReportTask> = [];
   const failed: Array<NightReportTask> = [];
+  const tested: Array<NightReportTask> = [];
   const didNotRun: Array<NightReportTask> = [];
   const unknown: Array<NightReportTask> = [];
   for (const [index, value] of outcomes.slice(0, LISTED).entries()) {
@@ -182,48 +276,69 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
     const about = {
       number,
       title: outcome.title ?? fields(planned[(number ?? index + 1) - 1])?.title,
+      checks: lines(fields(planned[(number ?? index + 1) - 1])?.checks),
+      findings: lines(outcome.findings, (finding) => {
+        const of = fields(finding);
+        const problem = string(of?.problem);
+        const file = string(of?.file);
+        return problem === undefined || file === undefined ? problem : `${file}: ${problem}`;
+      }),
+      proof: proofOf(outcome.proof),
+      tests: testsOf(outcome.tests),
+      time: timeOf(outcome.time),
       threadId: outcome.threadId,
       rounds: count(outcome.rounds),
       openFindings: list(outcome.findings)?.length,
       size: size(outcome.size),
+      pullRequest: pullRequest(outcome.pr),
     };
-    // Older nights say that a task has a question only at the start of its reason.
-    const question = reason?.match(/^(blocked|tests_look_wrong): /);
-    if (status === "parked" && (outcome.asked === true || question)) {
+    // 1.1.0 nights say `asked: true`, with what kind of question at the start of the reason.
+    const old = reason?.match(/^(blocked|tests_look_wrong): /);
+    const asked =
+      string(outcome.asked) ?? old?.[1] ?? (outcome.asked === true ? "blocked" : undefined);
+    if (status === "parked" && asked !== undefined) {
       decisions.push({
-        kind: question?.[1] === "tests_look_wrong" ? "wrong_test" : "task",
-        task: task({ ...about, detail: line(reason?.slice(question?.[0].length ?? 0)) }),
+        kind: asked === "tests_look_wrong" ? "wrong_test" : "task",
+        task: task({ ...about, detail: line(reason?.slice(old?.[0].length ?? 0)) }),
       });
       continue;
     }
-    const entry = task({ ...about, detail: firstLine(reason) });
-    if (status === "combined") ready.push(entry);
+    const entry = task({ ...about, detail: firstLine(reason ?? string(outcome.prNote)) });
+    // A task whose CI fails is never ready, though its work is on the night's branch.
+    if (status === "combined" && about.pullRequest?.ci !== "failing") ready.push(entry);
+    else if (status === "combined") failed.push(entry);
     else if (status === "parked") failed.push(entry);
+    else if (status === "tested") tested.push(entry);
     else if (status === "skipped" || status === "not_run") didNotRun.push(entry);
     else unknown.push(entry);
   }
-  return { decisions, ready: ready.toSorted(reviewFirst), failed, didNotRun, unknown };
+  return { decisions, ready: ready.toSorted(reviewFirst), failed, tested, didNotRun, unknown };
 }
 
-const TASK_STEP =
-  /^(?:gate|build|built|main|main-review|fix|check|review-gate|review|reviewed|merge|move)-(\d+)(?:-|$)/;
-
-/** The task of the step started last. */
+/**
+ * The task of the step started last, and its first thread, which builds it. A step's value says its
+ * task, and the step it makes room for: the names are the workflow file's own. Without that step
+ * there is no thread, since the tasks beside it have theirs too.
+ */
 function currentTask(steps: ReadonlyArray<WorkflowStep>, planned: ReadonlyArray<unknown>) {
   let number: number | undefined;
-  let started = "";
+  let latest = "";
   for (const step of steps) {
-    const found = step.name.match(TASK_STEP)?.[1];
-    if (found !== undefined && step.startedAt >= started) {
-      started = step.startedAt;
-      number = Number(found);
-    }
+    const of = count(stepValue(step)?.task);
+    if (of === undefined || step.startedAt < latest) continue;
+    latest = step.startedAt;
+    number = of;
   }
   if (number === undefined) return undefined;
+  const threads = new Map(steps.map((step) => [step.name, step.threadId]));
+  const [threadId] = steps
+    .filter((step) => count(stepValue(step)?.task) === number)
+    .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt))
+    .flatMap((step) => threads.get(string(stepValue(step)?.turn) ?? "") ?? []);
   const about = task({
     number,
     title: fields(planned[number - 1])?.title,
-    threadId: steps.find((step) => step.name === `build-${number}`)?.threadId,
+    threadId,
   });
   return { task: about, ...(planned.length === 0 ? {} : { total: planned.length }) };
 }
@@ -242,85 +357,26 @@ const stateOf = (status: WorkflowRunStatus): NightReport["state"] => {
   }
 };
 
-/**
- * Where the night's branch is and whether its commit reached the default branch, here or in what
- * was last fetched. It only reads: nothing is fetched and no ref moves, and a folder that is gone
- * or is no repository answers `unknown`.
- */
-const readBranch = Effect.fnUntraced(function* (input: {
-  readonly cwd: string | undefined;
-  readonly branch: string;
-  readonly commit: string;
-  readonly main: string | undefined;
-  readonly remote: string;
-}) {
-  const name = line(input.branch, TITLE_LENGTH) ?? "";
-  const { cwd, commit } = input;
-  if (cwd === undefined || !/^[0-9a-f]{40,64}$/.test(commit)) {
-    return { name, at: "unknown" as const };
-  }
-  const process = yield* VcsProcess.VcsProcess;
-  const git = (...args: ReadonlyArray<string>) =>
-    process
-      .run({
-        operation: "NightReport.readBranch",
-        command: "git",
-        args: [
-          "--no-replace-objects",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "core.fsmonitor=false",
-          ...args,
-        ],
-        cwd,
-        // A partial clone would otherwise fetch a commit it does not hold.
-        env: { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-        allowNonZeroExit: true,
-        timeoutMs: GIT_TIMEOUT_MS,
-        maxOutputBytes: 1_024,
-      })
-      .pipe(Effect.orElseSucceed(() => undefined));
-  const tip = yield* git(
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    "--end-of-options",
-    `refs/heads/${input.branch}^{commit}`,
-  );
-  const at =
-    tip?.exitCode === 0
-      ? tip.stdout.trim() === commit
-        ? ("there" as const)
-        : ("changed" as const)
-      : tip?.exitCode === 1
-        ? ("gone" as const)
-        : ("unknown" as const);
-  let merged: boolean | undefined;
-  const refs =
-    tip === undefined || input.main === undefined
-      ? []
-      : [`refs/heads/${input.main}`, `refs/remotes/${input.remote}/${input.main}`];
-  for (const ref of refs) {
-    // 0 is yes and 1 is no; anything else is a ref or commit that is not there.
-    const found = yield* git("merge-base", "--is-ancestor", commit, ref);
-    if (found?.exitCode === 0) merged = true;
-    else if (found?.exitCode === 1) merged ??= false;
-  }
-  return { name, at, ...(merged === undefined ? {} : { merged }) };
-});
-
-const read = Effect.fnUntraced(function* () {
-  const workflows = yield* Workflows.Workflows;
-  const [newest] = yield* workflows.list({ workflow: "overnight", limit: 1 });
-  if (newest === undefined) return null;
-  const now = yield* Clock.currentTimeMillis;
-  if (newest.endedAt !== null && now - Date.parse(newest.endedAt) > KEPT_MS) return null;
-  const { run, steps, questions } = yield* workflows.get(newest.runId);
-
-  const prepared = stepValue(steps.find((step) => step.name === "prepare"));
+const stored = (steps: ReadonlyArray<WorkflowStep>) => {
+  // What was approved, or why it was refused.
+  const prepared = steps
+    .map(stepValue)
+    .find((value) => fields(value?.night) !== undefined || value?.ok === false);
   const night = fields(prepared?.night);
-  const planned = list(night?.tasks) ?? [];
+  return {
+    prepared,
+    night,
+    planned: list(night?.tasks) ?? [],
+    projectPath: string(night?.project) ?? string(prepared?.project),
+  };
+};
+
+const reportOf = Effect.fnUntraced(function* ({
+  run,
+  steps,
+  questions = [],
+}: Pick<WorkflowRunDetail, "run" | "steps" | "questions">) {
+  const { prepared, night, planned, projectPath } = stored(steps);
   const result = fields(run.result);
   const outcomes = list(result?.tasks);
   const grouped = yield* withNotes(group(outcomes ?? [], planned));
@@ -352,10 +408,7 @@ const read = Effect.fnUntraced(function* () {
   const moved =
     main?.unchanged === "moved"
       ? (line(main.detail) ?? "")
-      : steps
-          .filter((step) => /^(?:main|move)-/.test(step.name))
-          .map((step) => line(stepValue(step)?.moved))
-          .find((text) => text !== undefined);
+      : steps.map((step) => line(stepValue(step)?.moved)).find((text) => text !== undefined);
   if (moved !== undefined) add("main_moved", moved || undefined);
   for (const question of questions) {
     add(
@@ -364,7 +417,6 @@ const read = Effect.fnUntraced(function* () {
     );
   }
 
-  const projectPath = string(night?.project) ?? string(prepared?.project);
   const trial = result?.trial ?? night?.trial;
   const reason =
     state === "stopped" || state === "cancelled" ? line(run.detail ?? prepared?.reason) : undefined;
@@ -374,7 +426,14 @@ const read = Effect.fnUntraced(function* () {
   const commit = string(result?.commit);
   const written = line(result?.written, 400);
   const used = usedOf(result?.used);
+  const asking = questions.find((question) => question.name.startsWith("start-"));
+  const body = string(fields(fields(asking?.request)?.data)?.body);
+  const usage = usageOf(steps);
   const report: NightReport = {
+    ...(usage === undefined ? {} : { usage }),
+    ...(ended || asking === undefined || body === undefined
+      ? {}
+      : { start: { name: asking.name, body } }),
     ...(written === undefined ? {} : { written }),
     ...(used === undefined ? {} : { used }),
     runId: run.runId,
@@ -390,6 +449,7 @@ const read = Effect.fnUntraced(function* () {
       : {
           branch: yield* readBranch({
             cwd: projectPath,
+            name: line(branch, TITLE_LENGTH) ?? "",
             branch,
             commit,
             main: string(main?.branch),
@@ -404,15 +464,72 @@ const read = Effect.fnUntraced(function* () {
     needsDecision: [...decisions, ...grouped.decisions],
     ready: grouped.ready,
     failed: grouped.failed,
+    ...(grouped.tested.length === 0 ? {} : { tested: grouped.tested }),
     didNotRun: grouped.didNotRun,
     unknown: grouped.unknown,
   };
   return report;
 });
 
-/** The last night on this server, or null when there is none to show. */
-export const latest = Effect.fn("NightReport.latest")(function* () {
-  return yield* read().pipe(
+/** A night as one line, or nothing when it never got to a result that can be read. */
+const earlierOf = Effect.fnUntraced(function* (runId: string) {
+  const { run, steps } = yield* (yield* Workflows.Workflows).get(runId);
+  const result = fields(run.result);
+  const outcomes = list(result?.tasks);
+  if (run.endedAt === null || outcomes === undefined) return [];
+  const { night, planned, projectPath } = stored(steps);
+  const { ready, decisions } = group(outcomes, planned);
+  const trial = result?.trial ?? night?.trial;
+  const earlier: NightReportEarlier = {
+    runId,
+    endedAt: run.endedAt,
+    ...(projectPath === undefined ? {} : { projectPath }),
+    ...(typeof trial === "boolean" ? { trial } : {}),
+    ready: ready.length,
+    needsDecision: decisions.length + (fields(result?.main)?.unchanged === "moved" ? 1 : 0),
+  };
+  return [earlier];
+});
+
+/** The newest nights, real ones before trials when there are too many, in their own order. */
+const fewest = (nights: ReadonlyArray<NightReportEarlier>) => {
+  const kept = new Set(
+    nights
+      .toSorted((a, b) => Number(a.trial === true) - Number(b.trial === true))
+      .slice(0, EARLIER),
+  );
+  return nights.filter((night) => kept.has(night));
+};
+
+const read = Effect.fnUntraced(function* (runId: string | undefined) {
+  const workflows = yield* Workflows.Workflows;
+  const now = yield* Clock.currentTimeMillis;
+  const kept = (run: WorkflowRun) =>
+    run.endedAt === null || now - Date.parse(run.endedAt) <= KEPT_MS;
+  if (runId !== undefined) {
+    const found = yield* workflows.get(runId);
+    return found.run.workflow === "overnight" && kept(found.run) ? yield* reportOf(found) : null;
+  }
+  const runs = yield* workflows.list({ workflow: "overnight", limit: RUNS_READ });
+  const [newest, ...others] = runs;
+  if (newest === undefined || !kept(newest)) return null;
+  const report = yield* reportOf(yield* workflows.get(newest.runId));
+  // The list shortens results, so each night is read whole. One that cannot be is left out.
+  const earlier = fewest(
+    (yield* Effect.forEach(others.filter(kept), (run) =>
+      earlierOf(run.runId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("An earlier night could not be read", cause).pipe(Effect.as([])),
+        ),
+      ),
+    )).flat(),
+  );
+  return earlier.length === 0 ? report : { ...report, earlier };
+});
+
+/** The last night on this server, or the one asked for. Null when there is none to show. */
+export const latest = Effect.fn("NightReport.latest")(function* (runId?: string) {
+  return yield* read(runId).pipe(
     // Workflows that are off, or a run that cannot be read, mean no card and no broken page.
     Effect.catch((error) => Effect.logDebug("No night report", error).pipe(Effect.as(null))),
     Effect.catchDefect((defect) =>

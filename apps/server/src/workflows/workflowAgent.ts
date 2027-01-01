@@ -84,7 +84,8 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly quiet?: Duration.Input;
   /**
    * How often the step waits out a usage limit that resets within 6 hours and then continues the
-   * same thread. 3 for `agent`, 0 for `agent.try`. The wait does not count against `timeout`.
+   * same thread. 3 for `agent`, 0 for `agent.try`. The wait counts against `timeout`, and a reset after it is
+   * not waited out.
    */
   readonly limitWaits?: number;
 }
@@ -262,7 +263,14 @@ const NOTHING_FITS = WorkflowStore.jsonText({ not: {} });
 // A result journaled when the wait for a turn still ran inside its activity, which kept the
 // engine from stopping, and every workflow call with it, until the turn ended.
 const Opened = Schema.Union([AgentResult, Schema.Struct({ ending: Schema.Literal("watching") })]);
-const LimitWait = Schema.NullOr(Schema.Struct({ from: Schema.Number, until: Schema.Number }));
+const LimitWait = Schema.NullOr(
+  Schema.Struct({
+    from: Schema.Number,
+    until: Schema.Number,
+    /** It counts against the timeout. A wait saved by 1.1.0 does not say so, and is added to it. */
+    counted: Schema.optionalKey(Schema.Literal(true)),
+  }),
+);
 const decodeTurnEnd = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnEnd));
 const encodeWatch = Schema.encodeEffect(Schema.toCodecJson(TurnWatch));
 
@@ -567,8 +575,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             ...(result.resetAt === undefined ? {} : { resetAt: result.resetAt }),
           };
         }
+        const timeUp =
+          timeoutMs === undefined || startedAt === undefined ? Infinity : startedAt + timeoutMs;
+        const resetAt = result.resetAt === undefined ? Number.NaN : Date.parse(result.resetAt);
+        const tooLate = resetAt + AFTER_RESET >= timeUp;
         if (result.resetAt !== undefined && waits < limitWaits) {
-          const resetAt = Date.parse(result.resetAt);
           const limited = turn;
           const at = `agent/${name}/${round}/limit/${waits + 1}`;
           const wait = yield* journaled(
@@ -580,13 +591,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               const from = yield* Clock.currentTimeMillis;
               if (!(resetAt - from <= MAX_LIMIT_WAIT)) return null;
               const until = resetAt + AFTER_RESET;
-              if (deadline !== undefined && until >= deadline) return null;
+              if (tooLate || (deadline !== undefined && until >= deadline)) return null;
               const continuesAt = DateTime.formatIso(DateTime.makeUnsafe(until));
               yield* agents.holdForLimit(limited, continuesAt);
               const note = `waiting for a usage limit, continues at ${continuesAt} (wait ${waits + 1} of ${limitWaits})`;
               yield* run.store.stepDetail(run.runId, name, note);
               yield* run.store.runStatus(run.runId, "waiting", `agent ${name}: ${note}`);
-              return { from, until };
+              return { from, until, counted: true as const };
             }),
           );
           if (wait !== null) {
@@ -609,9 +620,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               }),
               next,
             );
-            // The wait is not the agent's time.
-            if (startedAt !== undefined) startedAt += wait.until - wait.from + placeMs;
-            waitedMs += wait.until - wait.from + placeMs;
+            const slept = wait.until - wait.from;
+            if (startedAt !== undefined) {
+              startedAt += placeMs + (wait.counted === true ? 0 : slept);
+            }
+            waitedMs += slept + placeMs;
             limit = {};
             if (continued.failed !== undefined) {
               problem = `the thread could not be continued after its usage limit: ${continued.failed}`;
@@ -625,6 +638,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         died = result.ending === "failed";
         conclusive = result.usageLimited === true || result.refused === true;
         problem = `the agent's turn was ${stopped ? "stopped" : "cut short"}: ${result.detail}`;
+        if (limit.usageLimited === true && waits < limitWaits && tooLate) {
+          problem += `. It resets at ${result.resetAt}, after the step's timeout`;
+        }
         break;
       }
       if (decodeOutput === undefined) {

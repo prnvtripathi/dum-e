@@ -237,8 +237,43 @@ export const NightReportTask = Schema.Struct({
   size: Schema.optionalKey(
     Schema.Struct({ files: Schema.Int, added: Schema.Int, removed: Schema.Int }),
   ),
+  /** The task's pull request, and what its CI said last. */
+  pullRequest: Schema.optionalKey(
+    Schema.Struct({
+      url: Schema.String,
+      ci: Schema.Literals(["passing", "failing", "pending", "none"]),
+    }),
+  ),
   /** What the task's build thread noted, newest first. */
   notes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The commands that had to pass. */
+  checks: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the last review found, one line each. */
+  findings: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Screenshots and recordings of it running, on the server the report is from. */
+  proof: Schema.optionalKey(
+    Schema.Struct({
+      threadId: Schema.String,
+      files: Schema.Array(
+        Schema.Struct({ kind: Schema.Literals(["screenshot", "recording"]), path: Schema.String }),
+      ),
+      /** What the agent that ran it says the files show. */
+      note: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** What a test task tried. */
+  tests: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        what: Schema.String,
+        ok: Schema.Boolean,
+        /** How to see a bug. */
+        detail: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  /** When it ran, in epoch milliseconds. */
+  time: Schema.optionalKey(Schema.Struct({ from: Schema.Number, to: Schema.Number })),
 });
 export type NightReportTask = typeof NightReportTask.Type;
 
@@ -248,6 +283,17 @@ export const NightReportDecision = Schema.Struct({
   task: Schema.optionalKey(NightReportTask),
 });
 export type NightReportDecision = typeof NightReportDecision.Type;
+
+/** A night before the one shown, in a line. Its report is asked for by its run. */
+export const NightReportEarlier = Schema.Struct({
+  runId: Schema.String,
+  endedAt: Schema.String,
+  projectPath: Schema.optionalKey(Schema.String),
+  trial: Schema.optionalKey(Schema.Boolean),
+  ready: Schema.Int,
+  needsDecision: Schema.Int,
+});
+export type NightReportEarlier = typeof NightReportEarlier.Type;
 
 /** The last night of one server, already grouped and ordered. */
 export const NightReport = Schema.Struct({
@@ -290,11 +336,21 @@ export const NightReport = Schema.Struct({
   /** In the order to review them. */
   ready: Schema.Array(NightReportTask),
   failed: Schema.Array(NightReportTask),
+  /** Test tasks that were covered, bugs and all. */
+  tested: Schema.optionalKey(Schema.Array(NightReportTask)),
   didNotRun: Schema.Array(NightReportTask),
   /** Tasks whose status this version does not know. */
   unknown: Schema.Array(NightReportTask),
   /** A model's line about the night, as plain text. */
   written: Schema.optionalKey(Schema.String),
+  /** Readings of each account's 5-hour window through the night, oldest first. */
+  usage: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ account: Schema.String, at: Schema.Number, percent: Schema.Number }),
+    ),
+  ),
+  /** The question a night waits on before it runs: its name and its Markdown. */
+  start: Schema.optionalKey(Schema.Struct({ name: Schema.String, body: Schema.String })),
   /** What the night's threads used. */
   used: Schema.optionalKey(
     Schema.Struct({
@@ -321,10 +377,15 @@ export const NightReport = Schema.Struct({
       ),
     }),
   ),
+  /** Nights before this one that are still kept, newest first. Absent when there are none. */
+  earlier: Schema.optionalKey(Schema.Array(NightReportEarlier)),
 });
 export type NightReport = typeof NightReport.Type;
 
-export const WorkflowNightReportInput = Schema.Struct({});
+export const WorkflowNightReportInput = Schema.Struct({
+  /** One of the `earlier` nights. The last one when left out. */
+  runId: Schema.optionalKey(Schema.String),
+});
 export const WorkflowNightReportResult = Schema.Struct({ night: Schema.NullOr(NightReport) });
 export type WorkflowNightReportResult = typeof WorkflowNightReportResult.Type;
 

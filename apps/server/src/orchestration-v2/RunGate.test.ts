@@ -45,6 +45,26 @@ it.layer(SqlitePersistence.layerMemory)("RunGate", (it) => {
     }),
   );
 
+  it.effect("saves what came with a stop together with it, or with one already in force", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const gate = yield* restarted;
+      yield* sql`CREATE TABLE asked (id INTEGER)`;
+      const saved = sql`SELECT stopped_by FROM run_stop`;
+      const broken = yield* gate
+        .stop("Telegram", sql`INSERT INTO nowhere VALUES (1)`)
+        .pipe(Effect.flip);
+      assert.include(broken.message, "could not be saved");
+      assert.lengthOf(yield* saved, 0);
+      yield* gate.release;
+      yield* gate.stop("Telegram", sql`INSERT INTO asked VALUES (1)`);
+      yield* gate.stop("Telegram", sql`INSERT INTO asked VALUES (2)`);
+      assert.lengthOf(yield* saved, 1);
+      assert.lengthOf(yield* sql`SELECT * FROM asked`, 2);
+      yield* gate.release;
+    }),
+  );
+
   it.effect("runs stop hooks before the stop returns, and counts the stops", () =>
     Effect.gen(function* () {
       const gate = yield* restarted;

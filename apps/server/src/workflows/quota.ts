@@ -26,6 +26,20 @@ export interface QuotaOptions {
   readonly session: number;
   /** Cap on weekly and monthly limits, in percent used. */
   readonly longer: number;
+  /**
+   * Also cap each weekly and monthly limit at `points` above where it was at the start, in percent
+   * used. A limit without a start reading goes by `longer` alone.
+   */
+  readonly night?:
+    | {
+        readonly points: number;
+        readonly start: ReadonlyArray<{
+          readonly window: string;
+          readonly percent: number;
+          readonly resetsAt?: string | undefined;
+        }>;
+      }
+    | undefined;
   /** Pass the free Replay (dev) agent, which has no limits. It passes no real provider. */
   readonly allowUnmetered?: boolean | undefined;
 }
@@ -62,6 +76,24 @@ const no = (reason: string, resetsAt?: string): QuotaResult => ({
   reason,
   ...(resetsAt === undefined ? {} : { resetsAt }),
 });
+
+/** Providers report one reset a little differently each time, so only a later one is a new one. */
+const SAME_RESET_MS = 60 * 60_000;
+/** They also round and correct a percent, so a smaller drop than this is no new start. */
+const SAME_PERCENT = 2;
+
+/** The percent a limit's use since the start is counted from: 0 once it has started again. */
+const startOf = (window: ServerProviderUsageWindow, night: QuotaOptions["night"]) => {
+  if (window.kind !== "weekly" && window.kind !== "monthly") return undefined;
+  const start = night?.start.find((each) => each.window === window.id);
+  if (start === undefined) return undefined;
+  const reset =
+    start.percent - window.usedPercent > SAME_PERCENT ||
+    (start.resetsAt !== undefined &&
+      window.resetsAt !== undefined &&
+      Date.parse(window.resetsAt) - Date.parse(start.resetsAt) > SAME_RESET_MS);
+  return reset ? 0 : start.percent;
+};
 
 const judge = (
   provider: ServerProvider,
@@ -102,15 +134,21 @@ const judge = (
       : window.kind === "other"
         ? Math.min(options.session, options.longer)
         : options.longer;
-  const over = windows.filter((window) => window.usedPercent >= capOf(window));
+  /** Why `window` has no room, if it has none. */
+  const full = (window: ServerProviderUsageWindow) => {
+    if (window.usedPercent >= capOf(window)) {
+      return `${name}'s ${window.label} is at ${window.usedPercent}%, and the cap is ${capOf(window)}%.`;
+    }
+    const from = startOf(window, options.night);
+    const points = options.night?.points ?? Infinity;
+    return from !== undefined && window.usedPercent >= from + points
+      ? `${name}'s ${window.label} used ${Math.round(window.usedPercent - from)} points since the night began, and the cap is ${points}.`
+      : undefined;
+  };
+  const over = windows.filter((window) => full(window) !== undefined);
   if (over.length === 0) return { ok: true, windows };
   return no(
-    over
-      .map(
-        (window) =>
-          `${name}'s ${window.label} is at ${window.usedPercent}%, and the cap is ${capOf(window)}%.`,
-      )
-      .join(" "),
+    over.map(full).join(" "),
     // One of them without a time means nobody knows when there is room again.
     over.every((window) => window.resetsAt !== undefined)
       ? over
@@ -215,6 +253,7 @@ export const quota = {
         "model",
         "session",
         "longer",
+        "night",
         "allowUnmetered",
       ]);
       for (const key of ["instanceId", "model"] as const) {
@@ -227,6 +266,10 @@ export const quota = {
         if (!(typeof cap === "number" && cap >= 0 && cap <= 100)) {
           throw new Error(`quota.check's \`${key}\` is a percent from 0 to 100, not ${cap}.`);
         }
+      }
+      const { night } = options;
+      if (night !== undefined && !(night.points > 0 && Array.isArray(night.start))) {
+        throw new Error("quota.check's `night` needs `points` above 0 and a `start` list.");
       }
       return service.check(options);
     }),

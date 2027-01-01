@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProjectPathForComparison } from "@dume/client-runtime/state/projects";
 import type { EnvironmentId, ThreadId } from "@dume/contracts/baseSchemas";
-import type { NightReport, NightReportDecision, NightReportTask } from "@dume/contracts/workflow";
+import type {
+  NightReport,
+  NightReportDecision,
+  NightReportEarlier,
+  NightReportTask,
+} from "@dume/contracts/workflow";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, type ReactNode } from "react";
@@ -13,6 +18,7 @@ import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { EarlierNight, ReportDialog, StartDialog } from "./NightReportDetail";
 
 const LINK =
   "rounded-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -68,21 +74,56 @@ function NightReportQuery({
   const night = query.data?.night;
   if (!night) return null;
   // A night that never stored its project cannot be told apart, so it is shown under each.
-  if (
-    projectPath !== undefined &&
-    night.projectPath !== undefined &&
-    normalizeProjectPathForComparison(night.projectPath) !==
-      normalizeProjectPathForComparison(projectPath)
-  ) {
-    return null;
-  }
-  return <NightCard environmentId={environmentId} night={night} machine={machine} />;
+  const belongs = (ran: { readonly projectPath?: string }) =>
+    projectPath === undefined ||
+    ran.projectPath === undefined ||
+    normalizeProjectPathForComparison(ran.projectPath) ===
+      normalizeProjectPathForComparison(projectPath);
+  const earlier = night.earlier?.filter(belongs) ?? [];
+  return (
+    <>
+      {belongs(night) ? (
+        <NightCard
+          environmentId={environmentId}
+          night={night}
+          machine={machine}
+          onAnswered={query.refresh}
+        />
+      ) : null}
+      {earlier.length > 0 ? (
+        <EarlierNights environmentId={environmentId} nights={earlier} machine={machine} />
+      ) : null}
+    </>
+  );
+}
+
+function EarlierNights(props: {
+  environmentId: EnvironmentId;
+  nights: ReadonlyArray<NightReportEarlier>;
+  machine: string | undefined;
+}) {
+  return (
+    <section className="flex min-w-0 flex-col gap-1 px-3 text-sm">
+      <h2 className="font-medium text-xs">
+        <T>Earlier nights</T>
+        {props.machine ? <span className="text-muted-foreground"> · {props.machine}</span> : null}
+      </h2>
+      <ul className="flex min-w-0 flex-col gap-1 text-muted-foreground">
+        {props.nights.map((night) => (
+          <li key={night.runId} className="min-w-0">
+            <EarlierNight environmentId={props.environmentId} night={night} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function NightCard(props: {
   environmentId: EnvironmentId;
   night: NightReport;
   machine: string | undefined;
+  onAnswered: () => void;
 }) {
   const gt = useGT();
   const { night, environmentId } = props;
@@ -142,12 +183,28 @@ function NightCard(props: {
       <Group title={gt`Failed`} count={night.failed.length}>
         {rows(night.failed)}
       </Group>
+      <Group title={gt`Tested`} count={night.tested?.length ?? 0}>
+        {rows(night.tested ?? [])}
+      </Group>
       <Group title={gt`Did not run`} count={night.didNotRun.length}>
         {rows(night.didNotRun)}
       </Group>
       <Group title={gt`Status unknown`} count={night.unknown.length}>
         {rows(night.unknown)}
       </Group>
+      {night.start ? (
+        <StartDialog
+          environmentId={environmentId}
+          runId={night.runId}
+          start={night.start}
+          onAnswered={props.onAnswered}
+        />
+      ) : null}
+      {night.ready.length + night.failed.length + night.didNotRun.length > 0 ||
+      night.tested !== undefined ||
+      night.needsDecision.some((decision) => decision.task !== undefined) ? (
+        <ReportDialog environmentId={environmentId} night={night} />
+      ) : null}
     </section>
   );
 }
@@ -349,6 +406,7 @@ function TaskRow(props: {
       : null,
     props.reviewFirst && (findings > 0 || rounds > 0) ? gt`review first` : null,
     findings > 0 ? gt`open findings: ${findings}` : null,
+    task.tests ? gt`bugs found: ${task.tests.filter((test) => !test.ok).length}` : null,
     rounds > 0 ? gt`fix rounds: ${rounds}` : null,
   ].filter(Boolean);
   const title = task.title || gt`Untitled task`;
@@ -378,6 +436,23 @@ function TaskRow(props: {
       </p>
       {extra.length > 0 ? (
         <p className="text-muted-foreground text-xs">{extra.join(" · ")}</p>
+      ) : null}
+      {task.pullRequest ? (
+        <p className="text-muted-foreground text-xs">
+          <a href={task.pullRequest.url} target="_blank" rel="noreferrer" className={LINK}>
+            <T>Pull request</T>
+          </a>
+          {" · "}
+          {task.pullRequest.ci === "passing" ? (
+            <T>CI passes</T>
+          ) : task.pullRequest.ci === "failing" ? (
+            <T>CI fails</T>
+          ) : task.pullRequest.ci === "pending" ? (
+            <T>CI still running</T>
+          ) : (
+            <T>No CI</T>
+          )}
+        </p>
       ) : null}
       {task.detail ? (
         <p className="line-clamp-2 break-words text-muted-foreground" dir="auto">

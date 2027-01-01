@@ -33,6 +33,19 @@ const readServerAssets = () =>
       ]),
   );
 
+// Dum-E's own workflow files, which the server writes into the workflows folder.
+const workflowsDir = NodePath.join(import.meta.dirname, "../../workflows");
+const readWorkflowFiles = () =>
+  Object.fromEntries(
+    NodeFS.globSync("**/*.ts", { cwd: workflowsDir })
+      .filter((file) => !file.endsWith(".d.ts"))
+      .sort()
+      .map((file) => [
+        file.replaceAll("\\", "/"),
+        NodeFS.readFileSync(NodePath.join(workflowsDir, file), "utf8"),
+      ]),
+  );
+
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
 const buildVersion =
@@ -197,6 +210,9 @@ export default mergeConfig(
       define: {
         get __DUME_SERVER_ASSETS__() {
           return JSON.stringify(readServerAssets());
+        },
+        get __DUME_WORKFLOW_FILES__() {
+          return JSON.stringify(readWorkflowFiles());
         },
         __DUME_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __DUME_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),

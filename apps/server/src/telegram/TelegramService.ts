@@ -25,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { DecisionActor } from "../decisionLog/DecisionActor.ts";
@@ -33,6 +34,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import type * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as TelegramAlerts from "./TelegramAlerts.ts";
 import * as TelegramApi from "./TelegramApi.ts";
+import * as TelegramProof from "./TelegramProof.ts";
 import * as TelegramStarts from "./TelegramStarts.ts";
 import * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramTaps from "./TelegramTaps.ts";
@@ -46,6 +48,7 @@ const PAIRING_ATTEMPTS = 5;
 const OLD_AFTER_MS = Duration.toMillis(Duration.minutes(5));
 const BUTTON_LASTS = Duration.hours(12);
 const ACTIONS_PER_MINUTE = 10;
+const TEST_EVERY_MS = 10_000;
 const LONG_POLL_SECONDS = 30;
 const POLL_LIMIT = 100;
 const MAX_BACKOFF_MS = 60_000;
@@ -71,7 +74,10 @@ export class TelegramActions extends Context.Service<
     readonly whenReady: <A, E>(
       effect: Effect.Effect<A, E>,
     ) => Effect.Effect<A, E | ServerRuntimeStartup.ServerRuntimeStartupError>;
-    readonly stopEverything: Effect.Effect<string, TelegramError>;
+    /** `alongside` is saved together with the stop. */
+    readonly stopEverything: (
+      alongside: Effect.Effect<void, SqlError.SqlError>,
+    ) => Effect.Effect<string, TelegramError>;
     readonly status: Effect.Effect<string, TelegramError>;
   }
 >()("dume/telegram/TelegramService/TelegramActions") {}
@@ -80,13 +86,24 @@ const Action = Schema.Literals(["stop", "status"]);
 type Action = typeof Action.Type;
 const decodeAction = Schema.decodeUnknownOption(Action);
 
-const Answer = Schema.Literals(["accept", "decline", "option", "send-reply"]);
+const Answer = Schema.Literals([
+  "accept",
+  "decline",
+  "option",
+  "toggle",
+  "done",
+  "skip",
+  "send-reply",
+]);
 const decodeAnswer = Schema.decodeUnknownOption(Answer);
 
 const CONFIRM: Record<typeof Answer.Type, string> = {
   accept: "Allow once",
   decline: "Deny",
   option: "Send the answer",
+  toggle: "Choose",
+  done: "Send the answer",
+  skip: "Skip",
   "send-reply": "Send the reply",
 };
 
@@ -123,12 +140,33 @@ const CallbackQuery = Schema.Struct({
 });
 const decodeMessage = Schema.decodeUnknownOption(Message);
 const decodeCallback = Schema.decodeUnknownOption(CallbackQuery);
+/** Only what is acted on, which is also all that is kept of it. */
+const Incoming = Schema.Struct({
+  message: Schema.optionalKey(Message),
+  callback_query: Schema.optionalKey(CallbackQuery),
+});
+type Incoming = typeof Incoming.Type;
+const IncomingJson = Schema.fromJsonString(Incoming);
+const encodeIncoming = Schema.encodeEffect(IncomingJson);
+const decodeIncoming = Schema.decodeUnknownEffect(IncomingJson);
 const isTelegramError = Schema.is(TelegramError);
 const isApiError = Schema.is(TelegramApi.TelegramApiError);
 
 /** The one account, in its private chat with the bot, and not a bot itself. */
 const isPrivateSender = (from: typeof From.Type, chat: typeof Chat.Type) =>
   !from.is_bot && chat.type === "private" && chat.id === from.id;
+
+const isForwarded = (message: typeof Message.Type) =>
+  message.forward_origin !== undefined || message.forward_date !== undefined;
+
+const isFromAccount = ({ message, callback_query: tap }: Incoming, userId: number) =>
+  message === undefined
+    ? tap?.message !== undefined &&
+      tap.from.id === userId &&
+      isPrivateSender(tap.from, tap.message.chat)
+    : !isForwarded(message) &&
+      message.from.id === userId &&
+      isPrivateSender(message.from, message.chat);
 
 const accountName = (from: typeof From.Type) => {
   const name = [from.first_name, from.last_name].filter(Boolean).join(" ");
@@ -160,8 +198,10 @@ interface Outgoing {
   readonly text: string;
   readonly buttons?: ReadonlyArray<TelegramApi.TelegramButton> | undefined;
   readonly silent?: boolean | undefined;
-  /** Replaces this message and takes its buttons away. */
+  /** Replaces this message and its buttons. */
   readonly editMessageId?: number | undefined;
+  /** Sent with `text` as its caption. */
+  readonly photo?: TelegramProof.Photo | undefined;
   /** The alerts this message tells of. */
   readonly alertKeys?: ReadonlyArray<string> | undefined;
 }
@@ -179,6 +219,8 @@ export class TelegramService extends Context.Service<
     readonly updateSettings: (
       input: TelegramSettingsInput,
     ) => Effect.Effect<TelegramState, TelegramError>;
+    /** Sends one message now, whatever the hour, and fails with why it did not arrive. */
+    readonly sendTest: Effect.Effect<TelegramState, TelegramError>;
     /** Looks for alerts now, and resolves once they were sent or dropped. */
     readonly look: Effect.Effect<void>;
     /** Resolves once queued actions ran and every queued reply was sent or dropped. */
@@ -216,6 +258,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   const looking = yield* Semaphore.make(1);
   let pairing: Pairing | null = null;
   let recentActions: Array<number> = [];
+  let testedAt = Number.NEGATIVE_INFINITY;
   /** Set while Telegram refuses sends for good: the bot is blocked, or the chat is gone. */
   let refused: { readonly wait: number; readonly until: number } | null = null;
 
@@ -284,20 +327,28 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         const token = yield* readToken;
         if (token === undefined) return yield* unsent;
         const sent = yield* Effect.result(
-          outgoing.editMessageId === undefined
-            ? api.sendMessage(token, {
+          outgoing.photo !== undefined
+            ? api.sendPhoto(token, {
                 chatId: outgoing.chatId,
-                text: outgoing.text,
-                buttons: outgoing.buttons,
-                silent: outgoing.silent,
+                bytes: outgoing.photo.bytes,
+                type: outgoing.photo.type,
+                caption: outgoing.text,
               })
-            : api
-                .editMessageText(token, {
+            : outgoing.editMessageId === undefined
+              ? api.sendMessage(token, {
                   chatId: outgoing.chatId,
-                  messageId: outgoing.editMessageId,
                   text: outgoing.text,
+                  buttons: outgoing.buttons,
+                  silent: outgoing.silent,
                 })
-                .pipe(Effect.as(undefined)),
+              : api
+                  .editMessageText(token, {
+                    chatId: outgoing.chatId,
+                    messageId: outgoing.editMessageId,
+                    text: outgoing.text,
+                    buttons: outgoing.buttons,
+                  })
+                  .pipe(Effect.as(undefined)),
         );
         yield* Effect.sleep(sendInterval);
         if (Result.isSuccess(sent)) {
@@ -313,6 +364,12 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         const wait = sent.failure.retryAfterSeconds;
         if (wait === null || attempt === SEND_ATTEMPTS) {
           const { code } = sent.failure;
+          if (outgoing.photo !== undefined) {
+            yield* Effect.logWarning(sent.failure.message);
+            // About this picture, not about the chat, so alerts go on.
+            const text = `A screenshot could not be sent: ${outgoing.text}. Open the app.`;
+            return yield* send({ ...outgoing, text, photo: undefined });
+          }
           if (outgoing.editMessageId === undefined && (code === 400 || code === 403)) {
             const now = yield* nowMs;
             // Said once, however long it lasts.
@@ -336,7 +393,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   );
 
   /** Every message leaves through here: secrets removed, then cut. */
-  const send = (outgoing: Outgoing) => {
+  const send = (outgoing: Outgoing): Effect.Effect<void> => {
     const clean = shorten(removeSecrets(outgoing.text), MESSAGE_MAX);
     return sender.enqueue({
       ...outgoing,
@@ -399,8 +456,20 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
           ),
         ),
       ),
-    edit: (editMessageId, text) =>
-      toPaired((connectionId, chatId) => send({ connectionId, chatId, text, editMessageId })),
+    edit: (editMessageId, text, tapped) =>
+      toPaired((connectionId, chatId) =>
+        Effect.gen(function* () {
+          const saved = tapped === undefined ? [] : yield* store.alertButtons(tapped.alertKey);
+          // The same buttons, so a tap made before this arrives still counts.
+          const buttons = tapped?.buttons?.flatMap(({ text, action, value }) => {
+            const button = saved.find(
+              (candidate) => candidate.action === action && candidate.value === (value ?? null),
+            );
+            return button === undefined ? [] : [{ text, data: button.buttonId }];
+          });
+          yield* send({ connectionId, chatId, text, editMessageId, buttons });
+        }).pipe(Effect.orDie),
+      ),
   });
 
   const isListening = Effect.gen(function* () {
@@ -483,9 +552,12 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   const say = (to: Sender, text: string, buttons?: ReadonlyArray<TelegramApi.TelegramButton>) =>
     send({ connectionId: to.connectionId, chatId: to.userId, text, buttons });
 
-  const runAction = Effect.fnUntraced(function* (action: Action, from: Sender) {
+  const runAction = Effect.fnUntraced(function* (action: Action, from: Sender, updateId: number) {
     const reply = yield* runChecked(
-      action === "stop" ? actions.stopEverything : actions.status,
+      action === "stop"
+        ? // Saved as one: were it heard again after a release, it would stop everything again.
+          actions.stopEverything(store.finishUpdate(from.connectionId, updateId))
+        : actions.status,
       from,
       action === "stop" ? "Stopping failed. Check the app." : "Could not read the status.",
     );
@@ -500,12 +572,14 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       "That did not go through. Check the app.",
     );
 
-  const taps = TelegramTaps.make(starts, threads, store, {
+  const taps = TelegramTaps.make(starts, threads, TelegramProof.make(world, store), store, {
     randomId,
     allowed,
     looking,
     addButtons: (buttons) => addButtons(buttons, undefined),
     send: say,
+    sendPhoto: (to, { caption, ...photo }) =>
+      send({ connectionId: to.connectionId, chatId: to.userId, text: caption, photo }),
     run: runChecked,
   });
 
@@ -533,18 +607,11 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
 
   const handleCallback = Effect.fnUntraced(function* (
     query: typeof CallbackQuery.Type,
-    row: TelegramStore.TelegramConnectionRow,
+    from: Sender,
+    updateId: number,
     token: string,
     stale: boolean,
   ) {
-    if (
-      row.userId === null ||
-      query.message === undefined ||
-      query.from.id !== row.userId ||
-      !isPrivateSender(query.from, query.message.chat)
-    ) {
-      return;
-    }
     const answer = (text: string) =>
       api.answerCallbackQuery(token, { id: query.id, text }).pipe(Effect.ignore);
     refused = null;
@@ -553,7 +620,6 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     });
     const button = yield* find;
     if (button === undefined) return yield* answer("This button no longer works.");
-    const from: Sender = { connectionId: row.connectionId, userId: row.userId };
     const action = Option.getOrUndefined(decodeAction(button.action));
     // `/stop` and `/status` are never queued.
     if (action !== undefined) {
@@ -565,7 +631,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         yield* ask(from, ASK[action].question, { text: ASK[action].button, action });
         return yield* answer("That tap is old. Tap again.");
       }
-      yield* runAction(action, from);
+      yield* runAction(action, from, updateId);
       // Answered after: a slow Telegram must not hold up a stop.
       yield* answer("Done");
       // Only after the action: a crash before this finds the button still there.
@@ -582,13 +648,17 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         if (reply === undefined || current.alertKey === null) {
           return yield* answer("This button no longer works.");
         }
-        if (!(yield* allowed)) return yield* answer("Too many requests. Wait a minute.");
+        // A tick sends nothing yet, so it is never too many or too old.
+        const tick = reply === "toggle";
+        if (!tick && !(yield* allowed)) {
+          return yield* answer("Too many requests. Wait a minute.");
+        }
         const input = {
           alertKey: current.alertKey,
           action: reply,
           value: current.value ?? undefined,
         };
-        if (stale) {
+        if (stale && !tick) {
           yield* store.endButtons(current.groupId);
           yield* ask(
             from,
@@ -639,15 +709,9 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
 
   const handleMessage = Effect.fnUntraced(function* (
     message: typeof Message.Type,
-    row: TelegramStore.TelegramConnectionRow,
+    from: Sender,
     updateId: number,
   ) {
-    // Everyone else is ignored: no reply, and nothing of what they wrote is kept.
-    if (message.forward_origin !== undefined || message.forward_date !== undefined) return;
-    if (!isPrivateSender(message.from, message.chat)) return;
-    if (row.userId === null) return yield* handlePairing(message, row.connectionId);
-    if (message.from.id !== row.userId) return;
-    const from: Sender = { connectionId: row.connectionId, userId: row.userId };
     // They write, so the bot is not blocked now.
     refused = null;
     const command = /^\/(stop|status)(?:@\w+)?$/.exec(message.text?.trim() ?? "")?.[1];
@@ -674,7 +738,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
               threadId: alert.threadId,
               text,
               old,
-              commandId: `telegram:${row.connectionId}:${updateId}`,
+              commandId: `telegram:${from.connectionId}:${updateId}`,
             },
             from,
           ),
@@ -693,7 +757,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         from,
         Effect.gen(function* () {
           const result = yield* runAnswer(
-            { ...input, commandId: `telegram:${row.connectionId}:${updateId}` },
+            { ...input, commandId: `telegram:${from.connectionId}:${updateId}` },
             from,
           );
           if (Option.isSome(result)) yield* say(from, result.value);
@@ -708,7 +772,46 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     if (old) {
       return yield* ask(from, ASK[action].question, { text: ASK[action].button, action });
     }
-    yield* runAction(action, from);
+    yield* runAction(action, from, updateId);
+  });
+
+  /** The update is left out of the log: it may hold a stranger's words. */
+  const logged = <E>(effect: Effect.Effect<void, E>) =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logError("Could not handle a Telegram update", cause),
+      ),
+    );
+
+  /** Kept updates waiting in `acting`, which a poll that starts again must leave alone. */
+  const inHand = new Set<string>();
+
+  /** Acts on an update that is kept, and deletes it once all it asked for ended. */
+  const act = Effect.fnUntraced(function* (
+    incoming: Incoming,
+    from: Sender,
+    updateId: number,
+    token: string,
+    stale: boolean,
+  ) {
+    const { message, callback_query: query } = incoming;
+    yield* logged(
+      message !== undefined
+        ? handleMessage(message, from, updateId)
+        : query !== undefined
+          ? handleCallback(query, from, updateId, token, stale)
+          : Effect.void,
+    );
+    const key = `${from.connectionId}:${updateId}`;
+    inHand.add(key);
+    // Behind whatever this update queued.
+    yield* acting.enqueue(
+      store
+        .finishUpdate(from.connectionId, updateId)
+        .pipe(Effect.ensuring(Effect.sync(() => inHand.delete(key))), Effect.orDie),
+    );
   });
 
   const handle = Effect.fnUntraced(function* (
@@ -719,12 +822,51 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   ) {
     const row = yield* store.read;
     if (row?.connectionId !== connectionId) return;
-    const message = decodeMessage(update.message);
-    if (Option.isSome(message)) {
-      return yield* handleMessage(message.value, row, update.update_id);
+    const message = Option.getOrUndefined(decodeMessage(update.message));
+    const query = Option.getOrUndefined(decodeCallback(update.callback_query));
+    const incoming: Incoming = {
+      ...(message === undefined ? {} : { message }),
+      ...(query === undefined ? {} : { callback_query: query }),
+    };
+    const updateId = update.update_id;
+    if (row.userId === null || !isFromAccount(incoming, row.userId)) {
+      if (
+        row.userId === null &&
+        message !== undefined &&
+        !isForwarded(message) &&
+        isPrivateSender(message.from, message.chat)
+      ) {
+        yield* logged(handlePairing(message, connectionId));
+      }
+      // Everyone else is ignored: no reply, and nothing of what they wrote is kept.
+      return yield* store.setOffset(connectionId, updateId + 1);
     }
-    const query = decodeCallback(update.callback_query);
-    if (Option.isSome(query)) yield* handleCallback(query.value, row, token, stale);
+    yield* store.keepUpdate({
+      connectionId,
+      updateId,
+      payload: yield* encodeIncoming(incoming),
+      // A tap has no time of its own. One that was old already stays old.
+      receivedAt: stale ? isoAt(0) : yield* nowIso,
+    });
+    yield* act(incoming, { connectionId, userId: row.userId }, updateId, token, stale);
+  });
+
+  /** What the server was told and had not done when it ended, or when polling was cut off. */
+  const finishKept = Effect.fnUntraced(function* (connectionId: string) {
+    const row = yield* store.read;
+    const token = yield* readToken;
+    if (row?.connectionId !== connectionId || row.userId === null || token === undefined) return;
+    for (const { updateId, payload, receivedAt } of yield* store.openUpdates(connectionId)) {
+      if (inHand.has(`${connectionId}:${updateId}`)) continue;
+      const stale = (yield* nowMs) - Date.parse(receivedAt) > OLD_AFTER_MS;
+      const incoming = yield* Effect.option(decodeIncoming(payload));
+      if (Option.isNone(incoming)) {
+        yield* Effect.logWarning("Dropped a kept Telegram update this version cannot read");
+        yield* store.finishUpdate(connectionId, updateId);
+        continue;
+      }
+      yield* act(incoming.value, { connectionId, userId: row.userId }, updateId, token, stale);
+    }
   });
 
   const pause = (connectionId: string, reason: "conflict" | "unauthorized") =>
@@ -738,6 +880,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
 
   const poll = Effect.fnUntraced(function* (connectionId: string) {
     if (activation !== undefined) yield* activation;
+    yield* logged(finishKept(connectionId));
     let failures = 0;
     let stale = false;
     while (true) {
@@ -771,16 +914,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       if (failures > 0) yield* Effect.logInfo("Telegram can be reached again");
       failures = 0;
       for (const update of updates.success) {
-        yield* handle(update, connectionId, token, stale).pipe(
-          // The update is left out of the log: it may hold a stranger's words.
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logError("Could not handle a Telegram update", cause),
-          ),
-        );
-        // After a /stop or /status ran. A tap or typed reply still queued is lost in a crash: accepted.
-        yield* store.setOffset(connectionId, update.update_id + 1);
+        yield* handle(update, connectionId, token, stale);
       }
       if (updates.success.length < POLL_LIMIT) stale = false;
       yield* store.setLastPoll(connectionId, yield* nowIso);
@@ -953,6 +1087,24 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     }),
   );
 
+  const sendTest: TelegramService["Service"]["sendTest"] = change(
+    Effect.gen(function* () {
+      const row = yield* connection;
+      const token = yield* readToken;
+      if (row.userId === null || token === undefined) return yield* fail("Pair an account first.");
+      if ((yield* nowMs) - testedAt < TEST_EVERY_MS) {
+        return yield* fail("A test was just sent. Wait 10 seconds.");
+      }
+      yield* api.sendMessage(token, {
+        chatId: row.userId,
+        text: "Test from Dum-E. Alerts reach this chat.",
+      });
+      testedAt = yield* nowMs;
+      refused = null;
+      return yield* publish;
+    }),
+  );
+
   const updateSettings: TelegramService["Service"]["updateSettings"] = (input) =>
     change(
       Effect.gen(function* () {
@@ -981,6 +1133,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     cancelPairing,
     reconnect,
     updateSettings,
+    sendTest,
     look: lookNow.pipe(Effect.andThen(sender.drain)),
     drain,
   });

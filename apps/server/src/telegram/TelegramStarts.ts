@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
+import { removeSecrets } from "../decisionLog/redact.ts";
 import { oneLine, plain } from "./alertContent.ts";
 import type * as TelegramStore from "./TelegramStore.ts";
 import type { StartPlan, TelegramWorld } from "./TelegramWorld.ts";
@@ -16,7 +17,7 @@ const STARTS_KEPT = Duration.days(30);
 const NAMES_LISTED = 20;
 
 const GONE = "This button no longer works.";
-const OFF = "Starting from Telegram is off. Turn on Allow commands from Telegram in the app.";
+const OFF = "Starting from Telegram is off. Turn on Allow requests from Telegram in the app.";
 const NO_AGENT = "That project has no agent ready. Pick one in the app.";
 
 /** `shop: fix the empty cart`. Anything else, a command included, is not a task. */
@@ -103,6 +104,7 @@ export const make = (
       text: confirmation(project.title, plan, input.prompt, input.old),
       startId: input.startId,
       canPlan: plan.canPlan,
+      canSave: (yield* world.notesFolder(project.id)) !== undefined,
     };
   });
 
@@ -162,10 +164,43 @@ export const make = (
     return { text: `${verb}${name}.`, started: true, done: true };
   });
 
+  /** The tap on Tonight: the text becomes a note to approve in the app. Nothing starts. */
+  const tonight = Effect.fn("TelegramStarts.tonight")(function* (startId: string) {
+    const answer = (text: string) => ({ text, started: false, done: true });
+    const start = yield* store.start(startId);
+    if (
+      start === undefined ||
+      start.createdAt < (yield* ago(CONFIRM_LASTS)) ||
+      (yield* world.thread(start.threadId)) !== undefined
+    ) {
+      return answer(GONE);
+    }
+    if (!(yield* allowedProjects).some((project) => project.id === start.projectId)) {
+      return answer("That project is no longer allowed from Telegram. Nothing was saved.");
+    }
+    if (!(yield* store.settings).allowCommands) return answer(OFF);
+    const folder = yield* world.notesFolder(start.projectId);
+    if (folder === undefined) {
+      return answer("The night's settings no longer name a folder for notes. Nothing was saved.");
+    }
+    // As it was shown, so nothing hidden reaches the folder.
+    const text = plain(start.prompt);
+    if (removeSecrets(text) !== text) {
+      return answer("That text holds something like a key, so it was not saved.");
+    }
+    return yield* world
+      .saveNote({ projectId: start.projectId, folder, text })
+      .pipe(
+        Effect.andThen(store.cancelStart(startId)),
+        Effect.as(answer("Saved for tonight. Run the evening checklist in the app to approve it.")),
+        Effect.catchTags({ TelegramError: (error) => Effect.succeed(answer(error.message)) }),
+      );
+  });
+
   const cancel = Effect.fn("TelegramStarts.cancel")(function* (startId: string) {
     const cancelled = yield* store.cancelStart(startId);
     return { text: cancelled ? "Cancelled. Nothing started." : GONE, started: false, done: true };
   });
 
-  return { propose, confirm, cancel };
+  return { propose, confirm, tonight, cancel };
 };

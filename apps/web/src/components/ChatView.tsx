@@ -105,6 +105,7 @@ import type { ServerProvider } from "@dume/contracts/server";
 import { resolveIdleCompaction } from "@dume/contracts/settings";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { useRunLimitLiftBannerItem } from "./chat/RunLimitLiftBanner";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import {
@@ -377,6 +378,7 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { NewThreadWallpaper } from "./chat/NewThreadWallpaper";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -3258,6 +3260,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const runLimitLiftBannerItem = useRunLimitLiftBannerItem(activeThreadShell);
   const codexCliNotice = useCodexCliNotice({
     environmentId,
     provider: activeProviderStatus,
@@ -3315,7 +3318,9 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
-    const limitRecoveryItems = limitRecoveryBanner === null ? [] : [limitRecoveryBanner];
+    const limitRecoveryItems = [limitRecoveryBanner, runLimitLiftBannerItem].filter(
+      (item) => item !== null,
+    );
     const codexCliItems =
       codexCliNotice === null || limitRecoveryBanner !== null || activePendingApproval !== null
         ? []
@@ -4312,6 +4317,7 @@ export default function ChatView(props: ChatViewProps) {
               }}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              {isDraftHeroState ? <NewThreadWallpaper /> : null}
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <PlanImplementContext value={planImplement.value}>
                   <ThreadTimeline

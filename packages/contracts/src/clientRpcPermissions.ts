@@ -108,6 +108,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectNotesSave]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectNotesDelete]: AuthOrchestrationOperateScope,
+  // It loosens a safety setting for one thread.
+  [WS_METHODS.runLimitLiftSet]: AuthSettingsWriteScope,
   [WS_METHODS.runStopStop]: AuthOrchestrationOperateScope,
   // Ending a stop lets agents run again, which is more than stopping them.
   [WS_METHODS.runStopRelease]: AuthSettingsWriteScope,
@@ -118,6 +120,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.telegramConfirm]: AuthSettingsWriteScope,
   [WS_METHODS.telegramCancelPairing]: AuthSettingsWriteScope,
   [WS_METHODS.telegramReconnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramSendTest]: AuthSettingsWriteScope,
   [WS_METHODS.telegramSettings]: AuthSettingsWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;

@@ -7,11 +7,11 @@ description: Plan a night of unattended work with the user in this thread, then 
 
 Turn a conversation into the input of the `overnight` workflow and start it. **Only the user can press Start**, in the app. You prepare the run and wait with them; never answer its question with `dume workflow signal`.
 
-Needs: **Settings → Labs → Workflows** and every deny list group on, `overnight.ts` and `overnight/` in `~/.dume/workflows/`, and a project on macOS or Linux that is added to Dum-E, has a remote and a Git `user.name` and `user.email`, and is not Dum-E itself. The user sets up what is missing; you cannot edit the installed workflow files.
+Needs: **Settings → Labs → Workflows** and every deny list group on, and a project on macOS or Linux that is added to Dum-E and has a remote and a Git `user.name` and `user.email`. Dum-E writes `overnight.ts` and `overnight/` into `~/.dume/workflows/` while Workflows is on. The user sets up what is missing; you cannot edit the installed workflow files.
 
 ## Tasks from the user's sources
 
-When the user asks for tasks from their sources (GitHub issues with a label, or a folder of ideas), do this first. It needs `tasks.ts` in `~/.dume/workflows/`.
+When the user asks for tasks from their sources (GitHub issues with a label, or a folder of ideas), do this first. It uses the `tasks` workflow, which Dum-E installs the same way.
 
 If this thread is in Full access, say that picked text will reach you with those permissions, and stop.
 
@@ -40,11 +40,19 @@ Five to ten questions in all, two or three at a time, each answerable in a sente
 
 ## 3. Agree on one page
 
-Show the goal, the non-goals and at most five small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange` and `needs`. Correct it until the user agrees.
+Show the goal, the non-goals and at most twelve small tasks. For each: title, what done looks like, checks, what each check catches, `mayChange`, `needs` and `proof`. Correct it until the user agrees.
 
 ### Write each task's `text`
 
 The builder gets the title, `text`, checks and `mayChange`; the reviewer gets only the title and `text`. Neither sees this conversation. Put in each `text` its part of the goal, how it is accepted (including the tests to add), and the non-goals that apply to it.
+
+### Test tasks
+
+When the user wants something tried rather than changed, give the task `"kind": "test"` and `"checks": []`. One agent works through its `text` and reports what works and each bug with how to see it; the reviewer model checks that all of it was covered. No commit, no pull request, and bugs are not fixed that night. So write `text` as a list of what to try, and say how to start the app. Add `proof` when each finding should come with a screenshot or recording. A test task may `need` an earlier task, to test what it built; nothing may need a test task.
+
+### Pick proof
+
+For a task whose result shows in a running app, set `proof` to `"screenshot"`, or to `"recording"` when it is about movement or a flow of several steps. An agent then runs the app and captures it, the reviewer judges the screenshots against `text`, and a task without them is parked. So say in `text` what should be on screen and how to start the app. Leave `proof` out when there is nothing to see: the checks are its proof.
 
 ### Pick checks
 
@@ -80,14 +88,22 @@ Instance names are the ones in Settings. The reviewer must be a different model 
       "title": "Export button",
       "text": "Add a \"Download CSV\" button to the cart page, using the total from task 1.\nAccepted when: a new test reads the file's header row.\nDo not change: the checkout flow.",
       "checks": ["pnpm test"],
+      "proof": "screenshot",
       "needs": [1],
       "mayChange": ["package.json"]
+    },
+    {
+      "title": "Try the checkout",
+      "text": "Start the app with `pnpm dev`. Try: an empty cart, one item, removing the last item, a second tab.",
+      "kind": "test",
+      "checks": [],
+      "proof": "screenshot"
     }
   ]
 }
 ```
 
-`needs` holds numbers of earlier tasks. Other optional fields: `base` (default: the folder's current commit), `remote` (`origin`), `threadLinks`, and in `limits` also `taskMinutes`, `turnMinutes`, `checkMinutes`, and the quota caps `session` and `longer`.
+`needs` holds numbers of earlier tasks. Other optional fields: `base` (default: the folder's current commit), `remote` (`origin`), `threadLinks`, `pullRequests` (`false` pushes nothing; by default each combined task's branch is pushed and gets a pull request, so tell the user), and in `limits` also `taskMinutes`, `turnMinutes`, `checkMinutes`, and the quota caps `session` and `longer`.
 
 ## 5. Start
 

@@ -13,6 +13,7 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 /** Why nothing may start: everything is stopped, or a run limit was reached. */
 export class RunRefusedError extends Schema.TaggedError<RunRefusedError>()("RunRefusedError", {
@@ -63,8 +64,14 @@ export class RunGate extends Context.Service<
     readonly onStop: (hook: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>;
     /** The current stop, then each change. */
     readonly changes: Stream.Stream<RunStop | null>;
-    /** Saves the stop. An existing one keeps its time, device and counts. */
-    readonly stop: (from: string) => Effect.Effect<RunStop, RunStopError>;
+    /**
+     * Saves the stop. An existing one keeps its time, device and counts. `alongside` is saved in
+     * the same transaction, so that what asked for a stop is never taken up twice.
+     */
+    readonly stop: (
+      from: string,
+      alongside?: Effect.Effect<unknown, SqlError.SqlError>,
+    ) => Effect.Effect<RunStop, RunStopError>;
     /** Adds what a sweep stopped to the saved stop. */
     readonly record: (report: RunStopReport) => Effect.Effect<void, RunStopError>;
     readonly release: Effect.Effect<void, RunStopError>;
@@ -165,11 +172,18 @@ export const make = Effect.gen(function* () {
     changes: SubscriptionRef.changes(state),
     stops: Effect.sync(() => stopCount),
     onStop,
-    stop: Effect.fn("RunGate.stop")(function* (from) {
+    stop: Effect.fn("RunGate.stop")(function* (from, alongside = Effect.void) {
       return yield* writes.withPermit(
         Effect.gen(function* () {
           const existing = yield* current;
-          if (existing !== null && existing.unreadable !== true) return existing;
+          if (existing !== null && existing.unreadable !== true) {
+            yield* alongside.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logError("Could not save what came with a stop", { cause }),
+              ),
+            );
+            return existing;
+          }
           const stop: RunStop = {
             stoppedAt: DateTime.formatIso(yield* DateTime.now),
             stoppedBy: from,
@@ -177,7 +191,9 @@ export const make = Effect.gen(function* () {
           // In force even when it cannot be saved: a failing disk must not keep agents running.
           stopCount += 1;
           yield* SubscriptionRef.set(state, stop);
-          const saved = yield* Effect.exit(save(stop));
+          const saved = yield* Effect.exit(
+            sql.withTransaction(save(stop).pipe(Effect.andThen(alongside))),
+          );
           // Run even when the save failed: the stop is in force either way.
           yield* runHooks;
           if (Exit.isFailure(saved)) {

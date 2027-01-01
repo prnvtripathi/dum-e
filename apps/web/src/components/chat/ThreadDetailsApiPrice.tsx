@@ -112,6 +112,7 @@ function ApiPriceDetails({
     noModel: gt`Turns with no model name are not priced.`,
     noPrices: gt`There is no price list yet.`,
     longPrompt: gt`A model here charges more for very long prompts.`,
+    severalModels: gt`A turn used several models and did not say how much of each.`,
   };
   const linkClass = "font-medium text-foreground underline underline-offset-2";
 

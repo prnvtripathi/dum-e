@@ -19,13 +19,16 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -41,7 +44,15 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as NightReportReader from "../workflows/NightReport.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { type AlertRequest, oneLine, wholeCommand } from "./alertContent.ts";
+import {
+  type AlertRequest,
+  localTime,
+  oneLine,
+  type WorkflowAsk,
+  wholeCommand,
+} from "./alertContent.ts";
+import * as TelegramNotes from "./TelegramNotes.ts";
+import * as TelegramProof from "./TelegramProof.ts";
 import { startMode } from "./TelegramStarts.ts";
 
 export interface AlertProject {
@@ -80,7 +91,7 @@ export class TelegramWorld extends Context.Service<
       readonly requestId: string;
       readonly commandId: string;
       readonly decision?: "accept" | "decline" | undefined;
-      readonly answers?: Readonly<Record<string, string>> | undefined;
+      readonly answers?: Readonly<Record<string, string | ReadonlyArray<string>>> | undefined;
     }) => Effect.Effect<void, TelegramError>;
     readonly thread: (
       threadId: string,
@@ -89,11 +100,20 @@ export class TelegramWorld extends Context.Service<
     readonly newestNight: Effect.Effect<
       { readonly runId: string; readonly status: string; readonly ended: boolean } | undefined
     >;
-    readonly nightReport: Effect.Effect<NightReport | null>;
+    /** Of the newest night, or of this run. */
+    readonly nightReport: (runId?: string) => Effect.Effect<NightReport | null>;
+    /** Undefined unless it is a screenshot the night's browser saved. */
+    readonly photo: (
+      shot: TelegramProof.SavedShot,
+    ) => Effect.Effect<TelegramProof.Photo | undefined>;
     /** Open workflow questions that name a thread. */
-    readonly workflowQuestions: Effect.Effect<
-      ReadonlyArray<{ readonly runId: string; readonly name: string; readonly threadId: string }>
-    >;
+    readonly workflowQuestions: Effect.Effect<ReadonlyArray<WorkflowAsk>>;
+    /** One of its choices, as the app sends it. Carries no session, so it never passes for the app. */
+    readonly answerWorkflow: (input: {
+      readonly runId: string;
+      readonly name: string;
+      readonly choice: string;
+    }) => Effect.Effect<void, TelegramError>;
     readonly quota: Effect.Effect<
       ReadonlyArray<{ readonly key: string; readonly line: string; readonly usedPercent: number }>
     >;
@@ -117,6 +137,13 @@ export class TelegramWorld extends Context.Service<
       readonly runtimeMode: RuntimeMode;
       readonly interactionMode: "default" | "plan";
     }) => Effect.Effect<void, TelegramError>;
+    /** Where the night looks for this project's notes, if its settings name a folder. */
+    readonly notesFolder: (projectId: string) => Effect.Effect<string | undefined>;
+    readonly saveNote: (input: {
+      readonly projectId: string;
+      readonly folder: string;
+      readonly text: string;
+    }) => Effect.Effect<void, TelegramError>;
     /** How the thread's last turn ended. Undefined while it has not. */
     readonly outcome: (
       threadId: string,
@@ -139,6 +166,19 @@ export const layer = Layer.effect(
   TelegramWorld,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const workflowFiles = Option.getOrElse(
+      yield* ServerConfig.workflowsOverride,
+      () => config.workflowsDir,
+    );
+    /** Beside the night's own files. The override may name one workflow file instead of a folder. */
+    const nightSettings = path.join(
+      path.extname(workflowFiles) === "" ? workflowFiles : path.dirname(workflowFiles),
+      "overnight",
+      "settings.json",
+    );
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const hub = yield* MilestoneHub.MilestoneHub;
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -225,6 +265,13 @@ export const layer = Layer.effect(
           approval?.fullAccessOverride !== undefined,
         kind: found.kind === "user_input" ? "question" : "approval",
         command: approval === undefined ? undefined : wholeCommand(approval.prompt, tool?.input),
+        withoutSandbox: approval?.withoutSandbox === true,
+        change:
+          approval?.subject?.type === "change" && approval.requestKind === "file-change"
+            ? { files: approval.subject.files }
+            : undefined,
+        mcp: approval?.subject?.type === "mcp" ? approval.subject : undefined,
+        pushesWithHooks: approval?.pushHooks !== undefined,
         questions: item?.type === "user_input_request" ? item.questions : undefined,
       };
       return alert;
@@ -426,6 +473,32 @@ export const layer = Layer.effect(
       }
     });
 
+    const notes = Context.make(FileSystem.FileSystem, fileSystem).pipe(
+      Context.add(Path.Path, path),
+      Context.add(GitVcsDriver.GitVcsDriver, git),
+    );
+    const notesFolder = Effect.fn("TelegramWorld.notesFolder")(function* (projectId: string) {
+      const project = yield* findProject(projectId);
+      return project === undefined
+        ? undefined
+        : yield* TelegramNotes.findFolder(nightSettings, project.workspaceRoot).pipe(
+            Effect.provideContext(notes),
+          );
+    });
+
+    const saveNote = Effect.fn("TelegramWorld.saveNote")(function* (
+      input: Parameters<TelegramWorld["Service"]["saveNote"]>[0],
+    ) {
+      const day = localTime(DateTime.toEpochMillis(yield* DateTime.now)).slice(0, 10);
+      yield* TelegramNotes.saveNote({ ...input, day }).pipe(Effect.provideContext(notes));
+      yield* decisions.record({
+        kind: "approval",
+        outcome: "allowed_once",
+        action: `Save for tonight: ${oneLine(input.text, 200)}`,
+        projectId: ProjectId.make(input.projectId),
+      });
+    });
+
     const outcome = Effect.fn("TelegramWorld.outcome")(function* (threadId: string) {
       if ((yield* thread(threadId)) === undefined) return "ended" as const;
       const [run] = yield* sql<{ status: string }>`
@@ -448,6 +521,8 @@ export const layer = Layer.effect(
       stopped: Effect.map(runGate.current, (stop) => stop !== null),
       newThreadId,
       startTask,
+      notesFolder,
+      saveNote,
       outcome,
       projects,
       thread,
@@ -466,11 +541,20 @@ export const layer = Layer.effect(
         ),
         Effect.orDie,
       ),
-      nightReport: NightReportReader.latest().pipe(
-        Effect.provideService(Workflows.Workflows, workflows),
-        Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
-        Effect.provideService(RunGate.RunGate, runGate),
-        Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
+      nightReport: Effect.fn("TelegramWorld.nightReport")((runId?: string) =>
+        NightReportReader.latest(runId).pipe(
+          Effect.provideService(Workflows.Workflows, workflows),
+          Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
+          Effect.provideService(RunGate.RunGate, runGate),
+          Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
+      ),
+      photo: Effect.fn("TelegramWorld.photo")((shot) =>
+        TelegramProof.readPhoto(config.browserArtifactsDir, shot).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
       ),
       workflowQuestions: workflows.questions.pipe(
         Effect.map((questions) =>
@@ -482,11 +566,18 @@ export const layer = Layer.effect(
                     runId: question.runId,
                     name: question.name,
                     threadId: question.thread.threadId,
+                    askedAt: question.askedAt,
+                    request: question.request,
                   },
                 ],
           ),
         ),
         Effect.orElseSucceed(() => []),
+      ),
+      answerWorkflow: Effect.fn("TelegramWorld.answerWorkflow")(({ runId, name, choice }) =>
+        workflows
+          .answer(runId, name, { choice }, Effect.succeed({ label: "Telegram" }))
+          .pipe(Effect.mapError((error) => new TelegramError({ message: error.message }))),
       ),
       quota: providers.getProviders.pipe(
         Effect.map((all) =>

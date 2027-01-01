@@ -22,6 +22,7 @@ import {
 } from "@dume/shared/toolActivity";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
+import { isClaudePlanFile } from "../claudePlanFile.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
   initialWorkflowAgentTranscriptCursor,
@@ -175,6 +176,7 @@ import type {
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
   ProviderApprovalPushHooks,
+  ProviderApprovalSubject,
   ProviderRequestKind,
   ProviderUserInputAnswers,
 } from "@dume/contracts/providerPolicy";
@@ -216,6 +218,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { removeSecrets } from "../../decisionLog/redact.ts";
 import * as McpGateway from "../../mcp/McpGateway.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
@@ -288,6 +291,7 @@ import {
   claudeRateLimitEventToUpdate,
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
+import { claudeSubject } from "../approvalSubject.ts";
 import type { ManagedServerProvider } from "@dume/provider-core/server/snapshot";
 import {
   DUME_BROWSER_TOOL_INSTRUCTIONS,
@@ -5484,19 +5488,20 @@ function withoutTrailingHighSurrogate(text: string): string {
   return last >= 0xd800 && last <= 0xdbff ? text.slice(0, -1) : text;
 }
 
-function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInput): string {
-  const command = firstStringInputField(input, ["command", "cmd", "script"]);
-  if (command !== undefined) {
-    return `${toolName}: ${withoutTrailingHighSurrogate(command.slice(0, 400))}`;
-  }
-  const path = firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
-  if (path !== undefined) {
-    return `${toolName}: ${withoutTrailingHighSurrogate(path.slice(0, 400))}`;
-  }
-  const serialized = jsonStringifyForTool(claudeNativeToolInputValue(input));
-  return serialized.length <= 400
-    ? `${toolName}: ${serialized}`
-    : `${toolName}: ${withoutTrailingHighSurrogate(serialized.slice(0, 397))}...`;
+/** The text, or its start: cut only once its keys are out, as half a key is no longer seen as one. */
+function requestText(text: string, end = ""): string {
+  if (text.length <= 400) return text;
+  const clean = removeSecrets(text);
+  if (clean.length <= 400) return clean;
+  return withoutTrailingHighSurrogate(clean.slice(0, 400 - end.length)) + end;
+}
+
+export function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInput): string {
+  const named =
+    firstStringInputField(input, ["command", "cmd", "script"]) ??
+    firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
+  if (named !== undefined) return `${toolName}: ${requestText(named)}`;
+  return `${toolName}: ${requestText(jsonStringifyForTool(claudeNativeToolInputValue(input)), "...")}`;
 }
 
 function outputFromClaudeToolResult(
@@ -5724,6 +5729,7 @@ const CLAUDE_NO_STANDING_GRANT_OPTIONS = [
 export function claudeApprovalPresentation(input: {
   readonly permissionMode: PermissionMode;
   readonly prompt: string;
+  readonly toolInput: Record<string, unknown>;
   readonly callbackOptions: Pick<
     Parameters<CanUseTool>[2],
     "decisionReason" | "matchedAskRule" | "suppressAlwaysAllowRule"
@@ -5731,6 +5737,7 @@ export function claudeApprovalPresentation(input: {
 }): {
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
+  readonly withoutSandbox?: true;
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
 } {
   // The reason can carry terminal escapes from the CLI's own prompt renderer.
@@ -5749,6 +5756,7 @@ export function claudeApprovalPresentation(input: {
   return {
     ...(reason === "" || reason === input.prompt ? {} : { reason }),
     ...(fullAccessOverride === undefined ? {} : { fullAccessOverride }),
+    ...(input.toolInput.dangerouslyDisableSandbox === true ? { withoutSandbox: true } : {}),
     ...(input.callbackOptions.suppressAlwaysAllowRule === true
       ? { options: CLAUDE_NO_STANDING_GRANT_OPTIONS }
       : {}),
@@ -7383,6 +7391,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       facts: {
         homeDir: adapterOptions.environment.HOME ?? hostHome,
         stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
+        workflows: Option.getOrUndefined(denyList)?.workflows,
         ...gitBranches,
       },
       onError: (cause) =>
@@ -11936,6 +11945,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly prompt?: string;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly subject?: ProviderApprovalSubject | undefined;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
@@ -12035,6 +12045,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
                   ...(input.appName === undefined ? {} : { appName: input.appName }),
                   ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+                  ...(input.subject === undefined ? {} : { subject: input.subject }),
                   ...(input.options === undefined ? {} : { options: input.options }),
                   ...input.presentation,
                 }
@@ -16704,6 +16715,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (
             context.input.runtimePolicy.interactionMode === "plan" &&
+            (toolName === "Write" || toolName === "Edit") &&
+            typeof toolInput.file_path === "string"
+          ) {
+            const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim();
+            const configDir = configured
+              ? path.resolve(context.input.runtimePolicy.cwd ?? ".", configured)
+              : path.join(hostHome, ".claude");
+            if (isClaudePlanFile(toolInput.file_path, configDir)) {
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+          }
+
+          if (
+            context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
           ) {
             return {
@@ -16785,8 +16814,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
+              toolInput,
               callbackOptions,
             }),
+            subject: claudeSubject(toolName, toolInput),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {

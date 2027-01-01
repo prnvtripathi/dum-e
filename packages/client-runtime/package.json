@@ -151,6 +151,7 @@
     "./state/project-notes": "./src/state/projectNotes.ts",
     "./state/decision-log": "./src/state/decisionLog.ts",
     "./state/thread-cost": "./src/state/threadCost.ts",
+    "./state/run-limit-lift": "./src/state/runLimitLift.ts",
     "./state/run-stop": "./src/state/runStop.ts",
     "./state/telegram": "./src/state/telegram.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",

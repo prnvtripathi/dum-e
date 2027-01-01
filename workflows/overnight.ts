@@ -1,1023 +1,57 @@
 // Builds approved tasks overnight and combines each one that passes its checks and a review by a
-// second model into `overnight/<date>`. No other branch of yours is moved and nothing is pushed.
+// second model into `overnight/<date>`. That branch stays here. Each combined task's own branch is
+// pushed and gets a pull request, unless the night says not to. Nothing is merged for you.
 // Turning it on and its limits: docs/user/overnight.md.
 //
 // A doubt parks the task. The input is read once, before anyone is asked, and the night goes by
 // what that step stored: never by the workflow `store`, which agents can write to.
 // Plain Node, errors and clock: a workflow file may import nothing from Dum-E, and is handed no more.
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect, effecttsgo/global-date
-// oxlint-disable effecttsgo/global-error-in-effect-catch, effecttsgo/effect-fn-opportunity
-import * as NodeFS from "node:fs";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/effect-fn-opportunity
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
+import { runTask } from "./overnight/buildTask.ts";
+import { mainAt } from "./overnight/combine.ts";
+import { promised, quotaCheck } from "./overnight/guards.ts";
+import { landing, startOf, type Tried, type Work } from "./overnight/landing.ts";
+import { prepare } from "./overnight/prepare.ts";
+import { question } from "./overnight/prompts.ts";
+import { reportExtras, summarize, weekly } from "./overnight/report.ts";
+import { runTest } from "./overnight/testTask.ts";
+import { look } from "./overnight/turns.ts";
 import {
-  type MainAt,
-  mainAt,
-  mainMoved,
-  mergeCommit,
-  mergeMessage,
-  moveBranch,
-  movedBySomeone,
-} from "./overnight/combine.ts";
-import { changedSize, commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
-import {
-  buildBrief,
-  cut,
-  DEFAULT_CAPS,
-  describeFindings,
-  FIX_ROUNDS,
-  fixBrief,
-  question,
-  reviewBrief,
-  trimFindings,
-} from "./overnight/prompts.ts";
-import { protectedChanges } from "./overnight/protected.ts";
-import { runClean, scratchRepo } from "./overnight/run.ts";
-import {
-  candidates,
-  mergeCommands,
-  mergeLimits,
-  projectSettings,
-  readSettings,
-} from "./overnight/settings.ts";
+  HOUR,
+  Input,
+  MainSchema,
+  Night,
+  type NightOf,
+  Outcome,
+  type Resume,
+  type TaskOutcome,
+  Used,
+} from "./overnight/types.ts";
 
-const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets, nightData } = Dume;
+const { workflow, step, ask, stop, title } = Dume;
 
-/** Beside this file, so that copying a new version of the workflow leaves it alone. */
-const SETTINGS = NodeURL.fileURLToPath(new URL("./overnight/settings.json", import.meta.url));
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
 const APPROVAL_WINDOW = 12 * HOUR;
-const DEFAULTS = {
-  taskMinutes: 120,
-  turnMinutes: 60,
-  checkMinutes: 20,
-  nightHours: 8,
-  ...DEFAULT_CAPS,
-};
 
-const Text = Schema.String.check(Schema.isPattern(/\S/));
-const Positive = Schema.Number.check(Schema.isGreaterThan(0));
-const Commands = Schema.Array(Text);
+const AT_ONCE = 3;
 
-const Model = Schema.Struct({ instanceId: Text, model: Text });
+/** From this much of a 5-hour limit on, one task fewer starts beside the others. */
+const EASE_AT = 70;
 
-const Task = Schema.Struct({
-  title: Text,
-  text: Text,
-  checks: Commands.check(Schema.isMinLength(1)),
-  /** Numbers of earlier tasks, from 1. All must be combined first. */
-  needs: Schema.optional(Schema.Array(Schema.Int)),
-  /** Protected files this task may change, as paths from the repository's root. */
-  mayChange: Schema.optional(Schema.Array(Text)),
-});
-
-const Input = Schema.Struct({
-  /** The repository's folder, as it is added to Dum-E. */
-  project: Text,
-  /** Left out: the one in `settings.json`. */
-  builder: Schema.optional(Model),
-  /** Reads each checked change. Another model than the builder's. */
-  reviewer: Schema.optional(Model),
-  tasks: Schema.Array(Task).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
-  setup: Schema.optional(Commands),
-  /** What every task starts from: the project folder's HEAD when left out. */
-  base: Schema.optional(Text),
-  /** Where the secret scan reads a push would go. Nothing is pushed. */
-  remote: Schema.optional(Text),
-  limits: Schema.optional(
-    Schema.Struct({
-      taskMinutes: Schema.optionalKey(Positive),
-      turnMinutes: Schema.optionalKey(Positive),
-      checkMinutes: Schema.optionalKey(Positive),
-      nightHours: Schema.optionalKey(Positive),
-      session: Schema.optionalKey(Positive),
-      longer: Schema.optionalKey(Positive),
-    }),
-  ),
-  /** `false` leaves the build thread's line off the merge commits. */
-  threadLinks: Schema.optional(Schema.Boolean),
-  /** `false` leaves out the reviewer model's line about the night. */
-  writtenSummary: Schema.optional(Schema.Boolean),
-  /** A dev copy's free Replay agent may stand in for Claude or Codex. */
-  trial: Schema.optional(Schema.Boolean),
-});
-
-const Night = Schema.Struct({
-  project: Schema.String,
-  base: Schema.String,
-  date: Schema.String,
-  remote: Schema.String,
-  builder: Model,
-  reviewer: Model,
-  setup: Commands,
-  tasks: Schema.Array(Task),
-  limits: Schema.Struct({
-    taskMinutes: Schema.Number,
-    turnMinutes: Schema.Number,
-    checkMinutes: Schema.Number,
-    nightHours: Schema.Number,
-    session: Schema.Number,
-    longer: Schema.Number,
-  }),
-  trial: Schema.Boolean,
-  askedAt: Schema.Number,
-  /** The night's own branch, `overnight/<date>`. */
-  branch: Schema.String,
-  threadLinks: Schema.Boolean,
-  /** Absent in a night approved before there was a line, which then writes none. */
-  writtenSummary: Schema.optional(Schema.Boolean),
-  // From `settings.json`, read once with the input. Absent when it says nothing.
-  protect: Schema.optional(Commands),
-  never: Schema.optional(Commands),
-  mayAssume: Schema.optional(Commands),
-  builderNote: Schema.optional(Schema.String),
-  reviewerNote: Schema.optional(Schema.String),
-});
-
-const Built = Schema.Struct({
-  status: Schema.Literals(["done", "blocked", "tests_look_wrong"]),
-  commit: Schema.optional(Schema.String),
-  note: Schema.optional(Schema.String),
-});
-
-const Finding = Schema.Struct({
-  file: Schema.String,
-  line: Schema.Int,
-  problem: Schema.String,
-  reproduce: Schema.String,
-  blocking: Schema.Boolean,
-});
-
-const Review = Schema.Struct({
-  status: Schema.Literals(["reviewed", "blocked"]),
-  commit: Schema.optional(Schema.String),
-  /** Left out only by a reviewer that is blocked. */
-  findings: Schema.optional(Schema.Array(Finding)),
-  note: Schema.optional(Schema.String),
-});
-
-const Checked = Schema.Struct({
-  ok: Schema.Boolean,
-  /** The branch's commit, when it has one. */
-  tip: Schema.optional(Schema.String),
-  reason: Schema.optional(Schema.String),
-  /** What failed, when it is something the builder may fix. */
-  failure: Schema.optional(Schema.String),
-  ms: Schema.Number,
-});
-
-const Reviewed = Schema.Struct({
-  now: Schema.Number,
-  /** Why there is no review to go by. */
-  reason: Schema.optional(Schema.String),
-  findings: Schema.Array(Finding),
-});
-
-const Outcome = Schema.Struct({
-  task: Schema.Number,
-  title: Schema.String,
-  status: Schema.Literals(["combined", "parked", "skipped", "not_run"]),
-  reason: Schema.optional(Schema.String),
-  branch: Schema.optional(Schema.String),
-  commit: Schema.optional(Schema.String),
-  threadId: Schema.optional(Schema.String),
-  /** Fix rounds used. */
-  rounds: Schema.optional(Schema.Number),
-  /** What the last review found that does not block. */
-  findings: Schema.optional(Schema.Array(Finding)),
-  /** The merge commit on the night's branch. */
-  merge: Schema.optional(Schema.String),
-  /** The builder could not go on without an answer: `reason` holds its question. */
-  asked: Schema.optional(Schema.Boolean),
-  /** What the task's own branch changes, not the merge. */
-  size: Schema.optional(
-    Schema.Struct({ files: Schema.Number, added: Schema.Number, removed: Schema.Number }),
-  ),
-});
-
-/**
- * What the night's threads used, and each account's weekly limit around it. `price` is what the
- * tokens would cost at public API prices, which a subscription does not pay.
- */
-const Used = Schema.Struct({
-  atLeast: Schema.Boolean,
-  models: Schema.Array(
-    Schema.Struct({
-      model: Schema.String,
-      inputTokens: Schema.Number,
-      cachedInputTokens: Schema.Number,
-      outputTokens: Schema.Number,
-    }),
-  ),
-  price: Schema.optional(
-    Schema.Struct({ atLeast: Schema.Boolean, usd: Schema.NullOr(Schema.Number) }),
-  ),
-  limits: Schema.optional(
-    Schema.Array(
-      Schema.Struct({ account: Schema.String, before: Schema.Number, after: Schema.Number }),
-    ),
-  ),
-});
-
-const Weekly = Schema.Array(
-  Schema.Struct({ account: Schema.String, window: Schema.String, percent: Schema.Number }),
-);
-
-const MainSchema = Schema.Struct({
-  branch: Schema.String,
-  local: Schema.NullOr(Schema.String),
-  remote: Schema.optional(Schema.NullOr(Schema.String)),
-});
-
-/** A look at the default branch: what moved, and whether the remote could be read. */
-const Looked = Schema.Struct({ moved: Schema.optional(Schema.String), read: Schema.Boolean });
-
-const branchOf = (date: string, number: number) => `overnight-task/${date}-${number}`;
-
-const promised = <A>(run: (signal: AbortSignal) => Promise<A>) =>
-  Effect.tryPromise({ try: run, catch: (error) => error as Error });
-
-type Guarded = Pick<typeof Night.Type, "limits" | "trial">;
-type Role = (typeof Model)["Type"];
-
-const quotaCheck = (night: Guarded, who: Role): ReturnType<typeof quota.check> =>
-  quota.check({
-    ...who,
-    session: night.limits.session,
-    longer: night.limits.longer,
-    allowUnmetered: night.trial,
-  });
-
-/** How full each of the night's accounts is for the week. One that cannot be read is left out. */
-const weekly = (night: typeof Night.Type, name: string) =>
-  step.try(
-    name,
-    { returns: Weekly },
-    Effect.gen(function* () {
-      const read: Array<(typeof Weekly.Type)[number]> = [];
-      for (const who of [night.builder, night.reviewer]) {
-        if (read.some((each) => each.account === who.instanceId)) continue;
-        // No cap of the night's: a reading is wanted however full the account is.
-        const room = yield* quotaCheck(
-          { trial: night.trial, limits: { ...night.limits, session: 100, longer: 100 } },
-          who,
-        );
-        const window = room.ok ? room.windows.find((each) => each.kind === "weekly") : undefined;
-        if (window !== undefined) {
-          read.push({ account: who.instanceId, window: window.id, percent: window.usedPercent });
-        }
-      }
-      return read;
-    }),
-  );
-
-/** The night's use, and its line. Neither may keep the result from being saved. */
-const reportExtras = Effect.fnUntraced(function* (
-  night: typeof Night.Type,
-  input: {
-    readonly threads: ReadonlyArray<string>;
-    readonly builds: ReadonlyArray<string>;
-    readonly before: (typeof Weekly)["Type"];
-    readonly facts: string;
-  },
-) {
-  const after = yield* weekly(night, "limits-end");
-  const tokens = yield* step.try(
-    "used",
-    {
-      returns: Schema.Struct({
-        atLeast: Used.fields.atLeast,
-        models: Used.fields.models,
-        price: Used.fields.price,
-      }),
-    },
-    Effect.suspend(() => nightData.used(input.threads)),
-  );
-  const limits = (after.outcome === "done" ? after.value : []).flatMap((now) => {
-    const then = input.before.find(
-      (each) => each.account === now.account && each.window === now.window,
-    );
-    return then === undefined
-      ? []
-      : [{ account: now.account, before: then.percent, after: now.percent }];
-  });
-  const used =
-    tokens.outcome === "done"
-      ? { ...tokens.value, ...(limits.length === 0 ? {} : { limits }) }
-      : undefined;
-  if (night.writtenSummary !== true) return { used, written: undefined };
-  const wrote = yield* step.try(
-    "written",
-    { returns: Schema.Struct({ line: Schema.optional(Schema.String) }) },
-    Effect.gen(function* () {
-      const room = yield* quotaCheck(night, night.reviewer);
-      if (!room.ok) return {};
-      const line = yield* nightData.write({
-        instanceId: night.reviewer.instanceId,
-        model: night.reviewer.model,
-        facts: input.facts,
-        threadIds: input.builds,
-      });
-      return Option.isSome(line) ? { line: line.value } : {};
-    }),
-  );
-  return { used, written: wrote.outcome === "done" ? wrote.value.line : undefined };
-});
-
-// Only the Replay agent passes `quota.check` with no limit windows: a real account without any is
-// refused. That is how a trial knows it, and the one guard a trial gets past is `agents.check`.
-const agentCheck = Effect.fnUntraced(function* (night: Guarded, who: Role, cwd: string) {
-  if (night.trial) {
-    const room = yield* quotaCheck(night, who);
-    if (room.ok && room.windows.length === 0) return { ok: true as const };
-  }
-  return yield* agents.check({ ...who, cwd });
-});
-
-/** The kind of key `text` holds, or why it could not be told. Undefined when it may be passed on. */
-const keyIn = (key: string, text: string) =>
+/** How many tasks may start now. With no room or no reading it is one, whose gate says why. */
+const tasksAtOnce = (night: NightOf) =>
   Effect.gen(function* () {
-    const scratch = yield* promised(() => scratchRepo(key, text));
-    const scan = yield* secrets
-      .scan({ cwd: scratch.cwd, commit: "HEAD" })
-      .pipe(Effect.ensuring(Effect.sync(scratch.remove)));
-    if (scan.ok) return undefined;
-    return "matches" in scan
-      ? `It holds something that looks like a key: ${[...new Set(scan.matches.map((m) => m.type))].join(", ")}.`
-      : scan.reason;
-  });
-
-const refuse = (reason: string) => ({ ok: false as const, reason });
-
-/** Everything that must hold before anyone is asked. A reason here means nothing runs. */
-const prepare = (input: typeof Input.Type, runId: string) =>
-  Effect.gen(function* () {
-    // oxlint-disable-next-line dume/no-global-process-runtime -- a workflow file is handed no platform service.
-    if (process.platform === "win32") return refuse("The night runs on macOS and Linux only.");
-    const project = input.project;
-    for (const [index, task] of input.tasks.entries()) {
-      if (task.needs?.some((needed) => needed < 1 || needed > index)) {
-        return refuse(`Task ${index + 1} can only need an earlier task.`);
+    let used = 0;
+    for (const who of [night.builder, night.reviewer]) {
+      const room = yield* quotaCheck(night, who);
+      if (!room.ok) return 1;
+      for (const window of room.windows) {
+        if (window.kind === "session") used = Math.max(used, window.usedPercent);
       }
     }
-    const read = yield* Effect.try({
-      try: () => ({ settings: readSettings(SETTINGS) }),
-      catch: (error) => error as Error,
-    }).pipe(Effect.catch((error) => Effect.succeed({ reason: error.message })));
-    if ("reason" in read) return refuse(read.reason);
-    const { settings } = read;
-    const limits = mergeLimits(DEFAULTS, settings.limits, input.limits);
-    const roles = {
-      builder: candidates(input.builder, settings.builder),
-      reviewer: candidates(input.reviewer, settings.reviewer),
-    };
-    for (const [role, models] of Object.entries(roles)) {
-      if (models.length === 0) {
-        return refuse(`No ${role} is named, in the input or in settings.json.`);
-      }
-    }
-    if (limits.session > 100 || limits.longer > 100) {
-      return refuse("Quota caps are percents, up to 100.");
-    }
-    if (!NodePath.isAbsolute(project) || !NodeFS.existsSync(project)) {
-      return refuse(`There is no folder at ${project}. Give the project's absolute path.`);
-    }
-    const root = yield* promised(() => git(project, "rev-parse", "--show-toplevel"));
-    if (NodeFS.realpathSync(root.trim()) !== NodeFS.realpathSync(project)) {
-      return refuse(`${project} is not the root of a Git repository.`);
-    }
-    const base = yield* promised(() => commitOf(project, input.base ?? "HEAD"));
-    if (base === undefined) return refuse(`There is no commit "${input.base ?? "HEAD"}".`);
-    // Git makes no merge commit without one, which would park every task at its last step.
-    const named = yield* promised(() =>
-      git(project, "var", "GIT_COMMITTER_IDENT").then(
-        () => true,
-        () => false,
-      ),
-    );
-    if (!named) {
-      return refuse("Git has no name and email for commits here. Set user.name and user.email.");
-    }
-    const manifest = yield* promised(() =>
-      git(project, "show", `${base}:package.json`).catch(() => ""),
-    );
-    const remotes = yield* promised(() => git(project, "remote", "-v"));
-    if (/"name"\s*:\s*"@dume\/monorepo"/.test(manifest) || /[/:]dum-e(\.git)?\s/i.test(remotes)) {
-      return refuse("The night never works on Dum-E's own repository.");
-    }
-    const own = yield* promised(() =>
-      projectSettings(settings, project).then(
-        (found) => ({ found }),
-        (error: Error) => ({ reason: `${SETTINGS}: ${error.message}` }),
-      ),
-    );
-    if ("reason" in own) return refuse(own.reason);
-    const { setup, tasks } = mergeCommands(own.found, input);
-    const { protect, never } = own.found;
-    const now = new Date();
-    const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-      .map((part) => String(part).padStart(2, "0"))
-      .join("-");
-    const combined = `overnight/${date}`;
-    // `overnight` itself too: Git cannot hold it beside `overnight/<date>`.
-    for (const branch of [
-      "overnight",
-      combined,
-      ...tasks.map((_, index) => branchOf(date, index + 1)),
-    ]) {
-      if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== undefined) {
-        return refuse(`The branch ${branch} is already there. Rename or delete it first.`);
-      }
-    }
-    const remote = input.remote ?? "origin";
-    const scan = yield* secrets.scan({ cwd: project, commit: base, remote });
-    if (!scan.ok) return refuse(scan.reason);
-    const guarded = { limits, trial: input.trial ?? false };
-    /** The first of a role's models that may work now, and why an earlier one was passed over. */
-    const pick = Effect.fnUntraced(function* (models: ReadonlyArray<Role>) {
-      const reasons: Array<string> = [];
-      for (const who of models) {
-        const allowed = yield* agentCheck(guarded, who, project);
-        // Codex, and Claude after a restart, show the deny list only once they have had a turn.
-        if (!allowed.ok && !("notCheckedYet" in allowed)) {
-          reasons.push(allowed.reason);
-          continue;
-        }
-        const room = yield* quotaCheck(guarded, who);
-        if (!room.ok) {
-          reasons.push(room.reason);
-          continue;
-        }
-        return { ok: true as const, who, note: reasons[0] };
-      }
-      return refuse(reasons.join(" Its fallback: "));
-    });
-    const builder = yield* pick(roles.builder);
-    if (!builder.ok) return builder;
-    const reviewer = yield* pick(roles.reviewer);
-    if (!reviewer.ok) return reviewer;
-    if (reviewer.who.model === builder.who.model) {
-      return refuse("The reviewer must be a different model from the builder.");
-    }
-    const night = {
-      project,
-      base,
-      date,
-      remote,
-      builder: builder.who,
-      reviewer: reviewer.who,
-      setup,
-      tasks,
-      limits,
-      trial: guarded.trial,
-      askedAt: now.getTime(),
-      branch: combined,
-      threadLinks: input.threadLinks ?? true,
-      writtenSummary: input.writtenSummary ?? true,
-      ...(protect?.length ? { protect } : {}),
-      ...(never?.length ? { never } : {}),
-      ...(settings.mayAssume?.length ? { mayAssume: settings.mayAssume } : {}),
-      ...(builder.note === undefined ? {} : { builderNote: builder.note }),
-      ...(reviewer.note === undefined ? {} : { reviewerNote: reviewer.note }),
-    };
-    const failed = yield* Effect.interruptible(
-      promised((signal) =>
-        runClean({
-          repo: project,
-          commit: base,
-          key: `${runId}/prepare`,
-          commands: [...night.setup, ...new Set(night.tasks.flatMap((task) => task.checks))],
-          commandMs: limits.checkMinutes * MINUTE,
-          totalMs: limits.nightHours * HOUR,
-          signal,
-        }),
-      ),
-    );
-    if (failed !== undefined) {
-      const held = yield* keyIn(`${runId}/prepare`, failed);
-      return refuse(
-        `The unchanged code does not pass. ${held === undefined ? failed : `Output withheld. ${held}`}`,
-      );
-    }
-    return { ok: true as const, night };
+    return used < EASE_AT ? AT_ONCE : AT_ONCE - 1;
   });
-
-/** The agent's word counts for nothing: the commit is read from Git and checked from scratch. */
-const check = (
-  night: typeof Night.Type,
-  input: {
-    readonly key: string;
-    readonly number: number;
-    /** What the task started from, and the commit the last round left. */
-    readonly from: string;
-    readonly before: string | undefined;
-    readonly reported: string | undefined;
-    readonly leftMs: number;
-    readonly nightEnd: number;
-  },
-) =>
-  Effect.gen(function* () {
-    const started = Date.now();
-    const { project, limits } = night;
-    const { from, reported } = input;
-    const branch = branchOf(night.date, input.number);
-    const task = night.tasks[input.number - 1]!;
-    const tip = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
-    const park = (reason: string) => ({
-      ok: false,
-      tip,
-      reason,
-      ms: Date.now() - started,
-    });
-    const fixable = (reason: string, failure: string) => ({ ...park(reason), failure });
-    const worktree = yield* promised(() => worktreeOf(project, branch));
-    const allowed = yield* agentCheck(night, night.builder, worktree ?? project);
-    if (!allowed.ok) return park(allowed.reason);
-    if (tip === undefined) return park(`There is no branch ${branch}.`);
-    if (input.before !== undefined && tip === input.before) {
-      return park("The fix made no new commit.");
-    }
-    if (tip === from) return park("Nothing was committed.");
-    if (!(yield* promised(() => descendsFrom(project, tip, from)))) {
-      return park(`${branch} no longer descends from the commit the task started on.`);
-    }
-    if (reported !== undefined && (yield* promised(() => commitOf(project, reported))) !== tip) {
-      return park(`The agent reported ${reported}, but ${branch} is at ${tip}.`);
-    }
-    // Before anything that a builder could be sent back for: a key goes to no agent.
-    const scan = yield* secrets.scan({ cwd: project, commit: tip, remote: night.remote });
-    if (!scan.ok) {
-      const where =
-        "matches" in scan
-          ? ` ${scan.matches.map((m) => `${m.type} in ${m.file ?? "a commit message"}:${m.line}`).join(", ")}`
-          : "";
-      return park(`${scan.reason}${where}`);
-    }
-    const changed = yield* promised(() =>
-      protectedChanges({
-        cwd: project,
-        base: from,
-        commit: tip,
-        mayChange: task.mayChange ?? [],
-        protect: night.protect,
-        never: night.never,
-      }),
-    );
-    if (changed.length > 0) {
-      const reason = `Changed protected files: ${cut(changed.join(", "), 2_000)}`;
-      return fixable(reason, reason);
-    }
-    const failed = yield* Effect.interruptible(
-      promised((signal) =>
-        runClean({
-          repo: project,
-          commit: tip,
-          key: input.key,
-          commands: [...night.setup, ...task.checks],
-          commandMs: limits.checkMinutes * MINUTE,
-          totalMs: Math.min(input.leftMs, input.nightEnd - Date.now()),
-          signal,
-        }),
-      ),
-    );
-    if (failed !== undefined) {
-      const held = yield* keyIn(input.key, failed);
-      // The first line is the command and how it failed; the rest is what it printed.
-      const which = failed.split("\n", 1)[0]!;
-      return held === undefined
-        ? fixable(failed, which)
-        : park(`${which} Output withheld. ${held}`);
-    }
-    if ((yield* promised(() => commitOf(project, `refs/heads/${branch}`))) !== tip) {
-      return park(`${branch} moved while it was being checked.`);
-    }
-    return { ok: true, tip, ms: Date.now() - started };
-  });
-
-/** What the builder's worktree holds uncommitted, which a review must leave as it was. */
-const uncommitted = (project: string, branch: string) =>
-  promised(async () => {
-    const worktree = await worktreeOf(project, branch);
-    return worktree === undefined ? "" : git(worktree, "status", "--porcelain");
-  });
-
-/**
- * Whether a finished turn of the reviewer is a review of `commit` to go by. It also puts the task
- * branch back if it moved: nothing the reviewer makes may end up on it.
- */
-const judgeReview = (
-  night: typeof Night.Type,
-  input: {
-    readonly key: string;
-    readonly number: number;
-    readonly commit: string;
-    readonly dirt: string;
-    readonly cwd: string;
-    readonly failed: string | undefined;
-    readonly review: (typeof Review)["Type"] | undefined;
-  },
-) =>
-  Effect.gen(function* () {
-    const { project } = night;
-    const { commit, review } = input;
-    const branch = branchOf(night.date, input.number);
-    const judged = (
-      reason: string | undefined,
-      findings: (typeof Reviewed)["Type"]["findings"],
-    ) => ({ now: Date.now(), reason, findings });
-    const none = (reason: string) => judged(reason, []);
-    const tip = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
-    if (tip !== commit) {
-      yield* promised(() =>
-        git(project, "update-ref", `refs/heads/${branch}`, commit, ...(tip ? [tip] : [])),
-      );
-      return none(
-        `${branch} moved during the review, to ${tip ?? "nothing"}. It was put back at ${commit}.`,
-      );
-    }
-    if ((yield* uncommitted(project, branch)) !== input.dirt) {
-      return none("Files in the builder's worktree changed during the review.");
-    }
-    if (review === undefined) return none(`No review: ${cut(input.failed ?? "it gave none")}`);
-    const allowed = yield* agentCheck(night, night.reviewer, input.cwd);
-    if (!allowed.ok) return none(`No review to go by. ${allowed.reason}`);
-    if (review.status === "blocked") {
-      return none(`The reviewer could not review it: ${cut(review.note ?? "no note")}`);
-    }
-    const read = review.commit;
-    if (read === undefined || (yield* promised(() => commitOf(project, read))) !== commit) {
-      return none(`The review is of ${read ?? "no commit"}, not of ${commit}.`);
-    }
-    if (review.findings === undefined) return none("The review gave no list of findings.");
-    const findings = trimFindings(review.findings);
-    const held = yield* keyIn(input.key, describeFindings(findings));
-    if (held !== undefined) return none(`The review was withheld. ${held}`);
-    return judged(undefined, findings);
-  });
-
-/** Room for one turn of `who`: a limit that resets before the night ends is waited out. */
-const roomFor = Effect.fnUntraced(function* (
-  night: typeof Night.Type,
-  who: Role,
-  /** Names the steps, apart for each turn asked for. */
-  name: string,
-  nightEnd: number,
-  and: Effect.Effect<string | undefined, Error, never> | undefined,
-) {
-  for (let tries = 1; ; tries++) {
-    const gate = yield* step(
-      `${name}-${tries}`,
-      {
-        returns: Schema.Struct({
-          now: Schema.Number,
-          ok: Schema.Boolean,
-          reason: Schema.optional(Schema.String),
-          resetsAt: Schema.optional(Schema.String),
-          /** The builder's uncommitted files before a review. */
-          dirt: Schema.optional(Schema.String),
-        }),
-      },
-      Effect.gen(function* () {
-        const room = yield* quotaCheck(night, who);
-        if (!room.ok) {
-          return { now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
-        }
-        if (and === undefined) return { now: Date.now(), ok: true };
-        // A reviewer has had no turn here yet when Codex cannot say what it enforces.
-        const allowed = yield* agentCheck(night, who, night.project);
-        if (!allowed.ok && !("notCheckedYet" in allowed)) {
-          return { now: Date.now(), ok: false, reason: allowed.reason };
-        }
-        // Unreadable files park this task: failing the step would pause the whole night.
-        return yield* and.pipe(
-          Effect.match({
-            onSuccess: (dirt) => ({ now: Date.now(), ok: true, dirt }),
-            onFailure: (error) => ({
-              now: Date.now(),
-              ok: false,
-              reason: cut(error.message, 2_000),
-            }),
-          }),
-        );
-      }),
-    );
-    if (gate.now >= nightEnd) {
-      return { over: `The night's ${night.limits.nightHours} hours were over.` };
-    }
-    if (gate.ok) return { now: gate.now, dirt: gate.dirt ?? "" };
-    const resetsAt = gate.resetsAt === undefined ? undefined : Date.parse(gate.resetsAt);
-    if (resetsAt === undefined) return { parked: gate.reason ?? "No room for a turn." };
-    if (resetsAt + 2 * MINUTE >= nightEnd || tries > 3) {
-      return { over: gate.reason ?? "Out of quota." };
-    }
-    yield* sleep(`${name}-${tries}-wait`, Math.max(MINUTE, resetsAt + 2 * MINUTE - gate.now));
-  }
-});
-
-/** Compares the default branch, here and on the remote, with where the night found it. */
-const look = (night: typeof Night.Type, name: string, found: MainAt) =>
-  step(
-    name,
-    { returns: Looked },
-    promised(async () => {
-      const now = await mainAt(night.project, night.remote, found.branch);
-      return { moved: mainMoved(found, now, night.remote), read: now.remote !== undefined };
-    }),
-  );
-
-/** Builds the merge of a reviewed task and checks it. No ref moves here. */
-const merge = (
-  night: typeof Night.Type,
-  input: {
-    readonly key: string;
-    readonly number: number;
-    readonly commit: string;
-    readonly threadId: string;
-    /** Where the night's branch was left, and the tasks already on it. */
-    readonly tip: string | undefined;
-    readonly combined: ReadonlyArray<number>;
-    readonly nightEnd: number;
-  },
-) =>
-  Effect.gen(function* () {
-    const { project, branch, limits } = night;
-    const failed = (reason: string) => ({ ok: false, reason });
-    const at = yield* promised(() => commitOf(project, `refs/heads/${branch}`));
-    if (at !== input.tip) return failed(movedBySomeone(branch, at, input.tip));
-    const task = night.tasks[input.number - 1]!;
-    const made = yield* promised(() =>
-      mergeCommit({
-        cwd: project,
-        onto: input.tip ?? night.base,
-        commit: input.commit,
-        message: mergeMessage(
-          input.number,
-          task.title,
-          night.threadLinks ? input.threadId : undefined,
-        ),
-      }),
-    );
-    if ("conflicts" in made) {
-      return failed(`It conflicts with ${branch} in ${cut(made.conflicts.join(", "), 2_000)}.`);
-    }
-    const scan = yield* secrets.scan({ cwd: project, commit: made.commit, remote: night.remote });
-    if (!scan.ok) {
-      const where =
-        "matches" in scan
-          ? ` ${scan.matches.map((m) => `${m.type} in ${m.file ?? "a commit message"}:${m.line}`).join(", ")}`
-          : "";
-      return failed(`${scan.reason}${where}`);
-    }
-    const checks = [...input.combined, input.number].flatMap(
-      (number) => night.tasks[number - 1]!.checks,
-    );
-    const broke = yield* Effect.interruptible(
-      promised((signal) =>
-        runClean({
-          repo: project,
-          commit: made.commit,
-          key: input.key,
-          commands: [...night.setup, ...new Set(checks)],
-          commandMs: limits.checkMinutes * MINUTE,
-          totalMs: input.nightEnd - Date.now(),
-          signal,
-        }),
-      ),
-    );
-    if (broke === undefined) return { ok: true, commit: made.commit };
-    const held = yield* keyIn(input.key, broke);
-    const output =
-      held === undefined ? broke : `${broke.split("\n", 1)[0]!} Output withheld. ${held}`;
-    return failed(`Combined with the other tasks, it does not pass. ${output}`);
-  });
-
-const firstLine = (text: string) => cut(text.split("\n", 1)[0]!, 200);
-
-/** The night in words, which the run page and its lists show first. */
-const summarize = (
-  night: typeof Night.Type,
-  tasks: ReadonlyArray<typeof Outcome.Type>,
-  tip: string | undefined,
-  main: string,
-) => {
-  const count = tasks.filter((task) => task.status === "combined").length;
-  return [
-    tip === undefined
-      ? `Nothing was combined, so ${night.branch} was not made.`
-      : `${count} of ${tasks.length} task(s) combined into ${night.branch}, at ${tip.slice(0, 10)}. Not pushed.`,
-    ...tasks.map(
-      (task) =>
-        `${task.task}. ${task.status.replace("_", " ")}: ${task.title.replace(/\s+/g, " ")}${task.reason === undefined ? "" : ` (${firstLine(task.reason)})`}`,
-    ),
-    main,
-  ].join("\n");
-};
-
-/**
- * One task: build, then check and review, with up to two fix rounds in the builder's own thread.
- * `over` is set when the night has no room left, for this task or any after it.
- */
-const runTask = Effect.fnUntraced(function* (
-  night: typeof Night.Type,
-  run: { readonly id: string },
-  number: number,
-  from: string,
-  nightEnd: number,
-  found: MainAt,
-) {
-  const { limits, project } = night;
-  const task = night.tasks[number - 1]!;
-  const branch = branchOf(night.date, number);
-  const about = { task: number, title: task.title };
-  let thread: { readonly threadId: string } | undefined;
-  let rounds = 0;
-  let spent = 0;
-  let before: string | undefined;
-  let feedback: string | undefined;
-  /** Why the last commit went back to the builder. */
-  let sentBack = "";
-  const failures = new Set<string>();
-  /** The threads this task's turns ran in, builder first. */
-  const threads = new Set<string>();
-
-  const kept = () =>
-    thread === undefined ? about : { ...about, branch, threadId: thread.threadId, rounds };
-  /** Whether the remote could be read at the last look. */
-  let read = true;
-  let moved: string | undefined;
-  const parked = (reason: string, over?: string) => ({
-    threads,
-    outcome: { ...kept(), status: "parked" as const, reason },
-    over,
-    moved,
-    read,
-  });
-  const stopped = () => parked(`The night stopped: ${moved}`, `The night stopped: ${moved}`);
-  /** What one turn may take: of the turn's limit, the task's time and the night's. */
-  const turnMs = (now: number) =>
-    Math.min(limits.turnMinutes * MINUTE, limits.taskMinutes * MINUTE - spent, nightEnd - now);
-  const outOfTime = `The task's ${limits.taskMinutes} minutes were used up.`;
-
-  for (;;) {
-    const suffix = rounds === 0 ? `${number}` : `${number}-${rounds}`;
-    const room = yield* roomFor(night, night.builder, `gate-${suffix}`, nightEnd, undefined);
-    if (room.over !== undefined) {
-      return thread === undefined
-        ? {
-            threads,
-            outcome: { ...about, status: "not_run" as const, reason: room.over },
-            over: room.over,
-            moved,
-            read,
-          }
-        : parked(`${room.over} ${sentBack}`.trim(), room.over);
-    }
-    if (room.parked !== undefined) return parked(room.parked);
-    if (turnMs(room.now!) <= 0) return parked(outOfTime);
-
-    const built = yield* agent.try(rounds === 0 ? `build-${number}` : `fix-${suffix}`, {
-      returns: Built,
-      timeout: turnMs(room.now!),
-      deadline: nightEnd,
-      limitWaits: 3,
-      ...(thread === undefined
-        ? {
-            brief: buildBrief(night.setup, task, night),
-            model: night.builder,
-            project,
-            title: `Overnight ${number}: ${task.title}`,
-            workspace: { type: "worktree" as const, baseRef: from, branch },
-            runtimeMode: "auto" as const,
-          }
-        : { brief: feedback!, thread }),
-    });
-    thread = built.thread ?? thread;
-    if (thread !== undefined) threads.add(thread.threadId);
-    const turned = yield* step(
-      `built-${suffix}`,
-      { returns: Schema.Number },
-      Effect.sync(() => Date.now()),
-    );
-    spent += Math.max(0, turned - room.now! - (built.waitedMs ?? 0));
-    ({ moved, read } = yield* look(night, `main-${suffix}`, found));
-    if (moved !== undefined) return stopped();
-    if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
-    if (built.value.status !== "done") {
-      const done = parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
-      return { ...done, outcome: { ...done.outcome, asked: true } };
-    }
-
-    const checking = yield* step.try(
-      `check-${suffix}`,
-      { returns: Checked },
-      check(night, {
-        key: `${run.id}/check-${suffix}`,
-        number,
-        from,
-        before,
-        reported: built.value.commit,
-        leftMs: limits.taskMinutes * MINUTE - spent,
-        nightEnd,
-      }),
-    );
-    if (checking.outcome === "failed") return parked(checking.reason);
-    const checkedAt = checking.value;
-    spent += checkedAt.ms;
-    before = checkedAt.tip;
-    if (!checkedAt.ok) {
-      const reason = checkedAt.reason!;
-      if (checkedAt.failure === undefined) return parked(reason);
-      if (failures.has(checkedAt.failure)) {
-        return parked(`The same check failed twice. ${reason}`);
-      }
-      if (rounds === FIX_ROUNDS) return parked(reason);
-      failures.add(checkedAt.failure);
-      feedback = fixBrief("checks", reason);
-      sentBack = reason;
-      rounds++;
-      continue;
-    }
-
-    const commit = checkedAt.tip!;
-    const turn = `${number}-${rounds}`;
-    const reviewing = yield* roomFor(
-      night,
-      night.reviewer,
-      `review-gate-${turn}`,
-      nightEnd,
-      uncommitted(project, branch),
-    );
-    if (reviewing.over !== undefined) {
-      return parked(`No review. ${reviewing.over}`, reviewing.over);
-    }
-    if (reviewing.parked !== undefined) return parked(`No review. ${reviewing.parked}`);
-    if (turnMs(reviewing.now!) <= 0) return parked(`No review. ${outOfTime}`);
-    // A branch of its own, so nothing it commits lands on the task's.
-    const reading = `overnight-review/${night.date}-${turn}-${run.id.slice(0, 8)}`;
-    const review = yield* agent.try(`review-${turn}`, {
-      brief: reviewBrief(task, from, commit),
-      returns: Review,
-      model: night.reviewer,
-      project,
-      title: `Overnight ${number} review: ${task.title}`,
-      workspace: { type: "worktree", baseRef: commit, branch: reading },
-      runtimeMode: "auto",
-      timeout: turnMs(reviewing.now!),
-      deadline: nightEnd,
-      limitWaits: 3,
-    });
-    if (review.thread !== undefined) threads.add(review.thread.threadId);
-    const judged = yield* step.try(
-      `reviewed-${turn}`,
-      { returns: Reviewed },
-      Effect.gen(function* () {
-        const cwd = yield* promised(() => worktreeOf(project, reading));
-        return yield* judgeReview(night, {
-          key: `${run.id}/reviewed-${turn}`,
-          number,
-          commit,
-          dirt: reviewing.dirt!,
-          cwd: cwd ?? project,
-          failed: review.outcome === "failed" ? review.reason : undefined,
-          review: review.outcome === "done" ? review.value : undefined,
-        });
-      }),
-    );
-    if (judged.outcome === "failed") return parked(judged.reason);
-    spent += Math.max(0, judged.value.now - reviewing.now! - (review.waitedMs ?? 0));
-    ({ moved, read } = yield* look(night, `main-review-${turn}`, found));
-    if (moved !== undefined) return stopped();
-    if (judged.value.reason !== undefined) return parked(judged.value.reason);
-
-    const blocking = judged.value.findings.filter((finding) => finding.blocking);
-    const open = judged.value.findings.filter((finding) => !finding.blocking);
-    if (blocking.length === 0) {
-      return {
-        threads,
-        outcome: {
-          ...kept(),
-          status: "reviewed" as const,
-          commit,
-          threadId: thread!.threadId,
-          findings: open,
-        },
-        over: undefined,
-        moved,
-        read,
-      };
-    }
-    const problems = describeFindings(blocking);
-    if (rounds === FIX_ROUNDS) {
-      const done = parked(`The review still blocks it.\n${cut(problems, 2_000)}`);
-      return { ...done, outcome: { ...done.outcome, findings: open } };
-    }
-    feedback = fixBrief("review", problems);
-    sentBack = `The review blocked it.\n${cut(problems, 2_000)}`;
-    rounds++;
-  }
-});
 
 export default workflow(
   "overnight",
@@ -1036,7 +70,8 @@ export default workflow(
         unchanged: Schema.Literals(["confirmed", "moved", "not_confirmed"]),
         detail: Schema.String,
       }),
-      pushed: Schema.Literal(false),
+      /** Whether any task's branch was pushed. */
+      pushed: Schema.Boolean,
       tasks: Schema.Array(Outcome),
       used: Schema.optional(Used),
       /** A model's line about the night. */
@@ -1065,19 +100,19 @@ export default workflow(
     );
     if (prepared.outcome === "failed") return yield* stop(prepared.reason);
     if (!prepared.value.ok) return yield* stop(prepared.value.reason);
-    const night = prepared.value.night;
-    const { limits, project } = night;
+    const approved = prepared.value.night;
+    const { limits, project } = approved;
     yield* title(
-      `${night.trial ? "Trial night" : "Overnight"}: ${night.tasks.length} task(s) in ${NodePath.basename(project)}`,
+      `${approved.trial ? "Trial night" : "Overnight"}: ${approved.tasks.length} task(s) in ${NodePath.basename(project)}`,
     );
 
     // Only an answer given in the app carries a session. An agent's answer asks again.
-    let lastAnswer = night.askedAt;
+    let lastAnswer = approved.askedAt;
     let startedAt: number | undefined;
     for (let asked = 1; startedAt === undefined; asked++) {
-      const left = night.askedAt + APPROVAL_WINDOW - lastAnswer;
+      const left = approved.askedAt + APPROVAL_WINDOW - lastAnswer;
       if (left <= 0 || asked > 20) break;
-      const { title: heading, body } = question(night);
+      const { title: heading, body } = question(approved);
       const answer = yield* ask(`start-${asked}`, {
         title: heading,
         data: { body },
@@ -1098,128 +133,88 @@ export default workflow(
     const found = yield* step(
       "main-start",
       { returns: MainSchema },
-      promised(() => mainAt(project, night.remote)),
+      promised(() => mainAt(project, approved.remote)),
     );
 
-    const limitsAtStart = yield* weekly(night, "limits-start");
-    /** Every thread the night's turns ran in, and of those the builders'. */
-    const threads: Array<string> = [];
-    const builds: Array<string> = [];
-
-    const tasks: Array<typeof Outcome.Type> = [];
-    /** The tasks on the night's branch, in the order they got there. */
-    const combined: Array<number> = [];
-    let tip: string | undefined;
-    let over: string | undefined;
-    let moved: string | undefined;
-    for (const [index, task] of night.tasks.entries()) {
-      const number = index + 1;
-      const about = { task: number, title: task.title };
-      const needed = task.needs ?? [];
-      const missing = needed.filter((each) => !combined.includes(each));
-      if (missing.length > 0) {
-        const reason = `Needs task ${missing.join(", ")}, not combined.`;
-        tasks.push({ ...about, status: "skipped", reason });
-        continue;
-      }
-      if (over !== undefined) {
-        tasks.push({ ...about, status: "not_run", reason: over });
-        continue;
-      }
-      // A task that needs others starts from the night's branch, which holds them all.
-      const from = needed.length === 0 ? night.base : tip!;
-      const done = yield* runTask(night, run, number, from, nightEnd, found);
-      over = done.over;
-      moved = done.moved;
-      const [build] = done.threads;
-      if (build !== undefined) builds.push(build);
-      threads.push(...done.threads);
-      let outcome: typeof done.outcome & { readonly size?: (typeof Outcome.Type)["size"] } =
-        done.outcome;
-      if ("branch" in outcome) {
-        const reviewed = outcome.status === "reviewed" ? outcome.commit : undefined;
-        const measured = yield* step.try(
-          `size-${number}`,
-          { returns: Schema.Struct({ size: Outcome.fields.size }) },
-          promised(async () => {
-            const commit =
-              reviewed ?? (await commitOf(project, `refs/heads/${branchOf(night.date, number)}`));
-            const size =
-              commit === undefined ? undefined : await changedSize(project, from, commit);
-            return size === undefined || size.files === 0 ? {} : { size };
-          }),
-        );
-        if (measured.outcome === "done" && measured.value.size !== undefined) {
-          outcome = { ...outcome, size: measured.value.size };
+    const limitsAtStart = yield* weekly(approved, "limits-start");
+    const began = limitsAtStart.outcome === "done" ? limitsAtStart.value : [];
+    const night: NightOf = { ...approved, began };
+    const attempt = ({ number, from }: Work, resume?: Resume) =>
+      Effect.gen(function* () {
+        const done: Tried =
+          night.tasks[number - 1]!.kind === "test"
+            ? yield* runTest(night, run, number, from, nightEnd, found)
+            : yield* runTask(night, run, number, from, nightEnd, found, resume);
+        return done;
+      });
+    const { board, land, publish, watch, mend } = landing({ night, run, found, nightEnd, attempt });
+    const results = new Map<number, TaskOutcome>();
+    const pending = night.tasks.map((_, index) => index + 1);
+    const settle = (number: number, outcome: TaskOutcome) => {
+      results.set(number, outcome);
+      pending.splice(pending.indexOf(number), 1);
+    };
+    const needsOf = (number: number) => night.tasks[number - 1]!.needs ?? [];
+    for (let group = 1; pending.length > 0; group++) {
+      const { combined, made, over } = board();
+      // In order, so that what a skipped task was needed by is settled after it.
+      // A copy, since settling takes from the list.
+      for (const number of pending.slice()) {
+        const about = { task: number, title: night.tasks[number - 1]!.title };
+        const missing = needsOf(number).filter((each) => !combined.includes(each));
+        if (missing.some((each) => results.has(each))) {
+          const reason = `Needs task ${missing.join(", ")}, not combined.`;
+          settle(number, { ...about, status: "skipped", reason });
+        } else if (over !== undefined && missing.length === 0) {
+          settle(number, { ...about, status: "not_run", reason: over });
         }
       }
-      if (outcome.status !== "reviewed") {
-        tasks.push(outcome);
-        continue;
-      }
-      const park = (reason: string) => tasks.push({ ...outcome, status: "parked", reason });
-      const merged = yield* step.try(
-        `merge-${number}`,
-        {
-          returns: Schema.Struct({
-            ok: Schema.Boolean,
-            commit: Schema.optional(Schema.String),
-            reason: Schema.optional(Schema.String),
-          }),
-        },
-        merge(night, {
-          key: `${run.id}/merge-${number}`,
-          number,
-          commit: outcome.commit,
-          threadId: outcome.threadId,
-          tip,
-          combined,
-          nightEnd,
-        }),
+      if (pending.length === 0) break;
+      const atOnce = yield* step(
+        `at-once-${group}`,
+        { returns: Schema.Number },
+        tasksAtOnce(night),
       );
-      if (merged.outcome === "failed" || !merged.value.ok) {
-        park(merged.outcome === "failed" ? merged.reason : merged.value.reason!);
-        continue;
-      }
-      const made = merged.value.commit!;
-      // Apart from the check, so that asking again after a restart only finds it done.
-      const move = yield* step.try(
-        `move-${number}`,
-        {
-          returns: Schema.Struct({
-            moved: Schema.optional(Schema.String),
-            reason: Schema.optional(Schema.String),
-          }),
-        },
-        promised(async () => {
-          // The checks took a while: nothing is combined once the default branch has moved.
-          const gone = mainMoved(
-            found,
-            await mainAt(project, night.remote, found.branch),
-            night.remote,
-          );
-          if (gone !== undefined) return { moved: gone };
-          const input = { cwd: project, branch: night.branch, from: tip, to: made };
-          return { reason: await moveBranch(input) };
-        }),
+      const batch: Array<Work> = [];
+      const ready = pending.filter((number) =>
+        needsOf(number).every((each) => combined.includes(each)),
       );
-      if (move.outcome === "failed") {
-        park(move.reason);
-      } else if (move.value.moved !== undefined) {
-        moved = move.value.moved;
-        over = `The night stopped: ${moved}`;
-        park(over);
-      } else if (move.value.reason !== undefined) {
-        park(move.value.reason);
-      } else {
-        tip = made;
-        combined.push(number);
-        tasks.push({ ...outcome, status: "combined", merge: made });
+      for (const number of ready.slice(0, atOnce)) {
+        const start = yield* startOf(night, number, needsOf(number), made);
+        if (start.from === undefined) {
+          const about = { task: number, title: night.tasks[number - 1]!.title };
+          settle(number, { ...about, status: "parked", reason: start.reason });
+        } else {
+          batch.push({ number, from: start.from });
+        }
+      }
+      const tried = yield* Effect.forEach(batch, (work) => attempt(work), {
+        concurrency: "unbounded",
+      });
+      const opened: Array<Parameters<typeof watch>> = [];
+      for (const [index, work] of batch.entries()) {
+        const landed = yield* land(work, 0, tried[index]!);
+        if ("parked" in landed) {
+          settle(work.number, landed.parked);
+          continue;
+        }
+        const published = yield* publish(work, 0, landed.landed);
+        if (published.url === undefined) settle(work.number, published.landed.outcome);
+        else opened.push([work, 0, published.landed, published.url]);
+      }
+      // CI is only waited on, so the group's runs are waited for together.
+      const watched = yield* Effect.forEach(opened, (each) => watch(...each), {
+        concurrency: "unbounded",
+      });
+      for (const [index, [work]] of opened.entries()) {
+        settle(work.number, yield* mend(work, watched[index]!));
       }
     }
+    const tasks = night.tasks.map((_, index) => results.get(index + 1)!);
 
     const last = yield* look(night, "main-end", found);
-    moved ??= last.moved;
+    const { tip, threads, builds } = board();
+    const moved = board().moved ?? last.moved;
     const read = found.remote !== undefined && last.read;
     const main = {
       branch: found.branch,
@@ -1244,7 +239,7 @@ export default workflow(
     const extras = yield* reportExtras(night, {
       threads,
       builds,
-      before: limitsAtStart.outcome === "done" ? limitsAtStart.value : [],
+      before: began,
       facts: [summary, ...open].join("\n"),
     });
     return {
@@ -1256,7 +251,7 @@ export default workflow(
       branch: night.branch,
       commit: tip,
       main,
-      pushed: false as const,
+      pushed: tasks.some((task) => task.pr !== undefined),
       tasks,
     };
   }),

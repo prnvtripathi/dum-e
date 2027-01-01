@@ -14,7 +14,6 @@ import type {
   WorkflowDefinitionProblem,
 } from "@dume/contracts/workflow";
 import * as Cause from "effect/Cause";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -40,6 +39,7 @@ import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowReads from "./WorkflowReads.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
+import { installShipped } from "./shipped.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Checks from "./checks.ts";
@@ -47,9 +47,6 @@ import * as NightData from "./nightData.ts";
 import * as Projects from "./projects.ts";
 import * as Quota from "./quota.ts";
 import * as Workflows from "./Workflows.ts";
-
-/** A folder of definition files, or one file, in place of the folder in the Dum-E home. */
-const definitionsOverride = Config.String("DUME_WORKFLOWS").pipe(Config.option);
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
@@ -1167,7 +1164,7 @@ export const skipMissedSchedules = Effect.gen(function* () {
  */
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
-    const override = yield* definitionsOverride;
+    const override = yield* ServerConfig.workflowsOverride;
     const config = yield* ServerConfig.ServerConfig;
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const quota = Layer.succeed(Quota.Quota, yield* Quota.make);
@@ -1216,6 +1213,20 @@ export const layer = Layer.effectContext(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),
     );
+    const install = (directory: string) =>
+      Effect.sync(() => installShipped(directory)).pipe(
+        Effect.flatMap((own) =>
+          own.length === 0
+            ? Effect.void
+            : Effect.logInfo("Dum-E's workflows were left as they are, as files were changed", {
+                directory,
+                files: own,
+              }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Dum-E's workflows could not be written", Cause.pretty(cause)),
+        ),
+      );
     let stopSeen = false;
     const apply = Effect.gen(function* () {
       if ((yield* runGate.current) !== null) stopSeen = true;
@@ -1223,7 +1234,10 @@ export const layer = Layer.effectContext(
         stopSeen = false;
         yield* skipMissedSchedules.pipe(Effect.provideService(SqlClient.SqlClient, sql));
       }
-      yield* gated.turn(yield* enabled);
+      const on = yield* enabled;
+      // Before the folder is loaded. A folder of the user's own choosing is left alone.
+      if (on && Option.isNone(override)) yield* install(where);
+      yield* gated.turn(on);
     });
     // Before anything is swept, so no run sees its agent stopped and carries on.
     yield* runGate.onStop(apply);

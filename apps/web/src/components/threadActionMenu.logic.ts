@@ -19,6 +19,7 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "lift-run-limits"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -137,6 +138,8 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
+  /** The server can lift run limits, and this connection may change its settings. */
+  readonly canLiftRunLimits?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -168,6 +171,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "popout",
     "new-thread-on-branch",
     "project-settings",
+    // It needs permission to change settings instead, and is left out without it.
+    "lift-run-limits",
     "mark-unread",
     "copy",
     "copy-path",
@@ -665,6 +670,15 @@ export function buildThreadActionMenuItems(
                 checked: !state.autoSettleEnabled,
               },
             ],
+          },
+        ]
+      : []),
+    ...(state.canLiftRunLimits
+      ? [
+          {
+            id: "lift-run-limits" as const,
+            label: resolve(msg("No time or turn limit for 24 hours")),
+            icon: "timer-off",
           },
         ]
       : []),

@@ -361,6 +361,7 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as RunGate from "./orchestration-v2/RunGate.ts";
+import * as RunLimitLifts from "./orchestration-v2/RunLimitLifts.ts";
 import * as RunStopService from "./orchestration-v2/RunStopService.ts";
 import * as TelegramService from "./telegram/TelegramService.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -1282,8 +1283,11 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.telegramConfirm,
   WS_METHODS.telegramCancelPairing,
   WS_METHODS.telegramReconnect,
+  WS_METHODS.telegramSendTest,
   WS_METHODS.telegramSettings,
   WS_METHODS.subscribeTelegram,
+  WS_METHODS.runLimitLiftSet,
+  WS_METHODS.runLimitLiftState,
   WS_METHODS.runStopStop,
   WS_METHODS.runStopRelease,
   WS_METHODS.subscribeRunStop,
@@ -2240,6 +2244,7 @@ export const layerServerConfigWsRpc = (options: {
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const runStops = yield* RunStopService.RunStopService;
+      const runLimitLifts = yield* RunLimitLifts.make;
       // Optional, as the decision log is: test runtimes are built without it.
       const telegramService = yield* Effect.serviceOption(TelegramService.TelegramService);
       const telegram = Effect.gen(function* () {
@@ -2439,6 +2444,8 @@ export const layerServerConfigWsRpc = (options: {
           Effect.flatMap(telegram, (service) => service.cancelPairing),
         [WS_METHODS.telegramReconnect]: (_input) =>
           Effect.flatMap(telegram, (service) => service.reconnect),
+        [WS_METHODS.telegramSendTest]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.sendTest),
         [WS_METHODS.telegramSettings]: (input) =>
           Effect.flatMap(telegram, (service) => service.updateSettings(input)),
         [WS_METHODS.subscribeTelegram]: (_input) =>
@@ -2446,6 +2453,8 @@ export const layerServerConfigWsRpc = (options: {
             onNone: () => Stream.empty,
             onSome: (service) => service.changes,
           }),
+        [WS_METHODS.runLimitLiftSet]: (input) => runLimitLifts.set(input),
+        [WS_METHODS.runLimitLiftState]: ({ threadId }) => runLimitLifts.state(threadId),
         [WS_METHODS.runStopStop]: (input) =>
           whenReady(runStops.stop(input.from ?? "a connected device")),
         [WS_METHODS.runStopRelease]: (_input) => whenReady(runStops.release),
@@ -3890,8 +3899,8 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsNightReport]: (_input) =>
-            NightReport.latest().pipe(
+          [WS_METHODS.workflowsNightReport]: ({ runId }) =>
+            NightReport.latest(runId).pipe(
               Effect.map((night) => ({ night })),
               Effect.provideService(Workflows.Workflows, workflows),
               Effect.provideService(VcsProcess.VcsProcess, vcsProcess),

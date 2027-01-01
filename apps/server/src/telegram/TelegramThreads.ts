@@ -36,8 +36,9 @@ const decodePayload = Schema.decodeUnknownOption(Payload);
 const encodePayload = Schema.encodeSync(Payload);
 
 export const THREAD_LABELS = {
-  "thread-stop": "Stop",
+  "thread-stop": "Stop the agent",
   "thread-resume": "Resume",
+  "thread-retry": "Try again",
   "thread-pr": "Open pull request",
   "thread-open": "Open",
   "thread-send": "Send",
@@ -88,7 +89,7 @@ export const make = (
       return "That project is no longer allowed from Telegram.";
     }
     if (!settings.allowCommands) {
-      return "Commands from Telegram are off. Turn them on in the app.";
+      return "Requests from Telegram are off. Turn them on in the app.";
     }
     // Stopping only ever narrows what runs.
     if (stopping) return state;
@@ -108,9 +109,15 @@ export const make = (
     const state = yield* threads.state(threadId);
     if (state === undefined || !(yield* store.settings).allowCommands) return [];
     const offered: Array<ThreadButton> = [];
-    if (state.running) offered.push(threadButton("thread-stop", { threadId }));
-    if (state.fullAccess) return offered;
+    if (state.running) {
+      const stop = threadButton("thread-stop", { threadId });
+      // Stopping the thread of a night's task leaves that task, and the night goes on.
+      offered.push(state.nightTask ? { ...stop, text: "Skip this task" } : stop);
+    }
+    // Beside an open request, anything else reads as an answer to it.
+    if (state.fullAccess || state.waiting) return offered;
     if (state.paused) offered.push(threadButton("thread-resume", { threadId }));
+    if (state.failed) offered.push(threadButton("thread-retry", { threadId }));
     if (yield* threads.hasChanges(threadId)) {
       offered.push(threadButton("thread-pr", { threadId }));
     }
@@ -149,11 +156,16 @@ export const make = (
     const reply: ThreadReply = yield* Effect.gen(function* () {
       switch (action) {
         case "thread-stop":
-          return { text: (yield* threads.stop(command)) ? "Stopped." : "Nothing was running." };
+          if (!(yield* threads.stop(command))) return { text: "Nothing was running." };
+          return { text: state.nightTask ? "Skipped." : "Stopped." };
         case "thread-resume":
           return {
             text: (yield* threads.resume(command)) ? "Resumed." : "There is nothing to resume.",
           };
+        case "thread-retry":
+          if (!state.failed) return { text: "There is nothing to try again." };
+          yield* threads.instruct({ ...command, text: "Try that again." });
+          return { text: "Trying again." };
         case "thread-send":
           if (text === undefined) return { text: "This button no longer works." };
           yield* threads.instruct({ ...command, text });

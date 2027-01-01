@@ -584,6 +584,24 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
 );
 
 describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () => {
+  it.each(["command", "path", "input"])(
+    "leaves no part of a key at a request's cut: %s",
+    (field) => {
+      // Built here, so that no scanner takes this file for a leak.
+      const key = ["ghp", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].join("_");
+      for (const before of [365, 380, 395]) {
+        const text = ClaudeAdapter.summarizeClaudeToolRequest("Tool", {
+          type: "record",
+          value: { [field]: `${"word ".repeat(80).slice(0, before - 1)} ${key} after` },
+        });
+        for (let at = 0; at + 6 <= key.length; at++) {
+          assert.notInclude(text, key.slice(at, at + 6));
+        }
+        assert.isAtMost(text.length, 406);
+      }
+    },
+  );
+
   it.each([
     {
       name: "an interrupted reply",
@@ -1714,6 +1732,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     const presentation = ClaudeAdapter.claudeApprovalPresentation({
       permissionMode: "bypassPermissions",
       prompt: 'Claude wants to run rm -r -- "$rr/$h"',
+      toolInput: {},
       callbackOptions: {
         decisionReason: "\u001b[33mDangerous rm on a path built from a variable\u001b[39m",
         suppressAlwaysAllowRule: true,
@@ -1727,6 +1746,20 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         { decision: "accept", label: "Approve" },
       ],
     });
+  });
+
+  it("says when a command asks to run without Claude's sandbox", () => {
+    const shown = (toolInput: Record<string, unknown>) =>
+      ClaudeAdapter.claudeApprovalPresentation({
+        permissionMode: "default",
+        prompt: "make",
+        toolInput,
+        callbackOptions: {},
+      });
+    assert.deepEqual(shown({ command: "make", dangerouslyDisableSandbox: true }), {
+      withoutSandbox: true,
+    });
+    assert.deepEqual(shown({ command: "make", dangerouslyDisableSandbox: false }), {});
   });
 
   // regression: #15892 #27854 explicit refusals stay user_reject and preserve user feedback
@@ -1823,6 +1856,31 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       },
     ]);
   });
+
+  it.effect("saves the whole change with the request to make it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
+      yield* h.startTurn("Edit the cart.");
+      const decision = yield* h.claude
+        .requestToolPermission({
+          toolName: "Edit",
+          toolInput: { file_path: "/w/cart.ts", old_string: "a", new_string: "b" },
+          toolUseID: "tool-edit-subject",
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* h.harness.awaitRequest();
+      const { turnItem } = yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "approval_request",
+      );
+      assert.deepEqual(turnItem.type === "approval_request" ? turnItem.subject : undefined, {
+        type: "change",
+        files: [{ path: "/w/cart.ts", added: 1, removed: 1, diff: "Replace:\n-a\n+b" }],
+      });
+      yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "decline" });
+      yield* Fiber.join(decision);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   it.effect("Auto-accept edits asks before a Bash command instead of allowing it", () =>
     Effect.gen(function* () {
@@ -2731,6 +2789,51 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         assert.equal(result.toolUseID, "tool-plan-write");
       }
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("lets Claude write its own plan file while it plans, and only then", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const config = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-plan-file-" });
+      const h = yield* makeClaudeHarness({
+        environment: { CLAUDE_CONFIG_DIR: config },
+        runtimePolicy: { runtimeMode: "approval-required", interactionMode: "plan" },
+      });
+      const answered = new Set<string>();
+      const ask = (toolName: string, file_path: string) =>
+        Effect.gen(function* () {
+          const permission = yield* h.claude
+            .requestToolPermission({
+              toolName,
+              toolInput: { file_path },
+              toolUseID: `${toolName}-${file_path}`,
+            })
+            .pipe(Effect.forkScoped);
+          const answer = yield* Effect.raceFirst(
+            h.harness
+              .awaitRequest((request) => !answered.has(request.id))
+              .pipe(Effect.map((request) => ({ request }))),
+            Fiber.join(permission).pipe(Effect.map((result) => ({ result }))),
+          );
+          if ("result" in answer) return answer.result?.behavior;
+          answered.add(answer.request.id);
+          yield* h.runtime.respondToRuntimeRequest({
+            requestId: answer.request.id,
+            decision: "decline",
+          });
+          yield* Fiber.join(permission);
+          return "asked";
+        });
+      yield* h.startTurn("Plan it.");
+      assert.equal(yield* ask("Write", `${config}/plans/a.md`), "allow");
+      assert.equal(yield* ask("Edit", `${config}/plans/a.md`), "allow");
+      assert.equal(yield* ask("Bash", `${config}/plans/a.md`), "asked");
+      yield* h.finishTurn();
+      yield* h.startTurn("Build it.", {
+        runtimePolicy: { runtimeMode: "approval-required", interactionMode: "default" },
+      });
+      assert.equal(yield* ask("Write", `${config}/plans/b.md`), "asked");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect(

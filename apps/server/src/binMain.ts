@@ -15,7 +15,7 @@ export async function runCliCommand() {
     // Codex starts this before every tool call, so it loads only the matcher.
     enableCliCompileCache();
     const { runCodexDenyListHook } = await import("./denyList/codexHook.ts");
-    await runCodexDenyListHook(process.argv[3]!);
+    await runCodexDenyListHook(process.argv[3]!, process.argv[4]);
     return;
   }
   // Install the socket guards before importing code that can open outbound connections.

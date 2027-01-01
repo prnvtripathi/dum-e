@@ -17,12 +17,18 @@ const STOPPED = "Dum-E stopped this call. With no reason above, its deny list co
  * program, including one that cannot start or is killed, has to end that way. There is no Windows
  * form: Codex uses PowerShell there.
  */
-export function codexHookCommand(invocation: SelfInvocation, switchesFile: string): string {
+export function codexHookCommand(
+  invocation: SelfInvocation,
+  switchesFile: string,
+  // In the command, since the environment a hook gets is not Dum-E's to trust.
+  workflows?: string,
+): string {
   const words = [
     invocation.command,
     ...(invocation.entrypoint === undefined ? [] : [invocation.entrypoint]),
     CODEX_DENY_LIST_HOOK_COMMAND,
     switchesFile,
+    ...(workflows === undefined ? [] : [workflows]),
   ].map(quotePosix);
   // The desktop app's runtime is Electron, which runs as Node only when asked.
   return `ELECTRON_RUN_AS_NODE=1 ${words.join(" ")} || { echo ${quotePosix(STOPPED)} >&2; exit 2; }`;
