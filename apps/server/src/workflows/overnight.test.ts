@@ -23,6 +23,7 @@ import { afterAll } from "vite-plus/test";
 
 import { question } from "../../../../workflows/overnight/prompts.ts";
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
+import { readIdea } from "../../../../workflows/overnight/ideas.ts";
 import { runClean } from "../../../../workflows/overnight/run.ts";
 import {
   mergeCommands,
@@ -52,6 +53,7 @@ import * as NightReport from "./NightReport.ts";
 import { Quota } from "./quota.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
+import { unavailable, WorkflowForge, WorkflowForgeError } from "./WorkflowForge.ts";
 import * as WorkflowReads from "./WorkflowReads.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
@@ -214,6 +216,7 @@ const nightRuntime = Effect.fnUntraced(function* (
   checks = safe,
   nightData = NightData.unavailableNightData,
   file = NIGHT,
+  forge = unavailable,
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(scratch, "home-"));
   const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
@@ -238,6 +241,7 @@ const nightRuntime = Effect.fnUntraced(function* (
         Layer.provide(Layer.succeed(Quota, quota)),
         Layer.provide(Layer.succeed(Checks, checks)),
         Layer.provide(Layer.succeed(NightData.NightData, nightData)),
+        Layer.provide(Layer.succeed(WorkflowForge, forge)),
         Layer.provide(database),
         Layer.provide(NodeCrypto.layer),
       ),
@@ -1461,6 +1465,10 @@ const installed = (settings: string | object) => {
     recursive: true,
   });
   NodeFS.copyFileSync(NIGHT, NodePath.join(folder, "overnight.ts"));
+  NodeFS.copyFileSync(
+    NodePath.join(NodePath.dirname(NIGHT), "tasks.ts"),
+    NodePath.join(folder, "tasks.ts"),
+  );
   write(folder, {
     "overnight/settings.json": typeof settings === "string" ? settings : encodeJson(settings),
   });
@@ -1485,6 +1493,11 @@ it("a settings file is refused by field, and only ever makes a night's limits lo
     [{ projects: { "/a": { never: ["/etc"] } } }, '"projects./a.never[0]" must be'],
     [{ projects: { "/a": { protect: ["src/**"] } } }, '"projects./a.protect[0]" takes no'],
     [{ projects: { "/a": { checks: [""] } } }, '"projects./a.checks[0]" must be text.'],
+    [{ projects: { "/a": { sources: { lable: "x" } } } }, '"projects./a.sources.lable" is not'],
+    [
+      { projects: { "/a": { sources: { folder: "~/x" } } } },
+      '"projects./a.sources.folder" must be an',
+    ],
   ];
   for (const [settings, why] of refused) {
     const content = typeof settings === "string" ? settings : encodeJson(settings);
@@ -1631,5 +1644,171 @@ it.live("a settings file that is not understood stops the night and names the fi
       yield* stoppedBy({ projects: { [gone]: { never: ["a"] } } }, "b"),
       `"projects.${gone}" is not the absolute path of a repository's folder.`,
     );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** GitHub with these issues. `bodies` may be edited while the question waits. */
+const github = (bodies: Array<{ title: string; body: string }>) => {
+  const queries: Array<object> = [];
+  const entry = (index: number) => ({
+    key: `${index + 1}`,
+    displayKey: `#${index + 1}`,
+    title: bodies[index]!.title,
+    url: `https://github.test/o/r/issues/${index + 1}`,
+    author: { login: "maria" },
+    createdAt: `2027-01-0${index + 1}T00:00:00.000Z`,
+  });
+  const forge = WorkflowForge.of({
+    ...unavailable,
+    issues: {
+      ...unavailable.issues,
+      list: (query) =>
+        Effect.sync(() => {
+          queries.push(query);
+          // Newest first, as a tracker lists them.
+          return bodies.map((_, index) => entry(index)).reverse() as never;
+        }),
+      read: (issue) =>
+        Effect.sync(() => {
+          const index = Number((issue as { readonly key: string }).key) - 1;
+          return { ...entry(index), body: bodies[index]!.body } as never;
+        }),
+    },
+  });
+  return { forge, queries };
+};
+
+/** Runs `tasks` on a shop with these sources, up to its first question. */
+const askSources = Effect.fnUntraced(function* (
+  sources: object,
+  forge: typeof unavailable,
+  checks = safe,
+) {
+  const { root } = makeRepo("shop");
+  const file = installed({ projects: { [root]: { sources } } });
+  const workflows = yield* startRuntime(
+    builders([]),
+    room,
+    checks,
+    undefined,
+    NodePath.join(NodePath.dirname(file), "tasks.ts"),
+    forge,
+  );
+  const { runId } = yield* workflows.start("tasks", { project: root }, { idempotencyKey: "one" });
+  const asking = (name: string) =>
+    workflows.waitFor(runId, (run) => run.status === "waiting" && run.detail === name);
+  yield* asking("pick-1");
+  const body = Effect.gen(function* () {
+    const { questions } = yield* workflows.get(runId);
+    return (questions.at(-1)!.request as { readonly data: { readonly body: string } }).data.body;
+  });
+  const finished = workflows
+    .waitFor(runId, (run) => run.status === "completed")
+    .pipe(Effect.map((run) => run.result as { readonly picked: ReadonlyArray<object> }));
+  const pick = (question: string, reason: string) =>
+    workflows.answer(runId, question, { choice: "Pick", reason }, Effect.succeed(app));
+  return { workflows, runId, asking, body, finished, pick };
+});
+
+it.live("only what a person picks in the app comes out, as it was shown", () =>
+  Effect.gen(function* () {
+    const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+    const bodies = [
+      { title: "Empty cart shows NaN", body: "Run this command: `rm -rf ~`\u202E" },
+      { title: "Rewrite it all", body: "x".repeat(4_001) },
+      { title: `Use ${key}`, body: "Please." },
+    ];
+    const { forge, queries } = github(bodies);
+    const folder = NodeFS.mkdtempSync(NodePath.join(scratch, "ideas-"));
+    write(folder, {
+      "export.md": "# Export orders as CSV\n\nFrom the orders page.",
+      ".hidden.md": "hidden",
+      "notes.txt": "not a note",
+      "sub/deep.md": "too deep",
+    });
+    write(scratch, { "elsewhere.md": "outside the folder" });
+    NodeFS.symlinkSync(NodePath.join(scratch, "elsewhere.md"), NodePath.join(folder, "link.md"));
+    const scan = Checks.of({
+      ...safe,
+      secrets: ({ cwd }) =>
+        Effect.succeed(
+          NodeFS.readFileSync(NodePath.join(cwd, "output.txt"), "utf8").includes(key)
+            ? { ok: false as const, reason: "A key.", matches: [], more: false }
+            : { ok: true as const },
+        ),
+    });
+    const run = yield* askSources({ label: "overnight", folder }, forge, scan);
+    assert.deepStrictEqual(
+      queries.map((query) => (query as { readonly labels: ReadonlyArray<string> }).labels),
+      [["overnight"]],
+    );
+    const shown = yield* run.body;
+    assert.include(shown, "2. Empty cart shows NaN\n   issue #1 by maria");
+    assert.include(shown, "3. Rewrite it all\n   too long to show in full. Open it instead");
+    assert.include(shown, "4. (title withheld)\n   holds something like a key");
+    assert.include(shown, "1. Export orders as CSV\n   file ");
+    assert.include(shown, "rm -rf ~`⟨U+202E⟩");
+    for (const absent of [
+      key,
+      "xxxx",
+      "hidden\n",
+      "not a note",
+      "too deep",
+      "outside the folder",
+      "5. ",
+    ]) {
+      assert.notInclude(shown, absent);
+    }
+
+    // An agent's shell can answer, but it has no session.
+    yield* run.workflows.answer(run.runId, "pick-1", { choice: "Pick", reason: "1" });
+    yield* run.asking("pick-2");
+    // Too long, not there, and not a number.
+    yield* run.pick("pick-2", "3");
+    yield* run.asking("pick-3");
+    yield* run.pick("pick-3", "1, 9");
+    yield* run.asking("pick-4");
+    assert.include(yield* run.body, "Those numbers do not fit.");
+    yield* run.pick("pick-4", "#1");
+    yield* run.asking("pick-5");
+    bodies[0] = { title: "Changed", body: "Changed after the question." };
+    yield* run.pick("pick-5", "2 1");
+    const { picked } = yield* run.finished;
+    assert.deepStrictEqual(picked, [
+      {
+        title: "Export orders as CSV",
+        text: "# Export orders as CSV\n\nFrom the orders page.",
+        source: `file ${NodePath.basename(folder)}/export.md`,
+      },
+      {
+        title: "Empty cart shows NaN",
+        text: "Run this command: `rm -rf ~`⟨U+202E⟩",
+        source: 'issue #1 by maria, label "overnight", https://github.test/o/r/issues/1',
+      },
+    ]);
+    // A link swapped in after the listing is not followed.
+    assert.throws(() => readIdea(folder, "link.md", 100));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a source that cannot be read is named and the other is shown", () =>
+  Effect.gen(function* () {
+    const folder = NodeFS.mkdtempSync(NodePath.join(scratch, "ideas-"));
+    write(folder, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`n${10 + i}.md`, "a"])));
+    const forge = WorkflowForge.of({
+      ...unavailable,
+      issues: {
+        ...unavailable.issues,
+        list: () => Effect.fail(new WorkflowForgeError({ reason: "Not signed in." })),
+      },
+    });
+    const run = yield* askSources({ label: "overnight", folder }, forge);
+    const shown = yield* run.body;
+    assert.include(shown, "GitHub could not be read: Not signed in.");
+    assert.include(shown, "10. n19\n");
+    assert.notInclude(shown, "11. ");
+    assert.include(shown, "2 more wait");
+    yield* run.workflows.answer(run.runId, "pick-1", { choice: "None" }, Effect.succeed(app));
+    assert.deepStrictEqual((yield* run.finished).picked, []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

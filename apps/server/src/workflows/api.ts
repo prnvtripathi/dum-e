@@ -12,6 +12,7 @@ export { issues, pullRequests } from "./forgeApi.ts";
 export { agents, secrets } from "./checks.ts";
 export { quota } from "./quota.ts";
 export { nightData } from "./nightData.ts";
+export { projects } from "./projects.ts";
 export { cancel, runs, signal, signalAll, start, store, withdraw } from "./stepServices.ts";
 export { Issue, IssueDetail, PullRequest, PullRequestStanding } from "./WorkflowForge.ts";
 export {

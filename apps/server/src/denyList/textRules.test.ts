@@ -101,6 +101,8 @@ describe("denyTextRules", () => {
     ["edit", "src/userdata/settings.json", "allow"],
     ["edit", "../.dume/workflows/overnight.ts", "deny"],
     ["edit", "../../../workflows/overnight/a.ts", "deny"],
+    ["edit", "../.dume/workflows/rule.ts", "deny"],
+    ["edit", "../.dume/workflows/tasks.ts", "deny"],
     ["edit", "../.dume/workflows/mine.ts", "allow"],
     ["edit", "src/workflows/overnight.ts", "allow"],
   ])("in OpenCode 1.x, %s %s", (action, resource, expected) => {
@@ -112,6 +114,8 @@ describe("denyTextRules", () => {
     ["read", "../../.npmrc", "allow"],
     ["edit", "/home/me/.dume/workflows/overnight.ts", "deny"],
     ["edit", "../.dume/workflows/overnight/a.ts", "deny"],
+    ["edit", "/home/me/.dume/workflows/rule.ts", "deny"],
+    ["edit", "../.dume/workflows/tasks.ts", "deny"],
     ["read", "../.docker/config.json", "allow"],
     ["edit", "../../userdata/settings.json", "allow"],
     ["read", "/home/me/.npmrc", "deny"],

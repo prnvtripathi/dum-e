@@ -20,6 +20,10 @@ export interface ProjectSettings {
   readonly protect?: ReadonlyArray<string> | undefined;
   /** Files and folders no task may change. */
   readonly never?: ReadonlyArray<string> | undefined;
+  /** Where the `tasks` workflow looks for things to build. */
+  readonly sources?:
+    | { readonly label?: string | undefined; readonly folder?: string | undefined }
+    | undefined;
 }
 
 export interface Limits {
@@ -95,6 +99,11 @@ const path: Check = (value, field) => {
   if (/[*?\\]/.test(value as string)) wrong(field, "takes no `*`, `?` or `\\`: name a folder");
 };
 
+const absolute: Check = (value, field) => {
+  text(value, field);
+  if (!NodePath.isAbsolute(value as string)) wrong(field, "must be an absolute path");
+};
+
 const model = { instanceId: text, model: text };
 const choice = object({ ...model, fallback: object(model, ["instanceId", "model"]) }, [
   "instanceId",
@@ -106,6 +115,7 @@ const project = object({
   checks: list(text),
   protect: list(path),
   never: list(path),
+  sources: object({ label: text, folder: absolute }),
 });
 
 const file = object({

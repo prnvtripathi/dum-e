@@ -505,6 +505,9 @@ describe("the night workflow's installed files", () => {
     "src/night.ts",
     // Another instance's, such as the user's own from a dev server.
     "/somewhere/.dume/workflows/overnight.ts",
+    "~/.dume/workflows/rule.ts",
+    "~/.dume/workflows/Tasks.ts",
+    "/somewhere/.dume/workflows/tasks.ts",
   ])("edit %s is blocked", async (path) => {
     expect(await check({ kind: "edit", path, cwd: repo })).toBe("agent-rules");
   });
@@ -513,6 +516,7 @@ describe("the night workflow's installed files", () => {
     "~/.dume/workflows/mine.ts",
     "~/.dume/workflows/overnight-notes.md",
     "~/.dume/workflows/overnight.ts.bak",
+    "~/.dume/workflows/rules.ts",
     // The repository's copy is ordinary code.
     "apps/server/src/workflows/overnight.ts",
     "apps/server/src/workflows/overnight/checks.ts",
@@ -539,6 +543,8 @@ describe("the night workflow's installed files", () => {
       "rm -rf ~/.dume/workflows",
       "rm -rf ~/.dume/workflows/*",
       "git mv ~/.dume/workflows/overnight.ts /tmp/x",
+      "echo x > ~/.dume/workflows/rule.ts",
+      "rm ~/.dume/workflows/tasks.ts",
     ]) {
       expect(await command(text), text).toBe("agent-rules");
     }

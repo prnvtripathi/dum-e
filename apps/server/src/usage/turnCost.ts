@@ -50,7 +50,17 @@ export interface ModelTokens {
   /** Subagents and compaction: counted above, but with no model or cache split to price them by. */
   readonly otherInputTokens: number;
   readonly otherOutputTokens: number;
+  /** Turns priced from their tokens alone. */
+  readonly plainTurns: number;
+  /** The main agent's tokens in turns that also carry Claude's figure, and that figure. */
+  readonly claudeInput: number;
+  readonly claudeCached: number;
+  readonly claudeWritten: number;
+  readonly claudeOutput: number;
+  readonly claudeCost: ReadonlyArray<{ model: string; usd: number; main: boolean }>;
 }
+
+const claudeName = (model: string) => model.toLowerCase().replace(/\[1m\]$/, "");
 
 /** The sum by model of what these turns reported. A missing number is not counted as zero use. */
 export const sumTurns = (payloads: ReadonlyArray<string>) => {
@@ -73,7 +83,16 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
     const sum = models.get(model);
     const otherInput = usage.otherUsage?.inputTokens ?? 0;
     const otherOutput = usage.otherUsage?.outputTokens ?? 0;
-    subagentTokens ||= otherInput > 0 || otherOutput > 0;
+    // Claude's figure includes the main agent. It is used only where the main model is named in
+    // it, so that the same work is never also priced from its tokens.
+    const roots = new Set([model ?? "", ...(usage.models ?? [])].map(claudeName));
+    const claude = usage.claudeCost?.some(
+      (entry) => model !== null && claudeName(entry.model) === claudeName(model),
+    )
+      ? usage.claudeCost.map((entry) => ({ ...entry, main: roots.has(claudeName(entry.model)) }))
+      : undefined;
+    subagentTokens ||= claude === undefined && (otherInput > 0 || otherOutput > 0);
+    const claudeMain = (count: number | undefined) => (claude === undefined ? 0 : (count ?? 0));
     models.set(model, {
       model,
       inputTokens: (sum?.inputTokens ?? 0) + (usage.inputTokens ?? 0) + otherInput,
@@ -82,6 +101,12 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
       outputTokens: (sum?.outputTokens ?? 0) + (usage.outputTokens ?? 0) + otherOutput,
       otherInputTokens: (sum?.otherInputTokens ?? 0) + otherInput,
       otherOutputTokens: (sum?.otherOutputTokens ?? 0) + otherOutput,
+      plainTurns: (sum?.plainTurns ?? 0) + (claude === undefined ? 1 : 0),
+      claudeInput: (sum?.claudeInput ?? 0) + claudeMain(usage.inputTokens),
+      claudeCached: (sum?.claudeCached ?? 0) + claudeMain(usage.cachedInputTokens),
+      claudeWritten: (sum?.claudeWritten ?? 0) + claudeMain(usage.cacheCreationTokens),
+      claudeOutput: (sum?.claudeOutput ?? 0) + claudeMain(usage.outputTokens),
+      claudeCost: [...(sum?.claudeCost ?? []), ...(claude ?? [])],
     });
   }
   return {
@@ -101,14 +126,33 @@ export interface Prices {
   readonly aliases: ReadonlyMap<string, string>;
 }
 
-/** The price of one model's tokens, looked up the way the Usage page names models. */
-const priceModel = (tokens: ModelTokens & { model: string }, prices: Prices) => {
+/** The names that price a model: the user's "Map to" and own price first. */
+const namesOf = (model: string, prices: Prices) => {
   // Some agents store "provider/model"; Usage knows such a model by what follows the slash.
-  const slash = tokens.model.indexOf("/");
-  const tail = slash === -1 ? tokens.model : tokens.model.slice(slash + 1);
-  const name = prices.aliases.get(tokens.model) ?? prices.aliases.get(tail) ?? tokens.model;
+  const slash = model.indexOf("/");
+  const tail = slash === -1 ? model : model.slice(slash + 1);
+  const alias =
+    prices.aliases.get(model) ?? prices.aliases.get(tail) ?? prices.aliases.get(claudeName(model));
+  const name = alias ?? model;
   const bare = name.slice(name.indexOf("/") + 1);
-  const own = [name.trim(), bare.trim()].find((candidate) => prices.overrides.has(candidate));
+  const own = [name.trim(), bare.trim(), claudeName(bare)].find((candidate) =>
+    prices.overrides.has(candidate),
+  );
+  return { name, bare, own, chosen: alias !== undefined || own !== undefined };
+};
+
+interface MainTokens {
+  readonly model: string;
+  /** Cached and written ones included. */
+  readonly input: number;
+  readonly cached: number;
+  readonly written: number;
+  readonly output: number;
+}
+
+/** The price of one model's tokens, looked up the way the Usage page names models. */
+const priceModel = (tokens: MainTokens, prices: Prices) => {
+  const { name, bare, own } = namesOf(tokens.model, prices);
   const rateName =
     own ??
     [
@@ -124,16 +168,10 @@ const priceModel = (tokens: ModelTokens & { model: string }, prices: Prices) => 
     {
       model: rateName,
       totals: {
-        uncachedInputTokens: Math.max(
-          0,
-          tokens.inputTokens -
-            tokens.otherInputTokens -
-            tokens.cachedInputTokens -
-            tokens.cacheWriteTokens,
-        ),
-        cachedInputTokens: tokens.cachedInputTokens,
-        cacheCreationTokens: tokens.cacheWriteTokens,
-        outputTokens: tokens.outputTokens - tokens.otherOutputTokens,
+        uncachedInputTokens: Math.max(0, tokens.input - tokens.cached - tokens.written),
+        cachedInputTokens: tokens.cached,
+        cacheCreationTokens: tokens.written,
+        outputTokens: tokens.output,
         reasoningTokens: 0,
       },
       speed: "standard",
@@ -162,19 +200,51 @@ export const priceTurns = (
   if (sum.uncountedSubagents || sum.subagentTokens) reasons.add("subagents");
   let usd: number | null = null;
   const models = sum.models.map((tokens) => {
-    const { otherInputTokens: _input, otherOutputTokens: _output, ...shown } = tokens;
-    if (tokens.model === null) {
+    const shown = {
+      model: tokens.model,
+      inputTokens: tokens.inputTokens,
+      cachedInputTokens: tokens.cachedInputTokens,
+      cacheWriteTokens: tokens.cacheWriteTokens,
+      outputTokens: tokens.outputTokens,
+    };
+    const model = tokens.model;
+    if (model === null) {
       reasons.add("noModel");
       return { ...shown, usd: null };
     }
-    const price = priceModel({ ...tokens, model: tokens.model }, prices);
-    if (price.usd === null) {
-      reasons.add(prices.rates.size === 0 ? "noPrices" : "unpriced");
-    } else {
-      usd = (usd ?? 0) + price.usd;
-      if (price.longPrompt) reasons.add("longPrompt");
+    // With the user's own price or "Map to" for the main model, its tokens are priced that way and
+    // Claude's figure for it is dropped. Its own subagents then stay unpriced, as before.
+    const mainChosen = namesOf(model, prices).chosen;
+    if (mainChosen && tokens.claudeCost.length > 0) reasons.add("subagents");
+    let claudeUsd: number | null = null;
+    for (const entry of tokens.claudeCost) {
+      if (namesOf(entry.model, prices).chosen) {
+        if (!entry.main) reasons.add("subagents");
+      } else if (!mainChosen || !entry.main) {
+        claudeUsd = (claudeUsd ?? 0) + entry.usd;
+      }
     }
-    return { ...shown, usd: price.usd };
+    const replaced = mainChosen ? 0 : 1;
+    let listUsd: number | null = null;
+    if (mainChosen || tokens.plainTurns > 0) {
+      const price = priceModel(
+        {
+          model,
+          input: tokens.inputTokens - tokens.otherInputTokens - replaced * tokens.claudeInput,
+          cached: tokens.cachedInputTokens - replaced * tokens.claudeCached,
+          written: tokens.cacheWriteTokens - replaced * tokens.claudeWritten,
+          output: tokens.outputTokens - tokens.otherOutputTokens - replaced * tokens.claudeOutput,
+        },
+        prices,
+      );
+      listUsd = price.usd;
+      if (listUsd === null) reasons.add(prices.rates.size === 0 ? "noPrices" : "unpriced");
+      else if (price.longPrompt) reasons.add("longPrompt");
+    }
+    const modelUsd =
+      listUsd === null && claudeUsd === null ? null : (listUsd ?? 0) + (claudeUsd ?? 0);
+    if (modelUsd !== null) usd = (usd ?? 0) + modelUsd;
+    return { ...shown, usd: modelUsd };
   });
   return { atLeast: reasons.size > 0, models, usd, reasons: [...reasons] };
 };

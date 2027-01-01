@@ -79,6 +79,7 @@ Dum-E is an open-source control plane for coding agents. It gives the coding age
 - [Projects with several repositories](./multi-repo-projects.md) — Multi-repo folders, external folders, submodules, and custom worktree layouts.
 - [Workflows](./workflows.md) — Durable multi-stage TypeScript workflows (Labs) with schedules, webhooks, and approvals.
 - [Overnight tasks](./overnight.md) — Building approved tasks while you are away, with checks, on branches of their own.
+- [Approved rules](./rules.md) — Turning a correction into a rule you approve word for word.
 - [Text generation models](./text-generation.md) — Fast/cheap API models for titles, commits, and PR descriptions.
 - [MCP servers and skills](./tools.md) — Adding MCP servers to agent sessions and hiding skills, in `settings.json`.
 - [Appearance and themes](./appearance.md) — Built-in themes, custom palettes/CSS, background images, LaTeX math, and environment themes.
