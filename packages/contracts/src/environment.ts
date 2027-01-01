@@ -110,6 +110,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issues: Schema.optionalKey(Schema.Boolean),
   /** Side chats: hidden `lineage.sideChat` forks. Older servers ignore the fork flag. */
   sideChats: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Implementing a plan turns the planning thread's Plan first off in the same command. Older
+   * servers would run the turn while still planning, so no Implement button where absent.
+   */
+  planImplement: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.getThreadPreviews`; the Overview shows no text where absent. */
   threadPreviews: Schema.optionalKey(Schema.Boolean),
   /** Serves `workflows.nightReport`; the Overview shows no night card where absent. */

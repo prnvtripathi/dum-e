@@ -1,7 +1,9 @@
 import { thrownErrorMessage } from "@dume/client-runtime/errors";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@dume/shared/proposedPlanText";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { memo, useState, useId, type ComponentProps } from "react";
+import { memo, use, useState, useId, type ComponentProps } from "react";
+import { resolvePlanCardState } from "@dume/client-runtime/state/plan-implement";
+import { PlanImplementContext, type PlanImplementValue } from "./PlanImplementContext";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { findRevealRef } from "./markdownFindContext";
 import {
@@ -9,7 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@dume/client-runtime/state/runtime";
 import { AuthFilesystemWriteScope } from "@dume/contracts/auth";
-import type { EnvironmentId } from "@dume/contracts/baseSchemas";
+import type { EnvironmentId, PlanId } from "@dume/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@dume/contracts/environment";
 import {
   buildCollapsedProposedPlanPreviewMarkdown,
@@ -18,7 +20,7 @@ import {
   normalizePlanMarkdownForExport,
 } from "../../proposedPlan";
 import ChatMarkdown from "../ChatMarkdown";
-import { EllipsisIcon } from "lucide-react";
+import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -41,6 +43,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
+  planId,
+  planStatus,
   planMarkdown,
   environmentId,
   threadRef,
@@ -49,6 +53,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   findActive = false,
   citationSource,
 }: {
+  planId: PlanId;
+  planStatus: string;
   planMarkdown: string;
   environmentId: EnvironmentId;
   threadRef?: ScopedThreadRef | undefined;
@@ -59,6 +65,13 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const planImplement = use(PlanImplementContext);
+  const cardState = resolvePlanCardState({
+    planId,
+    status: planStatus,
+    latestPlanId: planImplement?.latestPlanId ?? null,
+  });
+  const actions = cardState === "implement" ? (planImplement?.actions ?? null) : null;
   const [expanded, setExpanded] = useState(false);
   const expandKey =
     citationSource?.request?.citation.messageId === citationSource?.messageId
@@ -196,28 +209,41 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             {title}
           </h3>
         </div>
-        <Menu>
-          <MenuTrigger
-            render={<Button aria-label={gt`Plan actions`} size="icon-xs" variant="outline" />}
-          >
-            <EllipsisIcon aria-hidden="true" className="size-4" />
-          </MenuTrigger>
-          <MenuPopup align="end">
-            <MenuItem onClick={handleCopyPlan}>
-              {isCopied ? gt`Copied!` : gt`Copy to clipboard`}
-            </MenuItem>
-            <MenuItem onClick={handleDownload}>
-              <T>Download as markdown</T>
-            </MenuItem>
-            <MenuItem
-              onClick={openSaveDialog}
-              disabled={!canWriteFiles || !workspaceRoot || isSavingToWorkspace}
+        <div className="ms-auto flex min-w-0 max-w-full items-center gap-2">
+          {cardState === "implemented" ? (
+            <Badge variant="outline">{gt`Implemented`}</Badge>
+          ) : cardState === "replaced" ? (
+            <Badge variant="outline">{gt`Replaced`}</Badge>
+          ) : null}
+          {actions ? <ImplementPlanButton actions={actions} /> : null}
+          <Menu>
+            <MenuTrigger
+              render={<Button aria-label={gt`Plan actions`} size="icon-xs" variant="outline" />}
             >
-              <T>Save to workspace</T>
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
+              <EllipsisIcon aria-hidden="true" className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem onClick={handleCopyPlan}>
+                {isCopied ? gt`Copied!` : gt`Copy to clipboard`}
+              </MenuItem>
+              <MenuItem onClick={handleDownload}>
+                <T>Download as markdown</T>
+              </MenuItem>
+              <MenuItem
+                onClick={openSaveDialog}
+                disabled={!canWriteFiles || !workspaceRoot || isSavingToWorkspace}
+              >
+                <T>Save to workspace</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </div>
       </div>
+      {actions?.blockedReason ? (
+        <p className="mt-2 text-end text-xs text-muted-foreground" role="status">
+          {actions.blockedReason}
+        </p>
+      ) : null}
       <div className="mt-4">
         <div
           ref={revealRef}
@@ -296,6 +322,41 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     </div>
   );
 });
+
+function ImplementPlanButton({ actions }: { actions: NonNullable<PlanImplementValue["actions"]> }) {
+  const gt = useGT();
+  const disabled = actions.busy || actions.blockedReason !== null;
+  const name = actions.modelName;
+  return (
+    <div className="flex min-w-0 items-center gap-px">
+      <Button
+        className="min-w-0"
+        size="xs"
+        disabled={disabled}
+        title={actions.blockedReason ?? undefined}
+        onClick={actions.implement}
+      >
+        <span className="truncate">
+          {actions.busy ? gt`Implementing...` : gt`Implement with ${{ name }}`}
+        </span>
+      </Button>
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button aria-label={gt`More ways to implement`} size="icon-xs" disabled={disabled} />
+          }
+        >
+          <ChevronDownIcon aria-hidden="true" className="size-4" />
+        </MenuTrigger>
+        <MenuPopup align="end">
+          <MenuItem onClick={actions.implementInNewThread}>
+            <T>In a new thread</T>
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+    </div>
+  );
+}
 
 function SavePlanToWorkspaceForm({
   initialPath,
