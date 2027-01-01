@@ -178,6 +178,10 @@ it.effect("holds a night to some points above where it began, and never above th
     assert.isTrue((yield* ask(5, 60)).ok);
     refused(yield* ask(10, 60), /used 10 points/);
     refused(yield* ask(65, 60, { before: RESETS, now: later(168) }), /used 65 points/);
+    // A reading that dips a little is not a new start: 0.29 * 100 is just under 29.
+    assert.isTrue((yield* ask(0.29 * 100, 29)).ok);
+    assert.isTrue((yield* ask(29, 30, { before: RESETS, now: RESETS })).ok);
+    refused(yield* ask(40, 30, { before: RESETS, now: RESETS }), /used 10 points/);
     // Providers report one reset a little differently each time.
     assert.isTrue((yield* ask(65, 60, { before: RESETS, now: later(0.5) })).ok);
     // Nothing to measure from, and a 5-hour limit, go by the cap alone.

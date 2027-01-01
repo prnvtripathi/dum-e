@@ -79,6 +79,8 @@ const no = (reason: string, resetsAt?: string): QuotaResult => ({
 
 /** Providers report one reset a little differently each time, so only a later one is a new one. */
 const SAME_RESET_MS = 60 * 60_000;
+/** They also round and correct a percent, so a smaller drop than this is no new start. */
+const SAME_PERCENT = 2;
 
 /** The percent a limit's use since the start is counted from: 0 once it has started again. */
 const startOf = (window: ServerProviderUsageWindow, night: QuotaOptions["night"]) => {
@@ -86,7 +88,7 @@ const startOf = (window: ServerProviderUsageWindow, night: QuotaOptions["night"]
   const start = night?.start.find((each) => each.window === window.id);
   if (start === undefined) return undefined;
   const reset =
-    window.usedPercent < start.percent ||
+    start.percent - window.usedPercent > SAME_PERCENT ||
     (start.resetsAt !== undefined &&
       window.resetsAt !== undefined &&
       Date.parse(window.resetsAt) - Date.parse(start.resetsAt) > SAME_RESET_MS);
