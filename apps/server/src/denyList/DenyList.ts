@@ -22,6 +22,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -131,6 +132,8 @@ export class DenyList extends Context.Service<
   {
     /** The hook Codex is started with. Undefined on Windows, where there is none. */
     readonly codexHookCommand: string | undefined;
+    /** The absolute path `DUME_WORKFLOWS` names, if it is set. */
+    readonly workflows: string | undefined;
     /** Brings the switches file up to date. */
     readonly writeSwitches: Effect.Effect<void>;
     /**
@@ -192,6 +195,9 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const homeDir = yield* HostProcess.HomeDirectory;
+  const workflows = Option.getOrUndefined(
+    Option.map(yield* ServerConfig.workflowsOverride, (given) => path.resolve(given)),
+  );
   const switchesFile = path.join(stateDir, "deny-list.json");
   // In a bundle this module is a chunk beside bin.mjs; development and tests run the source.
   const entry = NodeURL.fileURLToPath(
@@ -203,7 +209,7 @@ const make = Effect.gen(function* () {
   };
   const platform = yield* HostProcess.Platform;
   const hookFor = (file: string) =>
-    platform === "win32" ? undefined : codexHookCommand(invocation, file);
+    platform === "win32" ? undefined : codexHookCommand(invocation, file, workflows);
   const hookCommand = hookFor(switchesFile);
 
   // The defaults block everything, so a settings read failure does not open anything.
@@ -358,6 +364,7 @@ const make = Effect.gen(function* () {
 
   return DenyList.of({
     codexHookCommand: hookCommand,
+    workflows,
     writeSwitches,
     setCodexPlanning,
     confirmCodex: Effect.fn("DenyList.confirmCodex")(function* (input) {
@@ -409,7 +416,19 @@ const make = Effect.gen(function* () {
       return staleSwitches ? yield* warning(STALE_SWITCHES) : undefined;
     }),
     textRules: Effect.fn("DenyList.textRules")(function* (opencode) {
-      return denyTextRules(yield* groups, { homeDir, stateDir }, opencode);
+      // OpenCode names a file by its real path or by the link it was given.
+      const real =
+        workflows === undefined
+          ? []
+          : [
+              workflows,
+              yield* fileSystem.realPath(workflows).pipe(Effect.orElseSucceed(() => workflows)),
+            ];
+      return denyTextRules(
+        yield* groups,
+        { homeDir, stateDir, workflows: [...new Set(real)] },
+        opencode,
+      );
     }),
     accepted: Effect.fn("DenyList.accepted")((instanceId) =>
       report(instanceId, OPENCODE_DRIVER, TEXT_RULES),

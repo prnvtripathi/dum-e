@@ -52,5 +52,6 @@ server to get them.
 | Editing agent rules or hooks | `AGENTS.md`, `CLAUDE.md`, settings and hooks in `.claude`, `.codex` and `.opencode`, Git hooks                                                                   | Reading them                                                                                                                   |
 
 Dum-E's own settings and the workflow files in `~/.dume/workflows` stay protected against agent edits while any group is
-on. Workflow files run inside the server, so an agent cannot add, change or remove one. A folder set with
-`DUME_WORKFLOWS` is not covered. Dum-E's own Git buttons are not affected.
+on. Workflow files run inside the server, so an agent cannot add, change or remove one. A folder or file set with
+`DUME_WORKFLOWS` is protected as well. OpenCode only catches it from a project outside that folder. Dum-E's own Git
+buttons are not affected.

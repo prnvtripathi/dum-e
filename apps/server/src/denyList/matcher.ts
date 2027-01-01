@@ -20,6 +20,8 @@ export interface DenyListFacts {
   readonly homeDir: string;
   /** Dum-E's state folder, which holds its settings and secrets. */
   readonly stateDir: string;
+  /** A folder or one file set with `DUME_WORKFLOWS`, beside the workflows folder of the Dum-E home. */
+  readonly workflows?: string | undefined;
   /** Undefined when it cannot be read, such as on a detached HEAD. */
   readonly currentBranch: (cwd: string) => Promise<string | undefined>;
   readonly defaultBranch: (cwd: string, remote: string) => Promise<string | undefined>;
@@ -177,13 +179,7 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
  * Workflow files run inside the server, so the whole folder is closed to agents. Dum-E's own are
  * also named one by one, since an installed file may be a link to elsewhere.
  */
-const INSTALLED_FILES = [
-  "workflows",
-  "workflows/overnight.ts",
-  "workflows/overnight",
-  "workflows/rule.ts",
-  "workflows/tasks.ts",
-];
+const INSTALLED_FILES = ["", "/overnight.ts", "/overnight", "/rule.ts", "/tasks.ts"];
 
 function isDumeOwn(path: string, states: string[], night: string[]): boolean {
   // Another instance's too, as with the settings below.
@@ -922,9 +918,14 @@ export async function checkDenyList(
     facts,
     homes: forms(facts.homeDir, facts, undefined).map(lower),
     states: forms(facts.stateDir, facts, undefined).map(lower),
-    night: INSTALLED_FILES.flatMap((file) =>
-      forms(`${NodePath.dirname(facts.stateDir)}/${file}`, facts, undefined),
-    ).map(lower),
+    night: [
+      `${NodePath.dirname(facts.stateDir)}/workflows`,
+      ...(facts.workflows === undefined ? [] : [facts.workflows]),
+    ]
+      .flatMap((folder) =>
+        INSTALLED_FILES.flatMap((file) => forms(`${folder}${file}`, facts, undefined)),
+      )
+      .map(lower),
   };
   if (action.kind !== "command") {
     const check = action.kind === "read" ? checkRead : checkEdit;

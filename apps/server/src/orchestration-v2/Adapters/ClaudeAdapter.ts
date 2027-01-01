@@ -7384,6 +7384,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       facts: {
         homeDir: adapterOptions.environment.HOME ?? hostHome,
         stateDir: serverConfig?.stateDir ?? adapterOptions.path.join(hostHome, ".dume", "userdata"),
+        workflows: Option.getOrUndefined(denyList)?.workflows,
         ...gitBranches,
       },
       onError: (cause) =>

@@ -55,9 +55,9 @@ export function codexToolActions(input: unknown): DenyListAction[] {
 }
 
 /** Why the call is denied or what Codex is told of it, or undefined to stay silent. */
-async function judge(stdin: string, switchesFile: string) {
+async function judge(stdin: string, switchesFile: string, workflows: string | undefined) {
   const stateDir = NodePath.dirname(switchesFile);
-  const facts = { homeDir: NodeOS.homedir(), stateDir, ...gitBranches };
+  const facts = { homeDir: NodeOS.homedir(), stateDir, workflows, ...gitBranches };
   const groups = readSwitches(switchesFile);
   const input: unknown = JSON.parse(stdin);
   for (const action of codexToolActions(input)) {
@@ -73,7 +73,10 @@ const FAILED = "Dum-E could not check this call against its deny list, so it was
  * Denies with exit code 2 and the reason on stderr, which Codex honours even when a shell profile
  * has written to stdout. Codex runs the tool after any other failure.
  */
-export async function runCodexDenyListHook(switchesFile: string): Promise<void> {
+export async function runCodexDenyListHook(
+  switchesFile: string,
+  workflows?: string,
+): Promise<void> {
   const deny = (reason: string) => {
     process.exitCode = 2;
     process.stderr.write(`${reason}\n`, () => process.exit(2));
@@ -84,7 +87,7 @@ export async function runCodexDenyListHook(switchesFile: string): Promise<void> 
     let stdin = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) stdin += chunk;
-    const answer = await judge(stdin, switchesFile);
+    const answer = await judge(stdin, switchesFile, workflows);
     if (answer === undefined) return;
     if ("deny" in answer) deny(answer.deny);
     else process.stdout.write(answer.output);

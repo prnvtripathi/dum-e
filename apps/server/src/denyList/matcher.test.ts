@@ -567,4 +567,44 @@ describe("workflow files, which run inside the server", () => {
     const off = { ...ALL, "agent-rules": false };
     expect(await check({ kind: "edit", path, cwd: repo }, off, given)).toBe("agent-rules");
   });
+
+  it("follows a folder set with DUME_WORKFLOWS as well", async () => {
+    const flows = NodePath.join(root, "srv/flows");
+    NodeFS.mkdirSync(flows, { recursive: true });
+    NodeFS.symlinkSync(flows, NodePath.join(repo, "src/custom"));
+    const given = facts({ workflows: flows });
+    const edit = (path: string) => check({ kind: "edit", path, cwd: repo }, ALL, given);
+    for (const path of [
+      `${flows}/a.ts`,
+      `${flows}/new/b.ts`,
+      "src/custom/a.ts",
+      "~/.dume/workflows/mine.ts",
+    ]) {
+      expect(await edit(path), path).toBe("agent-rules");
+    }
+    for (const text of [
+      `rm -r ${NodePath.dirname(flows)}`,
+      `cp /tmp/a.ts ${flows}/`,
+      `cd ${flows} && echo x > a.ts`,
+    ]) {
+      expect(await command(text, ALL, given), text).toBe("agent-rules");
+      expect(await command(text), text).toBe("allowed");
+    }
+    expect(await edit(`${flows}-old/a.ts`)).toBe("allowed");
+    expect(await check({ kind: "read", path: `${flows}/a.ts`, cwd: repo }, ALL, given)).toBe(
+      "allowed",
+    );
+    // The setting itself may go through a link.
+    const linked = facts({ workflows: NodePath.join(repo, "src/custom") });
+    expect(await check({ kind: "edit", path: `${flows}/a.ts`, cwd: repo }, ALL, linked)).toBe(
+      "agent-rules",
+    );
+  });
+
+  it("follows one file set with DUME_WORKFLOWS, and not the files beside it", async () => {
+    const given = facts({ workflows: NodePath.join(root, "srv/one.ts") });
+    const edit = (path: string) => check({ kind: "edit", path, cwd: repo }, ALL, given);
+    expect(await edit(NodePath.join(root, "srv/one.ts"))).toBe("agent-rules");
+    expect(await edit(NodePath.join(root, "srv/two.ts"))).toBe("allowed");
+  });
 });

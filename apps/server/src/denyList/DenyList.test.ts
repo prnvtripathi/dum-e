@@ -8,6 +8,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@dume/contracts/provider
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -217,6 +218,33 @@ describe("DenyList", () => {
           expect(yield* files.exists(switches)).toBe(!canRemove);
           expect((yield* forcePush)?.state).toBe(canRemove ? "partly" : "not-enforced");
         }).pipe(Effect.provide(layerOn(broken as Layer.Layer<never>)));
+      }
+    }),
+  );
+
+  it.live("gives every agent the folder set with DUME_WORKFLOWS", () =>
+    Effect.gen(function* () {
+      const given = (DUME_WORKFLOWS?: string) =>
+        Effect.gen(function* () {
+          const denyList = yield* DenyList.DenyList;
+          const patterns = (yield* denyList.textRules("2.x")).map((rule) => rule.pattern);
+          return { ...denyList, patterns };
+        }).pipe(
+          Effect.provide(layer),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown(DUME_WORKFLOWS === undefined ? {} : { DUME_WORKFLOWS }),
+          ),
+        );
+      const flows = NodePath.resolve("some/flows");
+      const set = yield* given("some/flows");
+      expect(set.workflows).toBe(flows);
+      expect(set.codexHookCommand).toContain(flows);
+      expect(set.patterns).toContain(`${flows}/*`);
+      for (const unset of [undefined, ""]) {
+        const denyList = yield* given(unset);
+        expect(denyList.workflows).toBeUndefined();
+        expect(denyList.codexHookCommand).not.toContain(process.cwd() + "'");
       }
     }),
   );

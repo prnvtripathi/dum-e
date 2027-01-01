@@ -23,8 +23,8 @@ beforeAll(() => {
 afterAll(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
 /** Runs the exact command string through a shell, as Codex does. Nothing it names ever runs. */
-function answer(input: unknown, file = switches) {
-  const command = codexHookCommand({ command: process.execPath, entrypoint }, file);
+function answer(input: unknown, file = switches, workflows?: string) {
+  const command = codexHookCommand({ command: process.execPath, entrypoint }, file, workflows);
   return new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve) => {
     const child = NodeChildProcess.spawn(command, { shell: true });
     let stderr = "";
@@ -67,6 +67,15 @@ describe("Codex hook program", () => {
     expect((await answer(push)).code).toBe(2);
     NodeFS.rmSync(switches);
     expect((await answer(push)).code).toBe(2);
+  });
+
+  it("protects a workflows folder set elsewhere, which is part of its command", async () => {
+    const flows = NodePath.join(root, "flows");
+    const edit = bash(`echo x > '${flows.replaceAll("'", `'\\''`)}/a.ts'`);
+    expect((await answer(edit)).code).toBe(0);
+    const denied = await answer(edit, switches, flows);
+    expect(denied.code).toBe(2);
+    expect(denied.stderr).toContain("agent rules");
   });
 
   describe("while a thread plans", () => {

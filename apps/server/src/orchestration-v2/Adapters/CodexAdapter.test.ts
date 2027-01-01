@@ -96,6 +96,7 @@ const decodeTurnCompletedNotification = Schema.decodeEffect(
 
 const DENY_LIST: NonNullable<CodexAdapter.CodexAdapterOptions["denyList"]> = {
   codexHookCommand: "hook",
+  workflows: undefined,
   writeSwitches: Effect.void,
   setCodexPlanning: () => Effect.void,
   confirmCodex: () => Effect.undefined,
