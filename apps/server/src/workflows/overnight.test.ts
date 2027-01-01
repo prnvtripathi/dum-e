@@ -25,7 +25,7 @@ import { afterAll } from "vite-plus/test";
 import { question } from "../../../../workflows/overnight/prompts.ts";
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
 import { readIdea } from "../../../../workflows/overnight/ideas.ts";
-import { runClean } from "../../../../workflows/overnight/run.ts";
+import { runClean, scratchRepo } from "../../../../workflows/overnight/run.ts";
 import {
   mergeCommands,
   mergeLimits,
@@ -179,7 +179,7 @@ const builders = (prompts: Array<string>, script: Script = byTitle) => {
           const review = first.startsWith("Review: ");
           threadId = `workflow:${String(threads.size).padStart(64, "0")}`;
           const proof = first.startsWith("Proof: ");
-          const task = first.replace(/^(Review|Proof): /, "");
+          const task = first.replace(/^(Review|Proof|Test): /, "");
           threads.set(threadId, { tree, task, review, proof, round: 0 });
         }
         const thread = threads.get(threadId)!;
@@ -450,6 +450,7 @@ interface Ran {
     readonly rounds: number;
     readonly findings?: ReadonlyArray<{ readonly problem: string }>;
     readonly pr?: { readonly url: string; readonly ci: string };
+    readonly tests?: ReadonlyArray<{ readonly ok: boolean }>;
     readonly proof?: {
       readonly threadId: string;
       readonly files: ReadonlyArray<{ readonly kind: string; readonly path: string }>;
@@ -613,6 +614,66 @@ it.live("a task that needs proof is ready only with files the reviewer accepts",
     assert.include(wrong!.reason, "does not show it done");
     assert.isTrue(prompts.some((prompt) => prompt.includes(seen!.proof!.files[0]!.path)));
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(testConfig, NodeServices.layer))),
+);
+
+it.live("a test task reports what it found, changes nothing, and is reviewed for coverage", () =>
+  Effect.gen(function* () {
+    const { root } = makeRepo("shop");
+    git(root, "remote", "add", "origin", "../nowhere");
+    const script: Script = ({ task: title, review }) => {
+      if (review) {
+        return title === "thin"
+          ? { output: { status: "reviewed", findings: [finding(true, "never tried")] } }
+          : passes;
+      }
+      return {
+        output: {
+          status: "tested",
+          items: [
+            { what: "empty cart", ok: true },
+            { what: "two tabs", ok: false, detail: "the total is lost" },
+          ],
+        },
+      };
+    };
+    const { result, prompts } = yield* runNight(
+      root,
+      ["full", "thin"].map((title) => task(title, { kind: "test", checks: [] })),
+      script,
+    );
+    assert.deepStrictEqual(statuses(result), ["tested", "parked"], JSON.stringify(result.tasks));
+    assert.include(result.tasks[1]!.reason, "never tried");
+    // What was found stays, also when the coverage did not pass, and no ref was made for it.
+    assert.deepStrictEqual(
+      result.tasks.map((each) => each.tests!.filter((test) => !test.ok).length),
+      [1, 1],
+    );
+    assert.equal(result.commit, undefined);
+    assert.include(result.summary, "1 bug(s) found");
+    assert.isTrue(prompts.some((prompt) => prompt.includes("the total is lost")));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a step that runs again does not meet itself in the same folder", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const both = <A>(run: () => Promise<A>) =>
+      Effect.forEach([1, 2], () => Effect.promise(run), { concurrency: "unbounded" });
+    const scans = yield* both(() => scratchRepo("same", "text"));
+    assert.notEqual(scans[0]!.cwd, scans[1]!.cwd);
+    for (const scan of scans) scan.remove();
+    const run = () =>
+      runClean({
+        repo: root,
+        commit: base,
+        key: "same",
+        commands: ["sleep 0.2 && test -f cart.txt"],
+        commandMs: 20_000,
+        totalMs: 20_000,
+      });
+    const results = yield* both(run);
+    assert.deepStrictEqual(results, [undefined, undefined]);
+  }),
 );
 
 /** One task through a whole night. */

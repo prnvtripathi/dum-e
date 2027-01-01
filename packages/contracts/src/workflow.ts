@@ -261,6 +261,17 @@ export const NightReportTask = Schema.Struct({
       note: Schema.optionalKey(Schema.String),
     }),
   ),
+  /** What a test task tried. */
+  tests: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        what: Schema.String,
+        ok: Schema.Boolean,
+        /** How to see a bug. */
+        detail: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
   /** When it ran, in epoch milliseconds. */
   time: Schema.optionalKey(Schema.Struct({ from: Schema.Number, to: Schema.Number })),
 });
@@ -314,6 +325,8 @@ export const NightReport = Schema.Struct({
   /** In the order to review them. */
   ready: Schema.Array(NightReportTask),
   failed: Schema.Array(NightReportTask),
+  /** Test tasks that were covered, bugs and all. */
+  tested: Schema.optionalKey(Schema.Array(NightReportTask)),
   didNotRun: Schema.Array(NightReportTask),
   /** Tasks whose status this version does not know. */
   unknown: Schema.Array(NightReportTask),
