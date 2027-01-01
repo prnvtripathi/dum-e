@@ -16,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as GitManager from "../git/GitManager.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { oneLine } from "./alertContent.ts";
@@ -181,7 +182,14 @@ export const layer = Layer.effect(
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : Effect.logWarning("A Telegram thread action failed", cause).pipe(
-                Effect.andThen(Effect.fail(failed("That did not go through. Check the app."))),
+                Effect.andThen(
+                  Effect.fail(
+                    failed(
+                      RunGate.findRunRefusal(Cause.squash(cause))?.detail ??
+                        "That did not go through. Check the app.",
+                    ),
+                  ),
+                ),
               ),
         ),
       );
