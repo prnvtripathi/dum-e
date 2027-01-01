@@ -81,7 +81,7 @@ function Log({ environmentId }: { environmentId: EnvironmentId }) {
   const kinds = useKindNames();
   const [filters, setFilters] = useState<Filters>({});
   const [version, setVersion] = useState(0);
-  const [cursors, setCursors] = useState<ReadonlyArray<DecisionLogCursor>>([]);
+  const [pages, setPages] = useState(1);
   const [projects, setProjects] = useState<ReadonlyArray<{ id: ProjectId; name: string }>>([]);
 
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- decisions are made while the window is away
@@ -93,7 +93,7 @@ function Log({ environmentId }: { environmentId: EnvironmentId }) {
 
   const change = (next: Filters) => {
     setFilters(next);
-    setCursors([]);
+    setPages(1);
   };
   const projectItems: Record<string, string> = Object.fromEntries([
     ["all", gt`All projects`],
@@ -156,18 +156,16 @@ function Log({ environmentId }: { environmentId: EnvironmentId }) {
         </Select>
       </div>
       <ol className="divide-y">
-        {[undefined, ...cursors].map((cursor, index) => (
-          <LogPage
-            key={`${pageKey}:${cursor?.id ?? "first"}`}
-            environmentId={environmentId}
-            filters={filters}
-            cursor={cursor}
-            version={version}
-            isLast={index === cursors.length}
-            onProjects={setProjects}
-            onMore={(next) => setCursors((current) => [...current, next])}
-          />
-        ))}
+        <LogPage
+          key={pageKey}
+          environmentId={environmentId}
+          filters={filters}
+          cursor={undefined}
+          version={version}
+          more={pages - 1}
+          onProjects={setProjects}
+          showMore={() => setPages((current) => current + 1)}
+        />
       </ol>
     </SettingsSection>
   );
@@ -178,9 +176,10 @@ function LogPage(props: {
   filters: Filters;
   cursor: DecisionLogCursor | undefined;
   version: number;
-  isLast: boolean;
+  /** How many older pages to show after this one. */
+  more: number;
   onProjects: (projects: ReadonlyArray<{ id: ProjectId; name: string }>) => void;
-  onMore: (cursor: DecisionLogCursor) => void;
+  showMore: () => void;
 }) {
   const gt = useGT();
   const { cursor, version, onProjects } = props;
@@ -223,13 +222,16 @@ function LogPage(props: {
       {data.entries.map((entry) => (
         <EntryRow key={entry.id} environmentId={props.environmentId} entry={entry} />
       ))}
-      {props.isLast && next !== null ? (
+      {next === null ? null : props.more > 0 ? (
+        // The cursor comes from this page as it is now, so a refetch leaves no gap.
+        <LogPage {...props} cursor={next} more={props.more - 1} />
+      ) : (
         <li className="flex justify-center py-2">
-          <Button variant="outline" size="sm" onClick={() => props.onMore(next)}>
+          <Button variant="outline" size="sm" onClick={props.showMore}>
             <T>Load more</T>
           </Button>
         </li>
-      ) : null}
+      )}
     </>
   );
 }

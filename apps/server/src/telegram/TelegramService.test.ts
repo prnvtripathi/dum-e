@@ -32,6 +32,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as GitManager from "../git/GitManager.ts";
+import { RunRefusedError } from "../orchestration-v2/RunGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { DecisionActor } from "../decisionLog/DecisionActor.ts";
@@ -1416,7 +1417,20 @@ it.live("refuses the default branch and a second remote, and says when a secret 
                           branch,
                           deletedAt: null,
                           archivedAt: null,
+                          lastErrorClass: "usage_limit",
                         }) as never,
+                    ),
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      runs: [{ status: "queued", queueHeld: true }],
+                      attempts: [],
+                      runtimeRequests: [],
+                    } as never),
+                  dispatch: () =>
+                    Effect.die(
+                      new Error("dispatch failed", {
+                        cause: new RunRefusedError({ reason: "limit", detail: "Run limit hit." }),
+                      }),
                     ),
                 } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
                 Layer.succeed(GitManager.GitManager, {
@@ -1447,6 +1461,9 @@ it.live("refuses the default branch and a second remote, and says when a secret 
           ),
         ),
       );
+      const limited = yield* Effect.flip(threads.resume({ threadId: "t1", commandId: "resume-1" }));
+      assert.equal(limited.message, "Run limit hit.");
+
       const ready = yield* threads.pullRequest("t1");
       assert.deepEqual(ready, {
         type: "ready",

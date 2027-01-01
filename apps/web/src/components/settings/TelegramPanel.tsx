@@ -24,6 +24,7 @@ import { telegramEnvironment } from "../../state/telegram";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
 import { QRCodeSvg } from "../ui/qr-code";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -261,17 +262,18 @@ function Alerts(props: {
         {quiet.enabled ? (
           <div className="flex flex-wrap items-center gap-2 pb-3">
             {(["start", "end"] as const).map((edge) => (
-              <Input
+              <DraftInput
                 key={edge}
                 type="time"
                 className="w-32"
-                disabled={busy}
+                // Not disabled, which would drop the focus of someone who tabbed here.
+                readOnly={busy}
                 aria-label={edge === "start" ? gt`Quiet from` : gt`Quiet until`}
                 value={quiet[edge]}
-                onChange={(event) => {
+                onCommit={(time) => {
                   // A half-typed time reads as empty.
-                  if (event.target.value === "") return;
-                  onChange({ quietHours: { ...quiet, [edge]: event.target.value } });
+                  if (time === "") return;
+                  onChange({ quietHours: { ...quiet, [edge]: time } });
                 }}
               />
             ))}

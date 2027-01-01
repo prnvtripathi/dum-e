@@ -160,14 +160,18 @@ export function usePlanFirst<E>(input: {
 
   const toggleStable = useStableCallback(toggle);
   /** For a command that changed the mode along with its own work, such as Implement. */
-  const settle = useStableCallback((mode: ProviderInteractionMode, sequence: number) => {
-    setSaving({
-      threadKey: input.routeThreadKey,
-      mode,
-      id: ++saveIdRef.current,
-      savedSequence: sequence,
-    });
-  });
+  const settle = useStableCallback(
+    (threadKey: string, mode: ProviderInteractionMode, sequence: number) => {
+      // A late answer for a thread the person has left must not switch this one.
+      if (threadKey !== input.routeThreadKey) return;
+      setSaving({
+        threadKey,
+        mode,
+        id: ++saveIdRef.current,
+        savedSequence: sequence,
+      });
+    },
+  );
 
   const selected = input.selectedInstanceIds.map((instanceId) => entryFor(instanceId));
   const support = selected.some((entry) => entry?.snapshot.planFirst === "requested")

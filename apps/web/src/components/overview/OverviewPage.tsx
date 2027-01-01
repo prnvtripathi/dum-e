@@ -153,15 +153,7 @@ export function OverviewPage({ project }: { project: string | null }) {
         </WorkspacePageHeader>
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="readable">
-            <NightReportCards
-              project={
-                project === null
-                  ? null
-                  : (projects.find(
-                      (entry) => projectKey(entry.environmentId, entry.id) === project,
-                    ) ?? null)
-              }
-            />
+            <NightReportCards project={selectedProject ?? null} />
             <WithPreviews
               environmentIds={environments.map((entry) => entry.environmentId)}
               overview={overview}

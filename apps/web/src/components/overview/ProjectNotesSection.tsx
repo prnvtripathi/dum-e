@@ -95,14 +95,17 @@ export function ProjectNotesSection({
   return <Notes environmentId={environmentId} projectId={projectId} />;
 }
 
+/** What is typed in each open editor. Held above the rows, which a refetch can move or unmount. */
+type NoteEdits = ReadonlyMap<ProjectNote["noteId"], string>;
+type SetNoteEdit = (noteId: ProjectNote["noteId"], text: string | null) => void;
+
 function NotesFrame(props: {
-  ref?: React.Ref<HTMLElement>;
   count?: number | undefined;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section ref={props.ref} className="flex flex-col gap-1">
+    <section className="flex flex-col gap-1">
       <div className="flex min-h-7 items-center justify-between gap-2 px-2">
         <h2 className="flex items-baseline gap-2 font-medium text-sm">
           <T>Notes</T>
@@ -125,21 +128,24 @@ function Notes(scope: NotesScope) {
   const save = useAtomCommand(projectNotesEnvironment.save);
   const failureText = useFailureText();
   const changed = () => setVersion((current) => current + 1);
-  const section = useRef<HTMLElement>(null);
+  const [edits, setEdits] = useState<NoteEdits>(new Map());
+  const setEdit: SetNoteEdit = (noteId, text) =>
+    setEdits((current) => {
+      const next = new Map(current);
+      if (text === null) next.delete(noteId);
+      else next.set(noteId, text);
+      return next;
+    });
 
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- agents add notes while the window is away
   useEffect(() => {
-    const onFocus = () => {
-      // A refetch can move a note to the next page, which would drop what is typed in its editor.
-      if (!section.current?.querySelector("form")) setVersion((current) => current + 1);
-    };
+    const onFocus = () => setVersion((current) => current + 1);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
   return (
     <NotesFrame
-      ref={section}
       count={query.data?.total}
       action={
         canWrite && !adding ? (
@@ -194,6 +200,8 @@ function Notes(scope: NotesScope) {
             version={version}
             changed={changed}
             canWrite={canWrite}
+            edits={edits}
+            setEdit={setEdit}
             more={pages - 1}
             showMore={() => setPages((current) => current + 1)}
           />
@@ -208,6 +216,8 @@ interface PageProps {
   readonly version: number;
   readonly changed: () => void;
   readonly canWrite: boolean;
+  readonly edits: NoteEdits;
+  readonly setEdit: SetNoteEdit;
   /** How many older pages to show after this one. */
   readonly more: number;
   readonly showMore: () => void;
@@ -247,14 +257,19 @@ function NoteRow({
   scope,
   changed,
   canWrite,
+  edits,
+  setEdit,
 }: {
   note: ProjectNote;
   scope: NotesScope;
   changed: () => void;
   canWrite: boolean;
+  edits: NoteEdits;
+  setEdit: SetNoteEdit;
 }) {
   const gt = useGT();
-  const [editing, setEditing] = useState(false);
+  const edit = edits.get(note.noteId);
+  const stopEditing = () => setEdit(note.noteId, null);
   const [failure, setFailure] = useState<string | null>(null);
   const save = useAtomCommand(projectNotesEnvironment.save);
   const remove = useAtomCommand(projectNotesEnvironment.remove);
@@ -279,11 +294,12 @@ function NoteRow({
   return (
     <li className="flex items-start gap-2 px-2 py-2.5">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {editing ? (
+        {edit !== undefined ? (
           <NoteEditor
-            initial={note.text}
+            initial={edit}
             label={gt`Edit note`}
-            onCancel={() => setEditing(false)}
+            onText={(text) => setEdit(note.noteId, text)}
+            onCancel={stopEditing}
             onSave={async (text) => {
               const result = await save({
                 environmentId: scope.environmentId,
@@ -291,7 +307,7 @@ function NoteRow({
               });
               const why = failureText(result);
               if (why === null) {
-                setEditing(false);
+                stopEditing();
                 changed();
               }
               return why;
@@ -341,7 +357,7 @@ function NoteRow({
           </p>
         ) : null}
       </div>
-      {canWrite && !editing ? (
+      {canWrite && edit === undefined ? (
         <Menu>
           <MenuTrigger
             render={<Button variant="ghost" size="icon-sm" aria-label={gt`Note actions`} />}
@@ -349,7 +365,7 @@ function NoteRow({
             <MoreHorizontalIcon />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={() => setEditing(true)}>
+            <MenuItem onClick={() => setEdit(note.noteId, note.text)}>
               <T>Edit</T>
             </MenuItem>
             <MenuItem variant="destructive" onClick={() => void deleteNote()}>
@@ -366,6 +382,7 @@ function NoteRow({
 function NoteEditor(props: {
   initial: string;
   label: string;
+  onText?: (text: string) => void;
   onSave: (text: string) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -397,7 +414,10 @@ function NoteEditor(props: {
         aria-label={props.label}
         aria-invalid={tooLong || undefined}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value);
+          props.onText?.(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();

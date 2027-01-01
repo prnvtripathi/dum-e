@@ -31,6 +31,7 @@ const environment = (
   isPrimary: false,
   connected: true,
   supportsStop: true,
+  denied: false,
   ...overrides,
 });
 
@@ -50,11 +51,13 @@ describe("stopServerList", () => {
         environment("old", { supportsStop: false }),
         environment("off", { connected: false }),
         environment("here", { isPrimary: true }),
+        environment("readonly", { denied: true }),
       ]).map(({ label, reach }) => [label, reach]),
     ).toEqual([
       ["here", "ready"],
       ["old", "outdated"],
       ["off", "unreachable"],
+      ["readonly", "forbidden"],
     ]);
   });
 });
