@@ -26,6 +26,9 @@ const DETAIL_LENGTH = 500;
 const LISTED = 20;
 const NOTES_PER_TASK = 2;
 const NOTE_LENGTH = 200;
+const FILES = 16;
+const PATH_LENGTH = 1_000;
+const READINGS = 200;
 const GIT_TIMEOUT_MS = 5_000;
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -66,6 +69,54 @@ const size = (value: unknown) => {
     : { files, added, removed };
 };
 
+const lines = (values: unknown, of: (value: unknown) => unknown = (value) => value) => {
+  const kept = (list(values) ?? []).slice(0, LISTED).flatMap((value) => line(of(value)) ?? []);
+  return kept.length === 0 ? undefined : kept;
+};
+
+/** The files a browser tool saved, or nothing when none can be read. */
+function proofOf(value: unknown): NightReportTask["proof"] {
+  const found = fields(value);
+  const threadId = string(found?.threadId);
+  const files = (list(found?.files) ?? []).slice(0, FILES).flatMap((value) => {
+    const file = fields(value);
+    const path = string(file?.path);
+    const kind = string(file?.kind);
+    return path === undefined ||
+      path.length > PATH_LENGTH ||
+      (kind !== "screenshot" && kind !== "recording")
+      ? []
+      : [{ kind: kind as "screenshot" | "recording", path }];
+  });
+  if (threadId === undefined || files.length === 0) return undefined;
+  const note = line(found?.note);
+  return { threadId, files, ...(note === undefined ? {} : { note }) };
+}
+
+const timeOf = (value: unknown) => {
+  const of = fields(value);
+  const from = count(of?.from);
+  const to = count(of?.to);
+  return from === undefined || to === undefined || to < from ? undefined : { from, to };
+};
+
+/** What the steps that asked for a turn read of each account, oldest first. */
+const usageOf = (steps: ReadonlyArray<WorkflowStep>): NightReport["usage"] => {
+  const readings = steps
+    .flatMap((step) => {
+      const value = stepValue(step);
+      const account = line(value?.account, TITLE_LENGTH);
+      const at = count(value?.now);
+      const percent = value?.session;
+      return account === undefined || at === undefined || typeof percent !== "number"
+        ? []
+        : [{ account, at, percent }];
+    })
+    .toSorted((left, right) => left.at - right.at)
+    .slice(-READINGS);
+  return readings.length === 0 ? undefined : readings;
+};
+
 const task = (input: {
   readonly number?: number | undefined;
   readonly title?: unknown;
@@ -75,6 +126,10 @@ const task = (input: {
   readonly openFindings?: number | undefined;
   readonly size?: NightReportTask["size"];
   readonly pullRequest?: NightReportTask["pullRequest"];
+  readonly checks?: NightReportTask["checks"];
+  readonly findings?: NightReportTask["findings"];
+  readonly proof?: NightReportTask["proof"];
+  readonly time?: NightReportTask["time"];
 }): NightReportTask => {
   const threadId = string(input.threadId);
   return {
@@ -86,6 +141,10 @@ const task = (input: {
     ...(input.rounds === undefined ? {} : { rounds: input.rounds }),
     ...(input.openFindings === undefined ? {} : { openFindings: input.openFindings }),
     ...(input.size === undefined ? {} : { size: input.size }),
+    ...(input.checks === undefined ? {} : { checks: input.checks }),
+    ...(input.findings === undefined ? {} : { findings: input.findings }),
+    ...(input.proof === undefined ? {} : { proof: input.proof }),
+    ...(input.time === undefined ? {} : { time: input.time }),
   };
 };
 
@@ -195,6 +254,15 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
     const about = {
       number,
       title: outcome.title ?? fields(planned[(number ?? index + 1) - 1])?.title,
+      checks: lines(fields(planned[(number ?? index + 1) - 1])?.checks),
+      findings: lines(outcome.findings, (finding) => {
+        const of = fields(finding);
+        const problem = string(of?.problem);
+        const file = string(of?.file);
+        return problem === undefined || file === undefined ? problem : `${file}: ${problem}`;
+      }),
+      proof: proofOf(outcome.proof),
+      time: timeOf(outcome.time),
       threadId: outcome.threadId,
       rounds: count(outcome.rounds),
       openFindings: list(outcome.findings)?.length,
@@ -400,7 +468,14 @@ const read = Effect.fnUntraced(function* () {
   const commit = string(result?.commit);
   const written = line(result?.written, 400);
   const used = usedOf(result?.used);
+  const asking = questions.find((question) => question.name.startsWith("start-"));
+  const body = string(fields(fields(asking?.request)?.data)?.body);
+  const usage = usageOf(steps);
   const report: NightReport = {
+    ...(usage === undefined ? {} : { usage }),
+    ...(ended || asking === undefined || body === undefined
+      ? {}
+      : { start: { name: asking.name, body } }),
     ...(written === undefined ? {} : { written }),
     ...(used === undefined ? {} : { used }),
     runId: run.runId,

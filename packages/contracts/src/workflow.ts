@@ -246,6 +246,23 @@ export const NightReportTask = Schema.Struct({
   ),
   /** What the task's build thread noted, newest first. */
   notes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The commands that had to pass. */
+  checks: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the last review found, one line each. */
+  findings: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Screenshots and recordings of it running, on the server the report is from. */
+  proof: Schema.optionalKey(
+    Schema.Struct({
+      threadId: Schema.String,
+      files: Schema.Array(
+        Schema.Struct({ kind: Schema.Literals(["screenshot", "recording"]), path: Schema.String }),
+      ),
+      /** What the agent that ran it says the files show. */
+      note: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** When it ran, in epoch milliseconds. */
+  time: Schema.optionalKey(Schema.Struct({ from: Schema.Number, to: Schema.Number })),
 });
 export type NightReportTask = typeof NightReportTask.Type;
 
@@ -302,6 +319,14 @@ export const NightReport = Schema.Struct({
   unknown: Schema.Array(NightReportTask),
   /** A model's line about the night, as plain text. */
   written: Schema.optionalKey(Schema.String),
+  /** Readings of each account's 5-hour window through the night, oldest first. */
+  usage: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ account: Schema.String, at: Schema.Number, percent: Schema.Number }),
+    ),
+  ),
+  /** The question a night waits on before it runs: its name and its Markdown. */
+  start: Schema.optionalKey(Schema.Struct({ name: Schema.String, body: Schema.String })),
   /** What the night's threads used. */
   used: Schema.optionalKey(
     Schema.Struct({
