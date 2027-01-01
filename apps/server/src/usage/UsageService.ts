@@ -16,6 +16,7 @@ import {
   UsageReadError,
   type ThreadCostInput,
   type TurnCost,
+  type ProjectCosts,
 } from "@dume/contracts/usage";
 import { readOnly } from "@dume/shared/nodeSqliteClient";
 import * as HostProcess from "@dume/shared/HostProcess";
@@ -89,6 +90,7 @@ import {
   type ScanCache,
 } from "./usageScanCache.ts";
 import { priceTurns, readTurns } from "./turnCost.ts";
+import { priceProjects, readProjectTurns } from "./projectCost.ts";
 
 const LITELLM_RATES_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -335,6 +337,12 @@ export class UsageService extends Context.Service<
     }>;
     /** What one thread's stored turns would cost at public API prices. */
     readonly readThreadCost: (input: ThreadCostInput) => Effect.Effect<TurnCost, UsageReadError>;
+    /** The same for every project's turns of the last 30 days on this machine. */
+    readonly readProjectCosts: Effect.Effect<ProjectCosts, UsageReadError>;
+    /** Prices turns already read, as for a night's threads. */
+    readonly priceStoredTurns: (
+      payloads: ReadonlyArray<string>,
+    ) => Effect.Effect<TurnCost, UsageReadError>;
   }
 >()("dume/usage/UsageService") {}
 
@@ -781,40 +789,60 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  /** The prices that apply now, and how old their list is. */
+  const readPrices = Effect.fn("UsageService.readPrices")(function* (needed: boolean) {
+    const settings = yield* readSettings;
+    // With no turn to price, no price list is asked for.
+    const table = needed ? yield* readRates : null;
+    const fetchedAtMs = table === null || table.rates.size === 0 ? null : table.fetchedAtMs;
+    const now = yield* Clock.currentTimeMillis;
+    return {
+      prices: {
+        rates: table?.rates ?? new Map(),
+        overrides: createOverrideRateTable(settings.usagePriceOverrides),
+        aliases: resolveModelAliases(settings.usageModelAliases),
+      },
+      pricesFrom:
+        fetchedAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(fetchedAtMs)),
+      pricesOld: fetchedAtMs !== null && now - fetchedAtMs > OLD_RATES_MS,
+    };
+  });
+
+  const priceStoredTurns = Effect.fn("UsageService.priceStoredTurns")(function* (
+    payloads: ReadonlyArray<string>,
+  ) {
+    const { prices, ...age } = yield* readPrices(payloads.length > 0);
+    return { ...priceTurns(payloads, prices), ...age } satisfies TurnCost;
+  });
+
+  const turnsReadError = (cause: Cause.Cause<unknown>) =>
+    new UsageReadError({
+      reason: "scanFailed",
+      detail: "The stored turns could not be read.",
+      cause: Cause.squash(cause),
+    });
+
   const readThreadCost = Effect.fn("UsageService.readThreadCost")(function* (
     input: ThreadCostInput,
   ) {
     const rows = yield* readTurns([input.threadId]).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
-      Effect.catchCause(
-        (cause) =>
-          new UsageReadError({
-            reason: "scanFailed",
-            detail: "The thread's turns could not be read.",
-            cause: Cause.squash(cause),
-          }),
-      ),
+      Effect.catchCause(turnsReadError),
     );
-    const settings = yield* readSettings;
-    // A thread with no turn yet has nothing to price, so no price list is asked for.
-    const table = rows.length === 0 ? null : yield* readRates;
-    const cost = priceTurns(
-      rows.map((row) => row.payload),
-      {
-        rates: table?.rates ?? new Map(),
-        overrides: createOverrideRateTable(settings.usagePriceOverrides),
-        aliases: resolveModelAliases(settings.usageModelAliases),
-      },
-    );
-    const fetchedAtMs = table === null || table.rates.size === 0 ? null : table.fetchedAtMs;
-    const now = yield* Clock.currentTimeMillis;
-    return {
-      ...cost,
-      pricesFrom:
-        fetchedAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(fetchedAtMs)),
-      pricesOld: fetchedAtMs !== null && now - fetchedAtMs > OLD_RATES_MS,
-    } satisfies TurnCost;
+    return yield* priceStoredTurns(rows.map((row) => row.payload));
   });
+
+  const readProjectCosts = Effect.gen(function* () {
+    // Today and the 29 days before it, by this machine's clock and time zone.
+    const local = DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal());
+    const since = DateTime.startOf(DateTime.subtract(local, { days: 29 }), "day");
+    const rows = yield* readProjectTurns(DateTime.formatIso(DateTime.toUtc(since))).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.catchCause(turnsReadError),
+    );
+    const { prices, ...age } = yield* readPrices(rows.length > 0);
+    return { projects: priceProjects(rows, prices), ...age } satisfies ProjectCosts;
+  }).pipe(Effect.withSpan("UsageService.readProjectCosts"));
 
   // Only enabled instances, and only those the user allowed; the rest are never read.
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
@@ -2721,7 +2749,15 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, readRates, readThreadCost, awaitPersisted } as const;
+  return {
+    readSummary,
+    refreshRates,
+    readRates,
+    readThreadCost,
+    readProjectCosts,
+    priceStoredTurns,
+    awaitPersisted,
+  } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

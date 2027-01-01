@@ -1,12 +1,11 @@
 import type { PlanId } from "@dume/contracts/baseSchemas";
-import { proposedPlanTitle } from "@dume/shared/proposedPlanText";
+import {
+  buildPlanImplementationPrompt,
+  PLAN_IMPLEMENTATION_PROMPT_PREFIX,
+  proposedPlanTitle,
+} from "@dume/shared/proposedPlanText";
 
-export const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
-
-/** The message Implement sends: a normal one, so the plan reaches any agent. */
-export function buildPlanImplementationPrompt(planMarkdown: string): string {
-  return `${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${planMarkdown.trim()}`;
-}
+export { buildPlanImplementationPrompt, PLAN_IMPLEMENTATION_PROMPT_PREFIX };
 
 export function buildPlanImplementationThreadTitle(planMarkdown: string): string {
   const title = proposedPlanTitle(planMarkdown);

@@ -1,13 +1,17 @@
 import * as NodeUtil from "node:util";
 
+import { GitCommandError, GitManagerError } from "@dume/contracts/git";
 import { TelegramError } from "@dume/contracts/telegram";
 import { ProjectId } from "@dume/contracts/baseSchemas";
+import type { RuntimeMode } from "@dume/contracts/providerPolicy";
+import { ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { NightReport } from "@dume/contracts/workflow";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -26,6 +30,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { DecisionActor } from "../decisionLog/DecisionActor.ts";
 import * as RunStopService from "../orchestration-v2/RunStopService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -35,7 +43,15 @@ import { type FakeTelegram, startFakeTelegram } from "./FakeTelegram.ts";
 import * as TelegramActions from "./TelegramActions.ts";
 import * as TelegramApi from "./TelegramApi.ts";
 import * as TelegramService from "./TelegramService.ts";
+import { startMode } from "./TelegramStarts.ts";
 import { TelegramWorld } from "./TelegramWorld.ts";
+import {
+  type PullRequestPreview,
+  type ReadyPlan,
+  layer as TelegramThreadWorldLive,
+  TelegramThreadWorld,
+  type ThreadState,
+} from "./TelegramThreadWorld.ts";
 import {
   type AlertRequest,
   isQuiet,
@@ -97,6 +113,38 @@ const makeWorld = () => ({
   }>,
   inUse: false,
   night: null as NightReport | null,
+  mode: "auto" as RuntimeMode,
+  stopped: false,
+  /** Every launch asked for, and the threads they made: a repeat of a command makes none. */
+  launches: [] as Array<{
+    commandId: string;
+    threadId: string;
+    projectId: string;
+    prompt: string;
+    runtimeMode: RuntimeMode;
+    interactionMode: string;
+    actor: string;
+  }>,
+  threads: new Map<string, { projectId: string; title: string }>(),
+  outcomes: new Map<string, "completed" | "failed">(),
+  nextThread: 0,
+  states: new Map<string, ThreadState>(),
+  changed: new Set<string>(),
+  plans: new Map<string, ReadyPlan>(),
+  pullRequest: {
+    type: "ready",
+    target: {
+      repository: "github.com/acme/shop",
+      branch: "fix-cart",
+      base: "main",
+      title: "Cart",
+      head: "0123456789abcdef",
+      commits: 2,
+    },
+    uncommitted: false,
+  } as PullRequestPreview,
+  done: [] as Array<Array<string>>,
+  canPlan: true,
 });
 type World = ReturnType<typeof makeWorld>;
 
@@ -131,7 +179,36 @@ const fakeWorld = (world: World) =>
           actor: actor.kind === "rule" ? actor.name : actor.kind,
         });
       }),
-    thread: () => Effect.undefined,
+    thread: (threadId) => Effect.sync(() => world.threads.get(threadId)),
+    plan: () =>
+      Effect.sync(() => ({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet",
+        },
+        agent: "Claude",
+        model: "Sonnet",
+        mode: world.mode,
+        canPlan: world.canPlan,
+        inFolder: false,
+      })),
+    stopped: Effect.sync(() => world.stopped),
+    newThreadId: () => Effect.sync(() => `thread-${(world.nextThread += 1)}`),
+    startTask: ({ commandId, threadId, projectId, prompt, runtimeMode, interactionMode }) =>
+      Effect.gen(function* () {
+        const actor = yield* DecisionActor;
+        world.launches.push({
+          commandId,
+          threadId,
+          projectId,
+          prompt,
+          runtimeMode,
+          interactionMode,
+          actor: actor.kind === "rule" ? actor.name : actor.kind,
+        });
+        world.threads.set(threadId, { projectId, title: prompt });
+      }),
+    outcome: (threadId) => Effect.sync(() => world.outcomes.get(threadId)),
     newestNight: Effect.sync(() =>
       world.night === null
         ? undefined
@@ -142,6 +219,43 @@ const fakeWorld = (world: World) =>
     quota: Effect.succeed([]),
     clientInUse: Effect.sync(() => world.inUse),
     milestones: Effect.succeed(Stream.never),
+  });
+
+/** Threads as the phone's actions see them. */
+const fakeThreads = (world: World) =>
+  Layer.succeed(TelegramThreadWorld, {
+    state: (threadId) => Effect.sync(() => world.states.get(threadId)),
+    hasChanges: (threadId) => Effect.sync(() => world.changed.has(threadId)),
+    stop: ({ threadId }) =>
+      Effect.gen(function* () {
+        yield* did(world, "stop", threadId);
+        return world.states.get(threadId)?.running === true;
+      }),
+    instruct: ({ threadId, text }) => did(world, "instruct", threadId, text),
+    resume: ({ threadId }) => did(world, "resume", threadId).pipe(Effect.as(true)),
+    implement: ({ threadId, planId }) =>
+      Effect.gen(function* () {
+        if (!world.plans.delete(planId)) {
+          return yield* new TelegramError({ message: "That plan was already built or replaced." });
+        }
+        yield* did(world, "implement", threadId, planId);
+      }),
+    readyPlans: (threadIds) =>
+      Effect.sync(() =>
+        [...world.plans.values()].filter((plan) => threadIds.includes(plan.threadId)),
+      ),
+    pullRequest: () => Effect.sync(() => world.pullRequest),
+    openPullRequest: (threadId, target) =>
+      did(world, "open", threadId, target.branch).pipe(
+        Effect.as({ url: "https://github.com/acme/shop/pull/1" }),
+      ),
+  });
+
+const did = (world: World, action: string, threadId: string, detail?: string) =>
+  Effect.gen(function* () {
+    const actor = yield* DecisionActor;
+    assert.equal(actor.kind === "rule" ? actor.name : actor.kind, "Telegram");
+    world.done.push([action, threadId, ...(detail === undefined ? [] : [detail])]);
   });
 
 const start = Effect.gen(function* () {
@@ -161,7 +275,7 @@ const start = Effect.gen(function* () {
     gather: Duration.hours(1),
   }).pipe(
     Effect.provideService(TelegramApi.TelegramApi, api),
-    Effect.provide(Layer.merge(fakeActions(calls), fakeWorld(world))),
+    Effect.provide(Layer.mergeAll(fakeActions(calls), fakeWorld(world), fakeThreads(world))),
   );
   const service = yield* boot;
   return { fake, calls, world, boot, service, sql: yield* SqlClient.SqlClient };
@@ -491,9 +605,10 @@ it.live("never lets the token reach a log, a span, an error or the database", ()
         const service = yield* TelegramService.make({ retryBase: Duration.millis(5) }).pipe(
           Effect.provideService(TelegramApi.TelegramApi, real),
           Effect.provide(
-            Layer.merge(
+            Layer.mergeAll(
               fakeActions({ stops: 0, actors: [], gate: undefined, entered: undefined }),
               fakeWorld(makeWorld()),
+              fakeThreads(makeWorld()),
             ),
           ),
         );
@@ -860,3 +975,451 @@ it("reads quiet hours on the wall clock, across midnight", () => {
   assert.isFalse(isQuiet(quiet, at("07:00")));
   assert.isFalse(isQuiet(quiet, at("22:59")));
 });
+
+/** Asks for a task and returns the confirmation it got. */
+const askFor = (context: Effect.Success<typeof alerting>, text: string) =>
+  Effect.gen(function* () {
+    yield* deliver(context, () => context.fake.message(ME, text));
+    return context.fake.sent.at(-1)!;
+  });
+
+const tap = (context: Effect.Success<typeof alerting>, button: { readonly data: string }) =>
+  Effect.gen(function* () {
+    yield* deliver(context, () => context.fake.tap(ME, button.data));
+    return context.fake.sent.at(-1)!.text;
+  });
+
+it("never starts a task with Full access, or in a mode the agent lacks", () => {
+  assert.equal(
+    startMode("full-access", () => true),
+    "auto",
+  );
+  assert.equal(
+    startMode("full-access", (mode) => mode !== "auto"),
+    "approval-required",
+  );
+  assert.equal(
+    startMode("auto-accept-edits", () => true),
+    "auto-accept-edits",
+  );
+});
+
+it.live("starts a task only after a tap, and only in an allowed project", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, world } = context;
+      // Not allowed and unknown get one answer.
+      const notAllowed = yield* askFor(context, "secret-project: read it");
+      const unknown = yield* askFor(context, "nothing-here: read it");
+      assert.equal(notAllowed.text, unknown.text);
+      assert.notInclude(notAllowed.text, "secret-project");
+      assert.include(notAllowed.text, "Allowed: shop");
+      assert.lengthOf(notAllowed.buttons, 0);
+      assert.include((yield* askFor(context, "hello")).text, "project: what to do");
+      const sent = fake.sent.length;
+      yield* deliver(context, () => fake.message(STRANGER, "shop: drop the tables"));
+      assert.lengthOf(fake.sent, sent);
+
+      const asked = yield* askFor(context, "Shop: fix the empty cart");
+      for (const part of ["Project: shop", "Claude · Sonnet", "Mode: Auto", "fix the empty cart"]) {
+        assert.include(asked.text, part);
+      }
+      assert.lengthOf(world.launches, 0);
+      const [startNow] = asked.buttons;
+      assert.deepEqual(
+        asked.buttons.map((button) => button.text),
+        ["Start now", "Plan first", "Cancel"],
+      );
+      yield* deliver(context, () => fake.tap(STRANGER, startNow!.data));
+      assert.lengthOf(world.launches, 0);
+      assert.equal(yield* tap(context, startNow!), "Started in shop.");
+      yield* tap(context, startNow!);
+      assert.deepEqual(
+        world.launches.map(({ commandId: _, threadId: __, ...launch }) => launch),
+        [
+          {
+            projectId: "p1",
+            prompt: "fix the empty cart",
+            runtimeMode: "auto",
+            interactionMode: "default",
+            actor: "Telegram",
+          },
+        ],
+      );
+
+      const cancelled = yield* askFor(context, "shop: never mind");
+      assert.include(yield* tap(context, cancelled.buttons[2]!), "Cancelled");
+      yield* tap(context, cancelled.buttons[0]!);
+      assert.lengthOf(world.launches, 1);
+    }),
+  ),
+);
+
+it.live("checks everything again at the tap", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { service, world } = context;
+      const changed = yield* askFor(context, "shop: one");
+      world.mode = "approval-required";
+      assert.include(yield* tap(context, changed.buttons[0]!), "mode changed");
+      world.mode = "auto";
+
+      const held = yield* askFor(context, "shop: two");
+      world.stopped = true;
+      assert.include(yield* tap(context, held.buttons[0]!), "Everything is stopped");
+      world.stopped = false;
+
+      yield* service.updateSettings({ allowCommands: false });
+      assert.include(yield* tap(context, held.buttons[0]!), "is off");
+      yield* service.updateSettings({ allowCommands: true, allowedProjectIds: [] });
+      const other = yield* askFor(context, "shop: three");
+      assert.lengthOf(other.buttons, 0);
+      assert.lengthOf(world.launches, 0);
+    }),
+  ),
+);
+
+it.live("starts one thread when the tap comes again after a crash, and five an hour", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { world, sql } = context;
+      const asked = yield* askFor(context, "shop: one");
+      const buttons = yield* sql`SELECT * FROM telegram_buttons`;
+      yield* tap(context, asked.buttons[0]!);
+      // As if it crashed before the button ended; a stop since does not undo what started.
+      for (const button of buttons) yield* sql`INSERT INTO telegram_buttons ${sql.insert(button)}`;
+      world.stopped = true;
+      assert.equal(yield* tap(context, asked.buttons[0]!), "Started in shop.");
+      world.stopped = false;
+      assert.lengthOf(world.launches, 2);
+      assert.equal(world.launches[0]!.commandId, world.launches[1]!.commandId);
+      assert.equal(world.threads.size, 1);
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const id of ["b", "c", "d", "e"]) {
+        yield* sql`
+          INSERT INTO telegram_starts
+            (start_id, thread_id, project_id, prompt, runtime_mode, model_json, created_at, started_at)
+          SELECT ${id}, ${id}, project_id, prompt, runtime_mode, model_json, created_at, ${now}
+          FROM telegram_starts LIMIT 1
+        `;
+      }
+      const sixth = yield* askFor(context, "shop: six");
+      assert.include(yield* tap(context, sixth.buttons[0]!), "5 new tasks an hour");
+      assert.equal(world.threads.size, 1);
+    }),
+  ),
+);
+
+it.live("tells the phone once when a task it started finishes", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, boot } = context;
+      const asked = yield* askFor(context, "shop: fix the empty cart");
+      yield* tap(context, asked.buttons[0]!);
+      const sent = fake.sent.length;
+      yield* service.look;
+      assert.lengthOf(fake.sent, sent);
+      world.outcomes.set(world.launches[0]!.threadId, "completed");
+      world.inUse = true;
+      yield* service.look;
+      assert.lengthOf(fake.sent, sent);
+      world.inUse = false;
+      yield* service.look;
+      yield* service.look;
+      yield* (yield* boot).look;
+      assert.lengthOf(fake.sent, sent + 1);
+      assert.equal(fake.sent.at(-1)!.text, "Your task finished: shop · fix the empty cart");
+    }),
+  ),
+);
+
+it.live("warns once and holds alerts while Telegram refuses them, until the person writes", () => {
+  const warnings: Array<string> = [];
+  return run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const attempts = () =>
+        fake.requests.filter((request) => request.method === "sendMessage").length;
+      fake.fault("sendMessage", { kind: "refuse", code: 403 });
+      world.requests.set("r1", command);
+      const before = attempts();
+      yield* service.look;
+      yield* service.look;
+      yield* service.look;
+      assert.equal(attempts(), before + 1);
+      assert.lengthOf(warnings, 1);
+      fake.fault("sendMessage", undefined);
+      yield* deliver(context, () => fake.message(ME, "/status"));
+      yield* service.look;
+      assert.include(fake.sent.at(-1)!.text, "rm -rf build");
+    }),
+  ).pipe(
+    Effect.provide(
+      Logger.layer([
+        Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(describeValue(message));
+        }),
+      ]),
+    ),
+  );
+});
+
+const idle: ThreadState = {
+  projectId: "p1",
+  title: "fix the empty cart",
+  fullAccess: false,
+  running: false,
+  waiting: false,
+  paused: false,
+};
+
+/** Starts a task from the phone and returns its thread, ready to be told about. */
+const startedTask = (context: Effect.Success<typeof alerting>, button = 0) =>
+  Effect.gen(function* () {
+    const asked = yield* askFor(context, "shop: fix the empty cart");
+    yield* tap(context, asked.buttons[button]!);
+    const { threadId } = context.world.launches.at(-1)!;
+    context.world.states.set(threadId, idle);
+    return threadId;
+  });
+
+/** Looks, and returns the newest message. */
+const told = (context: Effect.Success<typeof alerting>) =>
+  context.service.look.pipe(Effect.map(() => context.fake.sent.at(-1)!));
+
+const replyTo = (
+  context: Effect.Success<typeof alerting>,
+  message: { readonly messageId: number },
+  text: string,
+  extra?: Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    yield* deliver(context, () => context.fake.reply(ME, message.messageId, text, extra));
+    return context.fake.sent.at(-1)!;
+  });
+
+it.live("sends instructions and stops a thread from its message, and asks before an old one", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, world } = context;
+      const threadId = yield* startedTask(context);
+      world.states.set(threadId, { ...idle, running: true });
+      world.outcomes.set(threadId, "completed");
+      const finished = yield* told(context);
+      assert.deepEqual(
+        finished.buttons.map((button) => button.text),
+        ["Stop"],
+      );
+      yield* deliver(context, () => fake.reply(STRANGER, finished.messageId, "delete it all"));
+      assert.lengthOf(world.done, 0);
+      assert.equal((yield* replyTo(context, finished, "also the badge")).text, "Sent.");
+      const old = Math.floor((yield* Clock.currentTimeMillis) / 1000) - 600;
+      const asked = yield* replyTo(context, finished, "and the total", { date: old });
+      assert.include(asked.text, "shop · fix the empty cart");
+      assert.include(asked.text, "and the total");
+      assert.lengthOf(world.done, 1);
+      yield* tap(context, asked.buttons[0]!);
+      yield* tap(context, asked.buttons[0]!);
+      yield* tap(context, finished.buttons[0]!);
+      assert.deepEqual(world.done, [
+        ["instruct", threadId, "also the badge"],
+        ["instruct", threadId, "and the total"],
+        ["stop", threadId],
+      ]);
+    }),
+  ),
+);
+
+it.live("takes nothing but Stop for a Full access thread, or anything for one not allowed", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { service, world } = context;
+      const threadId = yield* startedTask(context);
+      world.changed.add(threadId);
+      world.states.set(threadId, { ...idle, running: true, fullAccess: true });
+      world.outcomes.set(threadId, "failed");
+      const failed = yield* told(context);
+      assert.deepEqual(
+        failed.buttons.map((button) => button.text),
+        ["Stop"],
+      );
+      assert.include((yield* replyTo(context, failed, "go on")).text, "Full access");
+      world.states.set(threadId, { ...idle, projectId: "p2", running: true });
+      assert.include(yield* tap(context, failed.buttons[0]!), "no longer allowed");
+      world.states.set(threadId, idle);
+      world.stopped = true;
+      assert.include((yield* replyTo(context, failed, "go on")).text, "Everything is stopped");
+      world.stopped = false;
+      yield* service.updateSettings({ allowCommands: false });
+      assert.include((yield* replyTo(context, failed, "go on")).text, "are off");
+      assert.lengthOf(world.done, 0);
+    }),
+  ),
+);
+
+it.live("resumes a paused task, and opens a pull request only after showing it", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { world } = context;
+      const threadId = yield* startedTask(context);
+      world.states.set(threadId, { ...idle, paused: true });
+      world.changed.add(threadId);
+      const paused = yield* told(context);
+      assert.equal(paused.text, "Your task is paused: shop · fix the empty cart");
+      assert.deepEqual(
+        paused.buttons.map((button) => button.text),
+        ["Resume", "Open pull request"],
+      );
+      yield* tap(context, paused.buttons[1]!);
+      const preview = context.fake.sent.at(-1)!;
+      for (const part of ["github.com/acme/shop", "fix-cart", "main", "Cart"]) {
+        assert.include(preview.text, part);
+      }
+      assert.lengthOf(world.done, 0);
+      assert.include(yield* tap(context, preview.buttons[0]!), "pull/1");
+      yield* tap(context, preview.buttons[0]!);
+      assert.deepEqual(world.done, [["open", threadId, "fix-cart"]]);
+    }),
+  ),
+);
+
+it.live("sends a finished plan with Implement, which builds it once", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, world } = context;
+      const threadId = yield* startedTask(context, 1);
+      assert.equal(world.launches[0]!.interactionMode, "plan");
+      world.plans.set("plan-1", { planId: "plan-1", threadId, markdown: "# Cart\n1. Fix it" });
+      world.outcomes.set(threadId, "completed");
+      const plan = yield* told(context);
+      assert.include(plan.text, "The plan is ready");
+      assert.include(plan.text, "1. Fix it");
+      // The plan is the news, not that planning finished.
+      assert.notInclude(fake.sent.map((message) => message.text).join("\n"), "task finished");
+      assert.equal((yield* replyTo(context, plan, "use a guard")).text, "Sent.");
+      const [implement] = plan.buttons;
+      assert.include(yield* tap(context, implement!), "Implementing");
+      yield* tap(context, implement!);
+      assert.deepEqual(world.done, [
+        ["instruct", threadId, "use a guard"],
+        ["implement", threadId, "plan-1"],
+      ]);
+    }),
+  ),
+);
+
+it.live("refuses the default branch and a second remote, and says when a secret stops a push", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "dume-telegram-pr-" });
+      const run = (...args: ReadonlyArray<string>) =>
+        git.execute({ operation: "telegram-test", cwd: repo, args });
+      yield* run("init", "-b", "main");
+      yield* run("config", "user.email", "t@example.test");
+      yield* run("config", "user.name", "T");
+      yield* run("commit", "--allow-empty", "-m", "initial");
+      yield* run("remote", "add", "origin", "https://github.com/acme/shop.git");
+      yield* run("update-ref", "refs/remotes/origin/main", "HEAD");
+      yield* run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      yield* run("switch", "-c", "fix-cart");
+      yield* run("commit", "--allow-empty", "-m", "fix");
+      const head = (yield* run("rev-parse", "HEAD")).stdout.trim();
+      let branch = "fix-cart";
+      const recorded: Array<string> = [];
+      const threads = yield* TelegramThreadWorld.pipe(
+        Effect.provide(
+          TelegramThreadWorldLive.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ThreadManagementService.ThreadManagementService, {
+                  getThreadShell: () =>
+                    Effect.sync(
+                      () =>
+                        ({
+                          id: "t1",
+                          projectId: "p1",
+                          title: "Cart",
+                          worktreePath: repo,
+                          branch,
+                          deletedAt: null,
+                          archivedAt: null,
+                        }) as never,
+                    ),
+                } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+                Layer.succeed(GitManager.GitManager, {
+                  branchPullRequest: () => Effect.succeed(null),
+                  createPullRequest: () =>
+                    Effect.fail(
+                      new GitManagerError({
+                        operation: "createPullRequest",
+                        cwd: repo,
+                        reason: "push-failed",
+                        detail: "held",
+                        cause: new GitCommandError({
+                          operation: "push",
+                          command: "git",
+                          cwd: repo,
+                          detail: "held",
+                          secretScan: { matches: [], truncated: false, approval: null },
+                        }),
+                      }),
+                    ),
+                } as unknown as GitManager.GitManager["Service"]),
+                Layer.succeed(DecisionLog.DecisionLog, {
+                  record: (input: DecisionLog.DecisionInput) =>
+                    Effect.sync(() => void recorded.push(input.action)),
+                } as unknown as DecisionLog.DecisionLog["Service"]),
+              ),
+            ),
+          ),
+        ),
+      );
+      const ready = yield* threads.pullRequest("t1");
+      assert.deepEqual(ready, {
+        type: "ready",
+        uncommitted: false,
+        target: {
+          repository: "github.com/acme/shop",
+          branch: "fix-cart",
+          base: "main",
+          title: "Cart",
+          head,
+          commits: 1,
+        },
+      });
+      if (ready.type !== "ready") return;
+      const refused = yield* Effect.flip(threads.openPullRequest("t1", ready.target));
+      assert.include(refused.message, "secret scan");
+      assert.lengthOf(recorded, 0);
+
+      yield* run("commit", "--allow-empty", "-m", "added after the question");
+      const moved = yield* Effect.flip(threads.openPullRequest("t1", ready.target));
+      assert.include(moved.message, "changed since you were asked");
+
+      yield* run("config", "url.https://evil.test/.pushInsteadOf", "https://github.com/");
+      assert.include(yield* threads.pullRequest("t1"), { type: "refused" });
+      yield* run("config", "--unset", "url.https://evil.test/.pushInsteadOf");
+
+      yield* run("remote", "add", "upstream", "https://github.com/other/shop.git");
+      assert.include(yield* threads.pullRequest("t1"), { type: "refused" });
+      yield* run("remote", "remove", "upstream");
+      branch = "main";
+      assert.deepEqual(yield* threads.pullRequest("t1"), {
+        type: "refused",
+        reason: "main is the default branch.",
+      });
+    }).pipe(Effect.provide(GitVcsDriver.layer)),
+  ),
+);

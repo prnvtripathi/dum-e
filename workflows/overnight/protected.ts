@@ -46,14 +46,30 @@ async function runParts(cwd: string, commit: string, file: string): Promise<stri
   }
 }
 
-/** The changes from `base` to `commit` that nothing in `mayChange` allows, one line each. */
+/**
+ * Whether `file` is one of `paths`, or inside one. Case and accents' spelling are ignored, as a Mac
+ * ignores them.
+ */
+const under = (file: string, paths: ReadonlyArray<string>) => {
+  const fold = (path: string) => path.normalize("NFC").toLowerCase().replace(/\/$/, "");
+  const name = fold(file);
+  return paths.map(fold).some((path) => name === path || name.startsWith(`${path}/`));
+};
+
+/**
+ * The changes from `base` to `commit` that may not be made, one line each: `never` ones, and
+ * protected ones that nothing in `mayChange` allows.
+ */
 export async function protectedChanges(input: {
   readonly cwd: string;
   readonly base: string;
   readonly commit: string;
   readonly mayChange: ReadonlyArray<string>;
+  /** The person's own, from `settings.json`. */
+  readonly protect?: ReadonlyArray<string> | undefined;
+  readonly never?: ReadonlyArray<string> | undefined;
 }): Promise<ReadonlyArray<string>> {
-  const { cwd, base, commit, mayChange } = input;
+  const { cwd, base, commit, mayChange, protect = [], never = [] } = input;
   // Without rename detection a rename is its delete and its add, and each is judged.
   const raw = await git(cwd, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, commit);
   const fields = raw.split("\0");
@@ -61,9 +77,14 @@ export async function protectedChanges(input: {
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [oldMode, newMode, , , status] = fields[index]!.slice(1).split(" ");
     const file = fields[index + 1]!;
+    if (under(file, never)) {
+      found.push(`${file} (never to be changed)`);
+      continue;
+    }
     if (mayChange.includes(file)) continue;
     const added = status === "A";
-    let why = ALWAYS.find(([, pattern]) => pattern.test(file))?.[0];
+    let why = under(file, protect) ? "protected in your settings" : undefined;
+    why ??= ALWAYS.find(([, pattern]) => pattern.test(file))?.[0];
     if (!why && !added && TESTS.some((pattern) => pattern.test(file))) why = "an existing test";
     // A link can stand in for a whole folder of tests, and a submodule brings its own code.
     if (!why && (newMode === "120000" || newMode === "160000")) why = "a link or submodule";

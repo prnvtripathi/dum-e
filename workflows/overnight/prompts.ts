@@ -75,6 +75,9 @@ const codes = (texts: ReadonlyArray<string>) => texts.map(code).join(", ");
 
 const modelName = (model: Model) => plain(`${model.instanceId} ${model.model}`);
 
+const fellBack = (why: string | undefined) =>
+  why === undefined ? "" : ` (fallback, because ${plain(why)})`;
+
 /**
  * The title is one line, as lists show it. What is being approved is the body, in Markdown. The
  * tasks' texts come last, so that a long one pushes neither the list nor the limits out of view.
@@ -85,6 +88,14 @@ export const question = (night: {
   readonly base: string;
   readonly builder: Model;
   readonly reviewer: Model;
+  /** Why a role got its fallback. */
+  readonly builderNote?: string | undefined;
+  readonly reviewerNote?: string | undefined;
+  /** From `settings.json`. */
+  readonly protect?: ReadonlyArray<string> | undefined;
+  readonly never?: ReadonlyArray<string> | undefined;
+  readonly mayAssume?: ReadonlyArray<string> | undefined;
+  readonly caps?: { readonly session: number; readonly longer: number } | undefined;
   readonly branch: string;
   readonly threadLinks: boolean;
   readonly writtenSummary?: boolean | undefined;
@@ -106,8 +117,20 @@ export const question = (night: {
       .join("\n"),
     [
       ...(night.setup.length > 0 ? [`- Setup: ${codes(night.setup)}`] : []),
-      `- Build: ${modelName(night.builder)}`,
-      `- Review: ${modelName(night.reviewer)}, then up to ${FIX_ROUNDS} fix rounds`,
+      `- Build: ${modelName(night.builder)}${fellBack(night.builderNote)}`,
+      `- Review: ${modelName(night.reviewer)}${fellBack(night.reviewerNote)}, then up to ${FIX_ROUNDS} fix rounds`,
+      ...(night.never?.length ? [`- No task may change: ${codes(night.never)}`] : []),
+      ...(night.protect?.length
+        ? [`- Also protected, unless a task's May change names the file: ${codes(night.protect)}`]
+        : []),
+      ...(night.mayAssume?.length
+        ? [`- A builder decides without asking: ${night.mayAssume.map(plain).join("; ")}`]
+        : []),
+      ...(night.caps
+        ? [
+            `- No turn starts past ${night.caps.session}% of a 5-hour limit or ${night.caps.longer}% of a longer one`,
+          ]
+        : []),
       `- Combine what passes into ${code(night.branch)}${night.threadLinks ? ", each merge naming its build thread" : ""}`,
       ...(night.writtenSummary === true
         ? [`- Afterwards: ${modelName(night.reviewer)} writes one line about the night`]
@@ -123,12 +146,31 @@ export const question = (night: {
   ].join("\n\n"),
 });
 
-export const buildBrief = (setup: ReadonlyArray<string>, task: PromptTask) =>
+export const buildBrief = (
+  setup: ReadonlyArray<string>,
+  task: PromptTask,
+  rules: {
+    readonly protect?: ReadonlyArray<string> | undefined;
+    readonly never?: ReadonlyArray<string> | undefined;
+    readonly mayAssume?: ReadonlyArray<string> | undefined;
+  } = {},
+) =>
   [
     `${task.title}\n\n${task.text}`,
     "You are working unattended, in a worktree and branch made for this task. Commit your work on that branch. Do not push, merge or switch branches.",
     `These commands must pass on your commit, in a clean checkout:\n${[...setup, ...task.checks].join("\n")}`,
     `Do not change existing tests, CI files, agent instructions, test or build settings, or the scripts in package.json${task.mayChange?.length ? `, except: ${task.mayChange.join(", ")}` : ""}. New test files are welcome.`,
+    ...(rules.protect?.length
+      ? [`These are protected in the same way: ${rules.protect.join(", ")}.`]
+      : []),
+    ...(rules.never?.length
+      ? [`Never change these, whatever the task says: ${rules.never.join(", ")}.`]
+      : []),
+    ...(rules.mayAssume?.length
+      ? [
+          `Decide these yourself, without asking:\n${rules.mayAssume.join("\n")}\nAsk about anything else you cannot settle.`,
+        ]
+      : []),
     'When you are done, submit status "done" with your commit. If you cannot do the task without an answer, submit "blocked" with the question in `note`. If an existing test is wrong, submit "tests_look_wrong" and say why in `note`.',
   ].join("\n\n");
 

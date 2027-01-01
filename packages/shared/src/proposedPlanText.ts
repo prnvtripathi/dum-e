@@ -186,3 +186,10 @@ export function planCodeFenceOpenAfterLine(markdown: string, line: number): stri
   // Block structure through `line` is settled by the next line, so later lines cannot change it.
   return find(planParser.parse(lines.slice(0, line + 2).join("\n")));
 }
+
+export const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
+
+/** The message Implement sends: a normal one, so the plan reaches any agent. */
+export function buildPlanImplementationPrompt(planMarkdown: string): string {
+  return `${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${planMarkdown.trim()}`;
+}

@@ -51,6 +51,8 @@ Add the repository to Dum-E as a project first. Git needs your `user.name` and `
 dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)"
 ```
 
+`builder` and `reviewer` may be left out when your settings file names them.
+
 | Field            | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `builder`        | The Claude or Codex instance, as named in Settings, and the model                                                                                                       |
@@ -66,6 +68,44 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 | `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
 
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
+
+## Settings for every night
+
+Put what you would repeat each night in `~/.dume/workflows/overnight/settings.json`. Agents cannot change it while the deny list is on, and copying a new version of the workflow over the folder leaves it alone. Every field is optional. With no file, a night goes by its input alone.
+
+```json
+{
+  "builder": { "instanceId": "claudeAgent", "model": "claude-sonnet-5-6" },
+  "reviewer": {
+    "instanceId": "codex",
+    "model": "gpt-6.1",
+    "fallback": { "instanceId": "claudeAgent", "model": "claude-opus-5-6" }
+  },
+  "limits": { "nightHours": 6, "session": 70, "longer": 60 },
+  "mayAssume": ["Names of new files and tests", "Wording of error messages"],
+  "projects": {
+    "/Users/you/code/shop-api": {
+      "setup": ["pnpm install --frozen-lockfile"],
+      "checks": ["pnpm test", "pnpm lint"],
+      "protect": ["src/prices.ts"],
+      "never": ["migrations/", "infra/"]
+    }
+  }
+}
+```
+
+| Field                 | Meaning                                                                                    | Against the night's input                |
+| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `builder`, `reviewer` | The models. `fallback` is taken if the first fails its check or quota before you are asked | The input wins, and has no fallback      |
+| `limits`              | `nightHours`, `session` and `longer` only                                                  | The lower number wins                    |
+| `setup`, `checks`     | Commands for one project                                                                   | The input's `setup` wins. All checks run |
+| `protect`             | Files or folders protected like the ones [below](#protected-files)                         | `mayChange` can allow a file             |
+| `never`               | Files or folders no task may change                                                        | Nothing can allow it                     |
+| `mayAssume`           | What a builder decides without asking                                                      | Only from this file                      |
+
+A project is its repository's folder, as an absolute path, and covers that repository's worktrees too. `protect` and `never` take paths from the repository's root, not patterns: `infra/` covers everything inside. Letter case is ignored.
+
+The file is read once, before the question, which shows what came of it. A later edit does not change a night that is waiting or running. A field that is unknown or wrong, or a project whose folder is gone, stops the run and names it.
 
 ## Before it asks
 
@@ -97,7 +137,7 @@ The night notes where the default branch is, here and on the remote, and looks a
 
 ## Protected files
 
-A task that changes one of these is parked unless `mayChange` names the file: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts` (also `jest` and `vitest`) parts of an existing `package.json`. Renames, deletes and mode changes count. New test files are welcome. Scripts that your commands call by path are not covered.
+A task that changes a path under your `never` is parked whatever `mayChange` says. Otherwise, a task that changes one of these, or a path under your `protect`, is parked unless `mayChange` names the file: existing tests, snapshots and fixtures; CI files; agent instructions; test, lint and build settings; files that run at install, setup or in Git; links and submodules; and the `scripts` (also `jest` and `vitest`) parts of an existing `package.json`. Renames, deletes and mode changes count. New test files are welcome. Scripts that your commands call by path are not covered.
 
 ## The morning
 
@@ -106,7 +146,7 @@ The last night shows at the top of the [Overview](./overview.md), one card for e
 The card also shows:
 
 - **Size**: the files and lines each task's own branch changes, not the merge.
-- **Used**: the tokens of the night's own threads, by model, and each account's weekly limit before and after. "At least" means a turn reported no numbers or not all of them. A limit that cannot be read is left out. No money amounts are shown. Hover or focus the line for each model and account.
+- **Used**: the tokens of the night's own threads, by model, and each account's weekly limit before and after. "At least" means a turn reported no numbers or not all of them. A limit that cannot be read is left out. "About" or "at least" an amount "at API prices" is what those tokens would cost at public API prices, worked out when the night ends and saved with it. On a subscription you do not pay it. "API price unknown" means there was nothing to price with. Nights saved by an earlier version show no price. Hover or focus the line for each model and account.
 - **A line written by a model**: the reviewer's model says in one sentence how the night went. It changes no count or group.
 - **Notes**: what a task's builder added to the [project notes](./project-notes.md), cut short.
 
