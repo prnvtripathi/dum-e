@@ -108,6 +108,7 @@ export const make = (
     return {
       text: confirmation(project.title, plan, input.prompt, input.old),
       startId: input.startId,
+      canPlan: plan.canPlan,
     };
   });
 
@@ -115,7 +116,10 @@ export const make = (
    * The tap on Start now. Everything is checked again. `done` ends the buttons. A repeat, after a
    * crash for one, finds the thread and starts no second one.
    */
-  const confirm = Effect.fn("TelegramStarts.confirm")(function* (startId: string) {
+  const confirm = Effect.fn("TelegramStarts.confirm")(function* (
+    startId: string,
+    interactionMode: "default" | "plan",
+  ) {
     const refuse = (text: string, done = true) => ({ text, started: false, done });
     const start = yield* store.start(startId);
     if (start === undefined || start.createdAt < (yield* ago(CONFIRM_LASTS))) return refuse(GONE);
@@ -129,6 +133,9 @@ export const make = (
       if (yield* world.stopped) return refuse("Everything is stopped. Nothing started.", false);
       const plan = yield* world.plan(start.projectId, start.modelSelection);
       if (plan === undefined) return refuse(NO_AGENT);
+      if (interactionMode === "plan" && !plan.canPlan) {
+        return refuse("This agent can no longer plan first. Send the message again.");
+      }
       if (plan.mode !== start.runtimeMode) {
         return refuse("The mode changed since you were asked. Send the message again.");
       }
@@ -145,6 +152,7 @@ export const make = (
         projectId: start.projectId,
         prompt: start.prompt,
         runtimeMode: start.runtimeMode,
+        interactionMode,
         modelSelection: start.modelSelection,
       })
       .pipe(
@@ -156,7 +164,8 @@ export const make = (
       return refuse(`${failure} Send the message again.`);
     }
     const name = project === undefined ? "" : ` in ${oneLine(project.title)}`;
-    return { text: `Started${name}.`, started: true, done: true };
+    const verb = interactionMode === "plan" ? "Planning" : "Started";
+    return { text: `${verb}${name}.`, started: true, done: true };
   });
 
   const cancel = Effect.fn("TelegramStarts.cancel")(function* (startId: string) {
