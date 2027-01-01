@@ -9,6 +9,8 @@ export interface FakeSent {
   readonly chatId: number;
   readonly text: string;
   readonly buttons: ReadonlyArray<{ readonly text: string; readonly data: string }>;
+  readonly messageId: number;
+  readonly silent: boolean;
 }
 
 /** What the next call to a method does instead of answering. */
@@ -31,6 +33,9 @@ export interface FakeTelegram {
   push: (update: Json) => number;
   message: (from: number, text: string, extra?: Json) => number;
   tap: (from: number, data: string, extra?: Json) => number;
+  /** A message sent as a reply to `messageId`. */
+  reply: (from: number, messageId: number, text: string, extra?: Json) => number;
+  readonly edits: ReadonlyArray<{ readonly messageId: number; readonly text: string }>;
   /** The `count`th message sent, once it arrives. */
   nextSent: (count: number) => Promise<FakeSent>;
   /** Resolves once the client asked for updates past `updateId`, so it was dealt with. */
@@ -45,6 +50,7 @@ export const startFakeTelegram = async (
 ): Promise<FakeTelegram> => {
   const sent: Array<FakeSent> = [];
   const answers: Array<string> = [];
+  const edits: Array<{ messageId: number; text: string }> = [];
   const requests: Array<{ method: string; body: Json }> = [];
   const updates: Array<Json & { update_id: number }> = [];
   const faults = new Map<string, { fault: FakeFault; times: number }>();
@@ -97,6 +103,9 @@ export const startFakeTelegram = async (
       },
     });
 
+  const replyTo = (from: number, messageId: number, text: string, extra: Json = {}) =>
+    message(from, text, { reply_to_message: { message_id: messageId }, ...extra });
+
   const reply = (response: NodeHttp.ServerResponse, status: number, body: Json) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
@@ -115,6 +124,11 @@ export const startFakeTelegram = async (
       if (path === "/control/tap") {
         return reply(response, 200, { id: tap(Number(body.from), String(body.data)) });
       }
+      if (path === "/control/reply") {
+        const id = replyTo(Number(body.from), Number(body.messageId), String(body.text));
+        return reply(response, 200, { id });
+      }
+      if (path === "/control/edits") return reply(response, 200, { edits });
       if (path === "/control/sent") return reply(response, 200, { sent });
 
       const method = /^\/bot[^/]+\/(\w+)$/.exec(path)?.[1] ?? "";
@@ -171,6 +185,8 @@ export const startFakeTelegram = async (
             | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
             | undefined;
           sent.push({
+            messageId: sent.length + 1,
+            silent: body.disable_notification === true,
             chatId: Number(body.chat_id),
             text: String(body.text),
             buttons: (markup?.inline_keyboard.flat() ?? []).map((button) => ({
@@ -186,6 +202,8 @@ export const startFakeTelegram = async (
           wake();
           return ok(true);
         case "editMessageText":
+          edits.push({ messageId: Number(body.message_id), text: String(body.text) });
+          wake();
           return ok(true);
         default:
           return reply(response, 404, { ok: false, error_code: 404 });
@@ -209,6 +227,8 @@ export const startFakeTelegram = async (
     push,
     message,
     tap,
+    reply: replyTo,
+    edits,
     nextSent: (count) => until(() => sent.length >= count).then(() => sent[count - 1]!),
     dealtWith: (id) => until(() => confirmed > id),
     requested: (method) => {

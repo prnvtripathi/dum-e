@@ -37,6 +37,10 @@ export function createTelegramEnvironmentAtoms<R, E>(
       label: "environment-data:telegram:cancel-pairing",
       tag: WS_METHODS.telegramCancelPairing,
     }),
+    settings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:telegram:settings",
+      tag: WS_METHODS.telegramSettings,
+    }),
     reconnect: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:telegram:reconnect",
       tag: WS_METHODS.telegramReconnect,

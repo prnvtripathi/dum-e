@@ -555,6 +555,7 @@ const migrationEntries = [
   [195, "ProjectNotes", () => import("./Migrations/195_ProjectNotes.ts")],
   [196, "DecisionLog", () => import("./Migrations/196_DecisionLog.ts")],
   [197, "Telegram", () => import("./Migrations/197_Telegram.ts")],
+  [198, "TelegramAlerts", () => import("./Migrations/198_TelegramAlerts.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
