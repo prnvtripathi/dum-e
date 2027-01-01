@@ -311,7 +311,11 @@ export const ServerProvider = Schema.Struct({
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
-  showInteractionModeToggle: Schema.optional(Schema.Boolean),
+  /**
+   * What "Plan first" promises: `asks` before it changes a file, or is only `requested` to plan.
+   * Missing means the app offers no switch, as for a server from before this field.
+   */
+  planFirst: Schema.optional(Schema.Literals(["asks", "requested"])),
   reportsContextWindow: Schema.optional(Schema.Boolean),
   supportedRuntimeModes: Schema.optional(ForwardCompatibleArray(RuntimeMode)),
   supportsConversationRollback: Schema.optional(Schema.Boolean),

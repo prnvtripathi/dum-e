@@ -1233,6 +1233,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     planId: PlanId,
   ) => Effect.Effect<OrchestrationV2PlanArtifact | undefined, ProjectionStoreV2Error>;
+  /** Active proposed plans the thread made before this one, which implementing it replaces. */
+  readonly getEarlierActiveProposedPlans: (
+    threadId: ThreadId,
+    planId: PlanId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2PlanArtifact>, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest: (
     threadId: ThreadId,
     requestId: TurnItemId,
@@ -9535,6 +9540,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const getEarlierActiveProposedPlans: ProjectionStoreV2Shape["getEarlierActiveProposedPlans"] = (
+      threadId,
+      planId,
+    ) =>
+      // Plan ids do not sort by age; an upsert keeps the row, so its rowid does.
+      sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_plans
+        WHERE thread_id = ${threadId} AND kind = 'proposed_plan' AND status = 'active'
+          AND rowid < (
+            SELECT rowid FROM orchestration_v2_projection_plans WHERE plan_id = ${planId}
+          )
+        ORDER BY rowid ASC`.pipe(
+        Effect.flatMap(Effect.forEach((row) => decodePlanJson(row.payload_json))),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const hasUnpairedRunInterruptRequest: ProjectionStoreV2Shape["hasUnpairedRunInterruptRequest"] =
       Effect.fn("ProjectionStore.hasUnpairedRunInterruptRequest")(
         function* (threadId, requestId, resultId) {
@@ -15551,6 +15571,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
+      getEarlierActiveProposedPlans: readOnReader(getEarlierActiveProposedPlans),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
