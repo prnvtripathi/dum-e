@@ -990,7 +990,7 @@ describe("credentials from an agent's shell", () => {
             const exit = yield* runIn(baseDir, args, threadId);
             assert.include(
               Cause.pretty(Exit.isFailure(exit) ? exit.cause : Cause.empty),
-              "AgentShellCredentialError",
+              "AgentShellError",
               args.join(" "),
             );
           }

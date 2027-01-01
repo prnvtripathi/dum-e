@@ -1,5 +1,6 @@
 // Starting a task from Telegram: `project: what to do` shows what would run, and only a tap starts
 // it. What was shown is saved here and is exactly what starts.
+import { RUNTIME_MODE_LABELS } from "@dume/contracts/managedPolicy";
 import type { RuntimeMode } from "@dume/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -17,13 +18,6 @@ const NAMES_LISTED = 20;
 const GONE = "This button no longer works.";
 const OFF = "Starting from Telegram is off. Turn on Allow commands from Telegram in the app.";
 const NO_AGENT = "That project has no agent ready. Pick one in the app.";
-
-const MODE_NAMES: Record<RuntimeMode, string> = {
-  "approval-required": "Asks for approval",
-  "auto-accept-edits": "Accepts edits",
-  auto: "Auto",
-  "full-access": "Full access",
-};
 
 /** `shop: fix the empty cart`. Anything else, a command included, is not a task. */
 export const parseStart = (text: string) => {
@@ -48,7 +42,7 @@ const confirmation = (project: string, plan: StartPlan, prompt: string, old: boo
     old ? "Your message is more than 5 minutes old. Start this task?" : "Start this task?",
     `Project: ${oneLine(project)}`,
     `Agent: ${oneLine(plan.agent)} · ${oneLine(plan.model)}`,
-    `Mode: ${MODE_NAMES[plan.mode]}`,
+    `Mode: ${RUNTIME_MODE_LABELS[plan.mode]}`,
     plan.inFolder ? "Where: the project folder" : "Where: a new worktree",
     "",
     plain(prompt),

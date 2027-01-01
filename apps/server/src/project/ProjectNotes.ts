@@ -18,6 +18,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
+import { normalizeText } from "../decisionLog/redact.ts";
+
 export interface ProjectNoteThread {
   readonly threadId: ThreadId;
   readonly title: string;
@@ -44,17 +46,11 @@ const toNote = (row: NoteRow): ProjectNote => ({
 
 const refuse = (message: string) => new ProjectNotesError({ message });
 
-const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
-
 /**
- * The text as it is stored, or why it is refused. No refusal repeats any of it. Control
- * characters go first, so that one cannot split a key past the check.
+ * The text as it is stored, or why it is refused. No refusal repeats any of it.
  */
 const checkText = Effect.fn("ProjectNotes.checkText")(function* (input: string) {
-  const text = input
-    .replace(/\r\n?|\u2028|\u2029/g, "\n")
-    .replace(CONTROL_CHARACTERS, "")
-    .trim();
+  const text = normalizeText(input).trim();
   const [secret] = text.split("\n").flatMap(findSecrets);
   if (secret !== undefined) {
     return yield* refuse(
@@ -190,7 +186,7 @@ export const make = Effect.gen(function* () {
               (project_id, author, thread_id, thread_title, text, created_at)
             VALUES (
               ${projectId}, ${author}, ${thread?.threadId ?? null},
-              ${thread?.title.replace(/\s+/g, " ").replace(CONTROL_CHARACTERS, "").trim() ?? null}, ${text}, ${now}
+              ${thread === undefined ? null : normalizeText(thread.title.replace(/\s+/g, " ")).trim()}, ${text}, ${now}
             )
             RETURNING note_id AS "noteId"
           `;

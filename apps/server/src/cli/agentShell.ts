@@ -7,44 +7,36 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 
-export class AgentShellCredentialError extends Schema.TaggedError<AgentShellCredentialError>()(
-  "AgentShellCredentialError",
-  {},
-) {
+export class AgentShellError extends Schema.TaggedError<AgentShellError>()("AgentShellError", {
+  detail: Schema.String,
+}) {
   override get message(): string {
-    return "No pairing link or credential was created: this shell belongs to a Dum-E thread on this server, and agents may not grant access to it. Pair from the Dum-E app, or run this command in a terminal outside Dum-E.";
+    return this.detail;
   }
 
   override get [CliError.userMessage]() {
-    return this.message;
+    return this.detail;
   }
 }
 
-export class AgentShellReleaseError extends Schema.TaggedError<AgentShellReleaseError>()(
-  "AgentShellReleaseError",
-  {},
-) {
-  override get message(): string {
-    return "The stop was not released: this shell belongs to a Dum-E thread on this server, and agents may not release it. A person can run this command in a terminal outside Dum-E.";
-  }
+const refusal = (refused: string, mayNot: string, instead: string) =>
+  `${refused}: this shell belongs to a Dum-E thread on this server, and agents may not ${mayNot}. ${instead}`;
 
-  override get [CliError.userMessage]() {
-    return this.message;
-  }
-}
-
-export class AgentShellTelegramError extends Schema.TaggedError<AgentShellTelegramError>()(
-  "AgentShellTelegramError",
-  {},
-) {
-  override get message(): string {
-    return "Telegram was not changed: this shell belongs to a Dum-E thread on this server, and agents may not connect or disconnect it. Use Settings, or run this command in a terminal outside Dum-E.";
-  }
-
-  override get [CliError.userMessage]() {
-    return this.message;
-  }
-}
+const CREDENTIAL_REFUSAL = refusal(
+  "No pairing link or credential was created",
+  "grant access to it",
+  "Pair from the Dum-E app, or run this command in a terminal outside Dum-E.",
+);
+export const RELEASE_REFUSAL = refusal(
+  "The stop was not released",
+  "release it",
+  "A person can run this command in a terminal outside Dum-E.",
+);
+export const TELEGRAM_REFUSAL = refusal(
+  "Telegram was not changed",
+  "connect or disconnect it",
+  "Use Settings, or run this command in a terminal outside Dum-E.",
+);
 
 /**
  * Whether this server started the thread or its direct parent, where a delegation is recorded.
@@ -75,10 +67,7 @@ export const ranThread = Effect.fn("cli.ranThread")(function* (threadId: string)
  */
 export const refuseFromAgentShell = Effect.fn("cli.refuseFromAgentShell")(function* (
   dbPath: string,
-  refusal:
-    | AgentShellCredentialError
-    | AgentShellReleaseError
-    | AgentShellTelegramError = new AgentShellCredentialError(),
+  detail: string = CREDENTIAL_REFUSAL,
 ) {
   const threadId = (yield* HostProcess.Environment)[AGENT_THREAD_ENV]?.trim();
   if (!threadId) return;
@@ -87,5 +76,5 @@ export const refuseFromAgentShell = Effect.fn("cli.refuseFromAgentShell")(functi
     Effect.orElseSucceed(() => false),
     Effect.catchDefect(() => Effect.succeed(false)),
   );
-  if (ran) return yield* refusal;
+  if (ran) return yield* new AgentShellError({ detail });
 });

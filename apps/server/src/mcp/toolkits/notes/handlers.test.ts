@@ -137,6 +137,7 @@ it.layer(layerStore)("project_notes secrets", (it) => {
       for (const text of [
         `first line\ntoken ${key}`,
         `${key.slice(0, 12)}\u0000${key.slice(12)}`,
+        `${key.slice(0, 12)}\u001b[31m${key.slice(12)}`,
       ]) {
         const result = yield* call({ action: "add", text });
         expect(result.message).toContain("GitHub");

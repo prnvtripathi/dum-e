@@ -229,7 +229,7 @@ it.effect("keeps `dume telegram` out of an agent's shell, and disconnects with n
       );
       assert.include(
         Cause.pretty(Exit.isFailure(exit) ? exit.cause : Cause.empty),
-        "AgentShellTelegramError",
+        "Telegram was not changed",
       );
     }
     yield* runCli(["telegram", "disconnect", "--base-dir", baseDir]);

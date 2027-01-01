@@ -1,3 +1,4 @@
+import { RUNTIME_MODE_LABELS } from "@dume/contracts/managedPolicy";
 import type { RuntimeMode } from "@dume/contracts/providerPolicy";
 import type {
   OrchestrationV2ServerCommand,
@@ -6,13 +7,6 @@ import type {
 } from "@dume/contracts/orchestrationV2";
 
 import type { DecisionInput } from "./DecisionLog.ts";
-
-const PERMISSION_MODE_NAMES: Readonly<Record<RuntimeMode, string>> = {
-  "approval-required": "Supervised",
-  "auto-accept-edits": "Auto-accept edits",
-  auto: "Auto",
-  "full-access": "Full access",
-};
 
 const APPROVAL_OUTCOMES = {
   accept: "allowed_once",
@@ -64,11 +58,11 @@ export function threadDecision(
   switch (command.type) {
     case "thread.runtime-mode.set": {
       if (command.runtimeMode === previousMode) return undefined;
-      const to = PERMISSION_MODE_NAMES[command.runtimeMode];
+      const to = RUNTIME_MODE_LABELS[command.runtimeMode];
       return {
         kind: "permission_mode",
         outcome: "changed",
-        action: previousMode === undefined ? to : `${PERMISSION_MODE_NAMES[previousMode]} → ${to}`,
+        action: previousMode === undefined ? to : `${RUNTIME_MODE_LABELS[previousMode]} → ${to}`,
         threadId: command.threadId,
       };
     }
