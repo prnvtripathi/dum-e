@@ -58,6 +58,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
@@ -1137,6 +1138,46 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         resetAt: "2026-11-02T20:00:00.000Z",
       });
       assert.equal((yield* thread.turn("hi")).terminal.status, "interrupted");
+    }),
+  );
+
+  it.effect.each([
+    { name: "before the first prompt, and to a subagent", external: false, status: 204 },
+    { name: "and goes on when OpenCode refuses it", external: false, status: 500 },
+    { name: "but sends nothing to the user's own server", external: true, status: 204 },
+  ])("gives shells their port and thread, $name", ({ external, status }) =>
+    Effect.gen(function* () {
+      const sent: Array<unknown> = [];
+      const { thread } = yield* openResumed(
+        [...promptSeq(), execOk(), ...bgLaunch(), returnedRunning(), execOk()],
+        {
+          external,
+          environment: { PATH: "/bin", UNSET: undefined, OPENCODE_SERVER_PASSWORD: "mine" },
+          onPrompt: () => sent.push("prompt"),
+          onEnvironment: (input) => {
+            sent.push(input);
+            return status;
+          },
+        },
+      );
+      const runtimePolicy = {
+        ...policy(),
+        environment: { DUME_WORKTREE_PORT: Redacted.make("24010") },
+      };
+      assert.equal((yield* thread.turn("hi", { runtimePolicy })).terminal.status, "completed");
+      assert.equal((yield* thread.turn("hi", { runtimePolicy })).terminal.status, "completed");
+      const variables = { PATH: "/bin", DUME_WORKTREE_PORT: "24010", DUME_THREAD_ID: threadId };
+      const own = { sessionID: SESSION, variables };
+      const childs = { sessionID: CHILD, variables };
+      assert.deepEqual(
+        sent,
+        external
+          ? ["prompt", "prompt"]
+          : status === 204
+            ? [own, "prompt", "prompt", childs]
+            : // Tried again at the next chance.
+              [own, "prompt", own, "prompt", childs, childs],
+      );
     }),
   );
 

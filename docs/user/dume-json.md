@@ -97,4 +97,4 @@ Each worktree owns ten ports in a row, starting at that number. For several serv
 }
 ```
 
-Your project must use the variable: Dum-E does not set `PORT` or edit your configuration. The examples are for POSIX shells; in PowerShell read `$env:DUME_WORKTREE_PORT`. OpenCode 2 agents, and agents on an OpenCode server that you run yourself, do not get the variable, because that server serves them from its own environment. Their terminals and project actions still do.
+Your project must use the variable: Dum-E does not set `PORT` or edit your configuration. The examples are for POSIX shells; in PowerShell read `$env:DUME_WORKTREE_PORT`. Agents on an OpenCode server that you run yourself do not get the variable, because their commands run in that server's own environment. Their terminals and project actions still do.
