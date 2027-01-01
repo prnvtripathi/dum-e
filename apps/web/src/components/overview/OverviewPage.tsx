@@ -26,6 +26,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { NightReportCards } from "./NightReportCards";
+import { ProjectCostsSection } from "./ProjectCostsSection";
 import { ProjectNotesSection } from "./ProjectNotesSection";
 import { useEnvironmentPreviews } from "./useOverviewPreviews";
 
@@ -202,6 +203,11 @@ export function OverviewPage({ project }: { project: string | null }) {
                 </>
               )}
             </WithPreviews>
+            <ProjectCostsSection
+              selected={
+                project === null ? null : (selectedProject ?? { environmentId: null, id: null })
+              }
+            />
             {project === null ? (
               <OverviewSection title={gt`Notes`} empty={gt`Choose a project to see its notes.`} />
             ) : selectedProject ? (

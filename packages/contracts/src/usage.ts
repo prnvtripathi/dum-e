@@ -4,6 +4,7 @@ import {
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
+  ProjectId,
   TrimmedNonEmptyString,
   ThreadId,
 } from "./baseSchemas.ts";
@@ -224,6 +225,29 @@ export const TurnCost = Schema.Struct({
   pricesOld: Schema.Boolean,
 });
 export type TurnCost = typeof TurnCost.Type;
+
+export const ProjectCost = Schema.Struct({
+  projectId: ProjectId,
+  /** Null where the server no longer has the project's row. */
+  title: Schema.NullOr(Schema.String),
+  deleted: Schema.Boolean,
+  /** Threads with a turn in the days counted. */
+  threads: NonNegativeInt,
+  /** Of those, the ones with a turn whose use nobody counted, or only in part. */
+  uncountedThreads: NonNegativeInt,
+  atLeast: Schema.Boolean,
+  /** Null where unknown, which is not 0. */
+  usd: Schema.NullOr(Schema.Number),
+});
+export type ProjectCost = typeof ProjectCost.Type;
+
+/** One machine's projects over the last 30 days, largest first. */
+export const ProjectCosts = Schema.Struct({
+  projects: Schema.Array(ProjectCost),
+  pricesFrom: Schema.NullOr(Schema.String),
+  pricesOld: Schema.Boolean,
+});
+export type ProjectCosts = typeof ProjectCosts.Type;
 
 export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageReadError", {
   reason: Schema.Literals(["scanFailed", "invalidWindow"]),
