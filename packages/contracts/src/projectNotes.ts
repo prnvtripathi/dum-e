@@ -16,18 +16,26 @@ export type ProjectNoteAuthor = typeof ProjectNoteAuthor.Type;
 export const ProjectNoteId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 export type ProjectNoteId = typeof ProjectNoteId.Type;
 
-export const ProjectNote = Schema.Struct({
+/** A note as agents and the CLI list it. */
+export const ListedProjectNote = Schema.Struct({
   noteId: ProjectNoteId,
-  projectId: ProjectId,
   author: ProjectNoteAuthor,
   /** The thread that wrote it, and its title then. Null for your own notes. */
   threadId: Schema.NullOr(ThreadId),
   threadTitle: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  editedAt: Schema.NullOr(Schema.String),
+  text: Schema.String,
+});
+export type ListedProjectNote = typeof ListedProjectNote.Type;
+
+export const ProjectNote = Schema.Struct({
+  ...ListedProjectNote.fields,
+  projectId: ProjectId,
   /** False once that thread is deleted, so it is shown without a link. */
   threadExists: Schema.Boolean,
   createdAt: IsoDateTime,
   editedAt: Schema.NullOr(IsoDateTime),
-  text: Schema.String,
 });
 export type ProjectNote = typeof ProjectNote.Type;
 

@@ -66,7 +66,7 @@ export const makeStore = Effect.gen(function* () {
   `.pipe(Effect.map(([row]) => row));
 
   const alertWhere = (condition: Statement.Fragment) => sql<TelegramAlertRow>`
-    SELECT alert_key AS "key", message_id AS "messageId", thread_id AS "threadId",
+    SELECT alert_key AS "key", NULLIF(message_id, 0) AS "messageId", thread_id AS "threadId",
       request_id AS "requestId", fingerprint, body, open
     FROM telegram_alerts WHERE ${condition}
     ORDER BY created_at DESC LIMIT 100
@@ -185,7 +185,7 @@ export const makeStore = Effect.gen(function* () {
     alertByMessage: (messageId: number) =>
       alertWhere(sql`message_id = ${messageId}`).pipe(Effect.map(([row]) => row)),
     /** Alerts about a request that may still carry buttons or take a reply. */
-    openAlerts: alertWhere(sql`open = 1 AND message_id IS NOT NULL`),
+    openAlerts: alertWhere(sql`open = 1 AND message_id > 0`),
     claimAlert: (input: {
       key: string;
       threadId?: string | undefined;
@@ -209,6 +209,19 @@ export const makeStore = Effect.gen(function* () {
       ),
     alertSent: (key: string, messageId: number) =>
       sql`UPDATE telegram_alerts SET message_id = ${messageId} WHERE alert_key = ${key}`,
+    /** No answer in time, so it may have arrived. 0 keeps it from being sent again. */
+    alertMaybeSent: (key: string) =>
+      sql`UPDATE telegram_alerts SET message_id = 0 WHERE alert_key = ${key}`.pipe(
+        // The end of a task counts as told, or it would hold back later news of its thread.
+        Effect.andThen(
+          sql`UPDATE telegram_starts SET told = 1 WHERE 'start:' || start_id = ${key}`,
+        ),
+      ),
+    /** Alerts still queued when the server ended. Only for before the first look. */
+    dropUnsentAlerts: sql`
+      DELETE FROM telegram_buttons
+      WHERE alert_key IN (SELECT alert_key FROM telegram_alerts WHERE message_id IS NULL)
+    `.pipe(Effect.andThen(sql`DELETE FROM telegram_alerts WHERE message_id IS NULL`)),
     /** It never left, so a later look sends it. */
     dropAlert: (key: string) =>
       sql`DELETE FROM telegram_alerts WHERE alert_key = ${key}`.pipe(

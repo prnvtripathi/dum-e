@@ -1,6 +1,10 @@
 import type { ThreadId } from "@dume/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@dume/contracts/orchestratorMcp";
-import type { ProjectNote, ProjectNotesError } from "@dume/contracts/projectNotes";
+import {
+  ListedProjectNote,
+  type ProjectNote,
+  type ProjectNotesError,
+} from "@dume/contracts/projectNotes";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
@@ -8,7 +12,7 @@ import type * as Tool from "effect/ai/Tool";
 import * as ProjectNotes from "../../../project/ProjectNotes.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { type Caller, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
-import { ListedNote, NOTES_LIST_MAX_BYTES, NOTES_NOTICE, ProjectNotesToolkit } from "./tools.ts";
+import { NOTES_LIST_MAX_BYTES, NOTES_NOTICE, ProjectNotesToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -33,9 +37,10 @@ const noteThread = Effect.fn("mcp.projectNotes.thread")(function* (
 
 type NotesInput = Tool.Parameters<(typeof ProjectNotesToolkit.tools)["project_notes"]>;
 
-const encodeNote = Schema.encodeSync(Schema.fromJsonString(ListedNote));
+const encodeNote = Schema.encodeSync(Schema.fromJsonString(ListedProjectNote));
 
-const toListed = ({ projectId: _, threadExists: __, ...note }: ProjectNote): ListedNote => note;
+const toListed = ({ projectId: _, threadExists: __, ...note }: ProjectNote): ListedProjectNote =>
+  note;
 
 const listNotes = Effect.fn("mcp.projectNotes.list")(function* (input: NotesInput) {
   const context = yield* readCaller();
@@ -47,7 +52,7 @@ const listNotes = Effect.fn("mcp.projectNotes.list")(function* (input: NotesInpu
     .pipe(Effect.mapError(refused));
 
   let bytes = 0;
-  const listed: Array<ListedNote> = [];
+  const listed: Array<ListedProjectNote> = [];
   for (const note of page.notes.map(toListed)) {
     bytes += Buffer.byteLength(encodeNote(note));
     if (listed.length > 0 && bytes > NOTES_LIST_MAX_BYTES) break;

@@ -8,51 +8,26 @@ import * as HostProcess from "@dume/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
-import * as HttpClientError from "effect/http/HttpClientError";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { AgentShellReleaseError, refuseFromAgentShell } from "./agentShell.ts";
+import { refuseFromAgentShell, RELEASE_REFUSAL } from "./agentShell.ts";
 import { authLocationFlags, type CliAuthLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
+import { authLayer, requireDatabase, ServerChangeError, serverErrorFor } from "./serverChange.ts";
 
 /** A stop waits for every thread and session, so it takes longer than other changes. */
 const REQUEST_TIMEOUT = Duration.seconds(100);
 
-export class StopAllError extends Schema.TaggedError<StopAllError>()("StopAllError", {
-  detail: Schema.String,
-}) {
-  override get message(): string {
-    return this.detail;
-  }
-
-  override get [CliError.userMessage]() {
-    return this.detail;
-  }
-}
-
-const isRunStopError = Schema.is(RunStopError);
-
-const serverError = <E>(cause: E): E | StopAllError => {
-  if (isRunStopError(cause)) return new StopAllError({ detail: cause.message });
-  if (HttpClientError.isHttpClientError(cause) && cause.response?.status === 404) {
-    return new StopAllError({
-      detail: "The running Dum-E server is too old for stop-all, so nothing was changed.",
-    });
-  }
-  return cause;
-};
+const serverError = serverErrorFor(Schema.is(RunStopError), "stop-all");
 
 const count = (value: number, noun: string) => `${value} ${noun}${value === 1 ? "" : "s"}`;
 
@@ -92,15 +67,9 @@ const run = Effect.fn("cli.stopAll")(function* (
     quietLogs: true,
     prepareDirectories: false,
   });
-  // A mistyped folder must not report a stop that stops nothing.
-  const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(config.dbPath))) {
-    return yield* new StopAllError({
-      detail: `There is no Dum-E database in ${config.baseDir}, so nothing was changed. Pass the server's folder with --base-dir.`,
-    });
-  }
+  yield* requireDatabase(config);
   // Before anything opens the database for writing.
-  if (flags.release) yield* refuseFromAgentShell(config.dbPath, new AgentShellReleaseError());
+  if (flags.release) yield* refuseFromAgentShell(config.dbPath, RELEASE_REFUSAL);
   const from = `dume stop-all on ${yield* HostProcess.Hostname}`;
 
   const release = RunningServer.changeState({
@@ -155,19 +124,11 @@ const run = Effect.fn("cli.stopAll")(function* (
     if (result === null) return yield* Console.log(notRunningStopped(config.baseDir));
     yield* Console.log(stopSummary(result.report));
     if (result.report.failures.length > 0) {
-      return yield* new StopAllError({
+      return yield* new ServerChangeError({
         detail: "Dum-E is stopped, but not everything stopped. See the list above.",
       });
     }
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
-        Layer.provideMerge(ServerConfig.layer(config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
-      ),
-    ),
-  );
+  }).pipe(Effect.scoped, Effect.provide(authLayer(config)));
 });
 
 export const stopAllCommand = Command.make("stop-all", {

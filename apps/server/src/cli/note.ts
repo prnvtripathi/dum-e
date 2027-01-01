@@ -1,5 +1,4 @@
-import { ProjectNoteAuthor, ProjectNoteId } from "@dume/contracts/projectNotes";
-import { ThreadId } from "@dume/contracts/baseSchemas";
+import { ListedProjectNote, ProjectNoteId } from "@dume/contracts/projectNotes";
 import * as HostProcess from "@dume/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -20,18 +19,9 @@ import {
   withThreadTools,
 } from "./thread.ts";
 
-const Note = Schema.Struct({
-  noteId: ProjectNoteId,
-  author: ProjectNoteAuthor,
-  threadId: Schema.NullOr(ThreadId),
-  threadTitle: Schema.NullOr(Schema.String),
-  createdAt: Schema.String,
-  editedAt: Schema.NullOr(Schema.String),
-  text: Schema.String,
-});
 const ListResult = Schema.Struct({
   notice: Schema.String,
-  notes: Schema.Array(Note),
+  notes: Schema.Array(ListedProjectNote),
   nextCursor: Schema.NullOr(ProjectNoteId),
 });
 const AddResult = Schema.Struct({ added: ProjectNoteId });
@@ -59,7 +49,7 @@ const noteTarget = Effect.fn("cli.note.target")(function* (
 });
 
 /** Each line of a note is indented, so none can pass for another note's header or the notice. */
-export const noteLines = (note: typeof Note.Type): ReadonlyArray<string> => [
+export const noteLines = (note: ListedProjectNote): ReadonlyArray<string> => [
   [
     `#${note.noteId}`,
     note.author,

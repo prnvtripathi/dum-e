@@ -6,44 +6,20 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
-import * as HttpClientError from "effect/http/HttpClientError";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TelegramStore from "../telegram/TelegramStore.ts";
-import { AgentShellTelegramError, refuseFromAgentShell } from "./agentShell.ts";
+import { refuseFromAgentShell, TELEGRAM_REFUSAL } from "./agentShell.ts";
 import { authLocationFlags, type CliAuthLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
+import { authLayer, requireDatabase, ServerChangeError, serverErrorFor } from "./serverChange.ts";
 
-export class TelegramCliError extends Schema.TaggedError<TelegramCliError>()("TelegramCliError", {
-  detail: Schema.String,
-}) {
-  override get message(): string {
-    return this.detail;
-  }
-
-  override get [CliError.userMessage]() {
-    return this.detail;
-  }
-}
-
-const isTelegramError = Schema.is(TelegramError);
-
-const serverError = <E>(cause: E): E | TelegramCliError => {
-  if (isTelegramError(cause)) return new TelegramCliError({ detail: cause.message });
-  if (HttpClientError.isHttpClientError(cause) && cause.response?.status === 404) {
-    return new TelegramCliError({
-      detail: "The running Dum-E server is too old for Telegram, so nothing was changed.",
-    });
-  }
-  return cause;
-};
+const serverError = serverErrorFor(Schema.is(TelegramError), "Telegram");
 
 const SCOPES = [AuthSettingsWriteScope, AuthOrchestrationReadScope];
 
@@ -56,23 +32,10 @@ const prepare = Effect.fn("cli.telegram.prepare")(function* (
     quietLogs: true,
     prepareDirectories: false,
   });
-  const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(config.dbPath))) {
-    return yield* new TelegramCliError({
-      detail: `There is no Dum-E database in ${config.baseDir}, so nothing was changed. Pass the server's folder with --base-dir.`,
-    });
-  }
-  yield* refuseFromAgentShell(config.dbPath, new AgentShellTelegramError());
+  yield* requireDatabase(config);
+  yield* refuseFromAgentShell(config.dbPath, TELEGRAM_REFUSAL);
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.scoped,
-      Effect.provide(
-        EnvironmentAuth.layerRuntime.pipe(
-          Layer.provideMerge(ServerConfig.layer(config)),
-          Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
-        ),
-      ),
-    );
+    effect.pipe(Effect.scoped, Effect.provide(authLayer(config)));
   return { config, provide };
 });
 
@@ -90,7 +53,7 @@ const connect = Command.make("connect", {
       const token = (yield* fs.readFileString(flags.tokenFile).pipe(
         Effect.mapError(
           (cause) =>
-            new TelegramCliError({
+            new ServerChangeError({
               detail: `Could not read ${flags.tokenFile}: ${cause.reason._tag}.`,
             }),
         ),
@@ -103,13 +66,13 @@ const connect = Command.make("connect", {
               .connect({ headers: {}, payload: { token } })
               .pipe(Effect.mapError(serverError)),
           locally: Effect.fail(
-            new TelegramCliError({
+            new ServerChangeError({
               detail: `Dum-E is not running for ${config.baseDir}. Start it, then connect.`,
             }),
           ),
         }).pipe(
           // A request error holds its body, and so the token. Only its message goes on.
-          Effect.mapError((error) => new TelegramCliError({ detail: error.message })),
+          Effect.mapError((error) => new ServerChangeError({ detail: error.message })),
         ),
       );
       yield* Console.log(

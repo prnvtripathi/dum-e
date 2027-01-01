@@ -41,8 +41,8 @@ Send `project: what to do`, for example `shop: fix the empty cart`. The project 
 case, and it must be ticked in the allowed list. The bot shows the project, agent, model, mode and your text, with
 **Start now**, **Plan first** (for agents that can plan) and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
 
-- The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or asking
-  for approval when the agent has no Auto. A project without a Git repository runs in its folder.
+- The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or Supervised
+  when the agent has no Auto. A project without a Git repository runs in its folder.
 - Starting needs **Allow commands from Telegram**. A stop and [run limits](./run-limits.md) apply as usual.
 - At most 5 new tasks an hour. The buttons work for 12 hours.
 - The bot tells you when the task first finishes or fails, unless the alert level is Only when stuck.
