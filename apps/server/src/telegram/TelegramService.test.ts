@@ -2,12 +2,15 @@ import * as NodeUtil from "node:util";
 
 import { TelegramError } from "@dume/contracts/telegram";
 import { ProjectId } from "@dume/contracts/baseSchemas";
+import type { RuntimeMode } from "@dume/contracts/providerPolicy";
+import { ProviderInstanceId } from "@dume/contracts/providerInstance";
 import type { NightReport } from "@dume/contracts/workflow";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -35,6 +38,7 @@ import { type FakeTelegram, startFakeTelegram } from "./FakeTelegram.ts";
 import * as TelegramActions from "./TelegramActions.ts";
 import * as TelegramApi from "./TelegramApi.ts";
 import * as TelegramService from "./TelegramService.ts";
+import { startMode } from "./TelegramStarts.ts";
 import { TelegramWorld } from "./TelegramWorld.ts";
 import {
   type AlertRequest,
@@ -97,6 +101,20 @@ const makeWorld = () => ({
   }>,
   inUse: false,
   night: null as NightReport | null,
+  mode: "auto" as RuntimeMode,
+  stopped: false,
+  /** Every launch asked for, and the threads they made: a repeat of a command makes none. */
+  launches: [] as Array<{
+    commandId: string;
+    threadId: string;
+    projectId: string;
+    prompt: string;
+    runtimeMode: RuntimeMode;
+    actor: string;
+  }>,
+  threads: new Map<string, { projectId: string; title: string }>(),
+  outcomes: new Map<string, "completed" | "failed">(),
+  nextThread: 0,
 });
 type World = ReturnType<typeof makeWorld>;
 
@@ -131,7 +149,34 @@ const fakeWorld = (world: World) =>
           actor: actor.kind === "rule" ? actor.name : actor.kind,
         });
       }),
-    thread: () => Effect.undefined,
+    thread: (threadId) => Effect.sync(() => world.threads.get(threadId)),
+    plan: () =>
+      Effect.sync(() => ({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet",
+        },
+        agent: "Claude",
+        model: "Sonnet",
+        mode: world.mode,
+        inFolder: false,
+      })),
+    stopped: Effect.sync(() => world.stopped),
+    newThreadId: () => Effect.sync(() => `thread-${(world.nextThread += 1)}`),
+    startTask: ({ commandId, threadId, projectId, prompt, runtimeMode }) =>
+      Effect.gen(function* () {
+        const actor = yield* DecisionActor;
+        world.launches.push({
+          commandId,
+          threadId,
+          projectId,
+          prompt,
+          runtimeMode,
+          actor: actor.kind === "rule" ? actor.name : actor.kind,
+        });
+        world.threads.set(threadId, { projectId, title: prompt });
+      }),
+    outcome: (threadId) => Effect.sync(() => world.outcomes.get(threadId)),
     newestNight: Effect.sync(() =>
       world.night === null
         ? undefined
@@ -859,4 +904,193 @@ it("reads quiet hours on the wall clock, across midnight", () => {
   assert.isTrue(isQuiet(quiet, at("02:30")));
   assert.isFalse(isQuiet(quiet, at("07:00")));
   assert.isFalse(isQuiet(quiet, at("22:59")));
+});
+
+/** Asks for a task and returns the confirmation it got. */
+const askFor = (context: Effect.Success<typeof alerting>, text: string) =>
+  Effect.gen(function* () {
+    yield* deliver(context, () => context.fake.message(ME, text));
+    return context.fake.sent.at(-1)!;
+  });
+
+const tap = (context: Effect.Success<typeof alerting>, button: { readonly data: string }) =>
+  Effect.gen(function* () {
+    yield* deliver(context, () => context.fake.tap(ME, button.data));
+    return context.fake.sent.at(-1)!.text;
+  });
+
+it("never starts a task with Full access, or in a mode the agent lacks", () => {
+  assert.equal(
+    startMode("full-access", () => true),
+    "auto",
+  );
+  assert.equal(
+    startMode("full-access", (mode) => mode !== "auto"),
+    "approval-required",
+  );
+  assert.equal(
+    startMode("auto-accept-edits", () => true),
+    "auto-accept-edits",
+  );
+});
+
+it.live("starts a task only after a tap, and only in an allowed project", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, world } = context;
+      // Not allowed and unknown get one answer.
+      const notAllowed = yield* askFor(context, "secret-project: read it");
+      const unknown = yield* askFor(context, "nothing-here: read it");
+      assert.equal(notAllowed.text, unknown.text);
+      assert.notInclude(notAllowed.text, "secret-project");
+      assert.include(notAllowed.text, "Allowed: shop");
+      assert.lengthOf(notAllowed.buttons, 0);
+      assert.include((yield* askFor(context, "hello")).text, "project: what to do");
+      const sent = fake.sent.length;
+      yield* deliver(context, () => fake.message(STRANGER, "shop: drop the tables"));
+      assert.lengthOf(fake.sent, sent);
+
+      const asked = yield* askFor(context, "Shop: fix the empty cart");
+      for (const part of ["Project: shop", "Claude · Sonnet", "Mode: Auto", "fix the empty cart"]) {
+        assert.include(asked.text, part);
+      }
+      assert.lengthOf(world.launches, 0);
+      const [startNow] = asked.buttons;
+      yield* deliver(context, () => fake.tap(STRANGER, startNow!.data));
+      assert.lengthOf(world.launches, 0);
+      assert.equal(yield* tap(context, startNow!), "Started in shop.");
+      yield* tap(context, startNow!);
+      assert.deepEqual(
+        world.launches.map(({ commandId: _, threadId: __, ...launch }) => launch),
+        [
+          {
+            projectId: "p1",
+            prompt: "fix the empty cart",
+            runtimeMode: "auto",
+            actor: "Telegram",
+          },
+        ],
+      );
+
+      const cancelled = yield* askFor(context, "shop: never mind");
+      assert.include(yield* tap(context, cancelled.buttons[1]!), "Cancelled");
+      yield* tap(context, cancelled.buttons[0]!);
+      assert.lengthOf(world.launches, 1);
+    }),
+  ),
+);
+
+it.live("checks everything again at the tap", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { service, world } = context;
+      const changed = yield* askFor(context, "shop: one");
+      world.mode = "approval-required";
+      assert.include(yield* tap(context, changed.buttons[0]!), "mode changed");
+      world.mode = "auto";
+
+      const held = yield* askFor(context, "shop: two");
+      world.stopped = true;
+      assert.include(yield* tap(context, held.buttons[0]!), "Everything is stopped");
+      world.stopped = false;
+
+      yield* service.updateSettings({ allowCommands: false });
+      assert.include(yield* tap(context, held.buttons[0]!), "is off");
+      yield* service.updateSettings({ allowCommands: true, allowedProjectIds: [] });
+      const other = yield* askFor(context, "shop: three");
+      assert.lengthOf(other.buttons, 0);
+      assert.lengthOf(world.launches, 0);
+    }),
+  ),
+);
+
+it.live("starts one thread when the tap comes again after a crash, and five an hour", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { world, sql } = context;
+      const asked = yield* askFor(context, "shop: one");
+      const buttons = yield* sql`SELECT * FROM telegram_buttons`;
+      yield* tap(context, asked.buttons[0]!);
+      // As if it crashed before the button ended; a stop since does not undo what started.
+      for (const button of buttons) yield* sql`INSERT INTO telegram_buttons ${sql.insert(button)}`;
+      world.stopped = true;
+      assert.equal(yield* tap(context, asked.buttons[0]!), "Started in shop.");
+      world.stopped = false;
+      assert.lengthOf(world.launches, 2);
+      assert.equal(world.launches[0]!.commandId, world.launches[1]!.commandId);
+      assert.equal(world.threads.size, 1);
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const id of ["b", "c", "d", "e"]) {
+        yield* sql`
+          INSERT INTO telegram_starts
+            (start_id, thread_id, project_id, prompt, runtime_mode, model_json, created_at, started_at)
+          SELECT ${id}, ${id}, project_id, prompt, runtime_mode, model_json, created_at, ${now}
+          FROM telegram_starts LIMIT 1
+        `;
+      }
+      const sixth = yield* askFor(context, "shop: six");
+      assert.include(yield* tap(context, sixth.buttons[0]!), "5 new tasks an hour");
+      assert.equal(world.threads.size, 1);
+    }),
+  ),
+);
+
+it.live("tells the phone once when a task it started finishes", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, boot } = context;
+      const asked = yield* askFor(context, "shop: fix the empty cart");
+      yield* tap(context, asked.buttons[0]!);
+      const sent = fake.sent.length;
+      yield* service.look;
+      assert.lengthOf(fake.sent, sent);
+      world.outcomes.set(world.launches[0]!.threadId, "completed");
+      world.inUse = true;
+      yield* service.look;
+      assert.lengthOf(fake.sent, sent);
+      world.inUse = false;
+      yield* service.look;
+      yield* service.look;
+      yield* (yield* boot).look;
+      assert.lengthOf(fake.sent, sent + 1);
+      assert.equal(fake.sent.at(-1)!.text, "Your task finished: shop · fix the empty cart");
+    }),
+  ),
+);
+
+it.live("warns once and holds alerts while Telegram refuses them, until the person writes", () => {
+  const warnings: Array<string> = [];
+  return run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const attempts = () =>
+        fake.requests.filter((request) => request.method === "sendMessage").length;
+      fake.fault("sendMessage", { kind: "refuse", code: 403 });
+      world.requests.set("r1", command);
+      const before = attempts();
+      yield* service.look;
+      yield* service.look;
+      yield* service.look;
+      assert.equal(attempts(), before + 1);
+      assert.lengthOf(warnings, 1);
+      fake.fault("sendMessage", undefined);
+      yield* deliver(context, () => fake.message(ME, "/status"));
+      yield* service.look;
+      assert.include(fake.sent.at(-1)!.text, "rm -rf build");
+    }),
+  ).pipe(
+    Effect.provide(
+      Logger.layer([
+        Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(describeValue(message));
+        }),
+      ]),
+    ),
+  );
 });

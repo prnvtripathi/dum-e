@@ -871,7 +871,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
 
 const layerTelegram = TelegramService.layer().pipe(
   Layer.provide(Layer.mergeAll(TelegramActions.layer, TelegramApi.layer, TelegramWorld.layer)),
-  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(Layer.mergeAll(ServerSecretStore.layer, IdAllocator.layer)),
 );
 
 const layerCommandReadiness = HttpRouter.middleware(

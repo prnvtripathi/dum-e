@@ -88,6 +88,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as UsageService from "../usage/UsageService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -164,6 +165,8 @@ const layerRoot = Layer.mergeAll(
   McpSessionRegistryTestkit.layer,
   NativeTelemetryClient.layerTest(),
   Layer.succeed(WorkflowForge.WorkflowForge, WorkflowForge.unavailable),
+  // Only a night's price reads it, and no night runs here.
+  Layer.succeed(UsageService.UsageService, {} as UsageService.UsageService["Service"]),
 );
 
 const layerBase = Layer.mergeAll(

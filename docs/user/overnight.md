@@ -146,7 +146,7 @@ The last night shows at the top of the [Overview](./overview.md), one card for e
 The card also shows:
 
 - **Size**: the files and lines each task's own branch changes, not the merge.
-- **Used**: the tokens of the night's own threads, by model, and each account's weekly limit before and after. "At least" means a turn reported no numbers or not all of them. A limit that cannot be read is left out. No money amounts are shown. Hover or focus the line for each model and account.
+- **Used**: the tokens of the night's own threads, by model, and each account's weekly limit before and after. "At least" means a turn reported no numbers or not all of them. A limit that cannot be read is left out. "About" or "at least" an amount "at API prices" is what those tokens would cost at public API prices, worked out when the night ends and saved with it. On a subscription you do not pay it. "API price unknown" means there was nothing to price with. Nights saved by an earlier version show no price. Hover or focus the line for each model and account.
 - **A line written by a model**: the reviewer's model says in one sentence how the night went. It changes no count or group.
 - **Notes**: what a task's builder added to the [project notes](./project-notes.md), cut short.
 

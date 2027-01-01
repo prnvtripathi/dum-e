@@ -230,6 +230,43 @@ export const make = (
     return candidates;
   });
 
+  /** The end of a task started from Telegram, kept until the phone has it. */
+  const startCandidates = Effect.fnUntraced(function* (
+    settings: TelegramSettings,
+    projects: ReadonlyMap<string, AlertProject>,
+  ) {
+    const candidates: Array<Candidate> = [];
+    for (const start of yield* store.untoldStarts) {
+      const key = `start:${start.startId}`;
+      const alert = yield* store.alert(key);
+      if (alert !== undefined) {
+        // Still on its way until Telegram gave it a number.
+        if (alert.messageId !== null) yield* store.toldStart(start.startId);
+        continue;
+      }
+      const outcome = yield* world.outcome(start.threadId);
+      if (outcome === undefined) continue;
+      const project = projects.get(start.projectId);
+      const thread = yield* world.thread(start.threadId);
+      if (
+        outcome === "ended" ||
+        settings.alertLevel === "stuck" ||
+        project === undefined ||
+        thread === undefined
+      ) {
+        yield* store.toldStart(start.startId);
+        continue;
+      }
+      candidates.push({
+        key,
+        message: {
+          text: `Your task ${outcome === "failed" ? "failed" : "finished"}: ${oneLine(project.title)} · ${oneLine(thread.title)}`,
+        },
+      });
+    }
+    return candidates;
+  });
+
   /** At "Everything": turns that ended and quota that runs low. */
   const newsCandidates = Effect.fnUntraced(function* (
     projects: ReadonlyMap<string, AlertProject>,
@@ -240,6 +277,8 @@ export const make = (
       const project = event.projectId === null ? undefined : projects.get(event.projectId);
       const thread = event.threadId === null ? undefined : yield* world.thread(event.threadId);
       if (project === undefined || thread === undefined) continue;
+      // A task started from here is told once, as itself.
+      if (event.threadId !== null && (yield* store.startUntold(event.threadId))) continue;
       candidates.push({
         key: `run:${event.runId}`,
         message: {
@@ -294,6 +333,7 @@ export const make = (
     yield* send(yield* requestCandidates(settings, [...projects.keys()]));
     yield* send(yield* nightCandidates(settings, projects));
     yield* send(yield* workflowCandidates(projects));
+    yield* send(yield* startCandidates(settings, projects));
     if (settings.alertLevel === "everything") yield* send(yield* newsCandidates(projects, ended));
   });
 

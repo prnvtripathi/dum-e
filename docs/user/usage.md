@@ -25,6 +25,10 @@ Open a thread's details. **API price** shows what its turns would cost at public
 
 **Use Usage for totals, and this to find which thread it was.** They do not match: Usage reads each agent's own history, including work outside Dum-E, while a thread's price uses only what Dum-E stored for its turns and needs no permission to read that history. Agents a thread started in threads of their own count in their own rows. The environment needs to be up to date, and your connection needs permission to see diagnostics.
 
+**Overview** shows **Last 30 days, at API prices**: one line per project on each machine, largest first, with projects of unknown price last. It counts today and the 29 days before it, in the machine's own time zone, and includes deleted threads and projects. Choose a project to see only its line. "Use nobody counted" is the number of threads with a turn whose tokens were missing, so the project says **at least**. The list is kept for 5 minutes.
+
+The morning report on the Overview adds the night's price beside its tokens. It is worked out once, when the night ends, and saved with the result, so later price changes do not move it. Nights saved without one show none.
+
 ## See your year in Wrapped
 
 **Dum-E Wrapped 2026** is a short story about your year: your models, your hours, and what your agents did across all your computers. It ends with a card you can share.

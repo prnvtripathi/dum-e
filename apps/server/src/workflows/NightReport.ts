@@ -122,9 +122,18 @@ const usedOf = (value: unknown): NightReport["used"] => {
       : [{ account, before, after }];
   });
   if (models.length === 0 && limits.length === 0) return undefined;
+  // Only a price saved whole is shown: one that is missing or damaged is no price.
+  const saved = fields(used.price);
+  const usd = saved?.usd;
+  const price =
+    typeof saved?.atLeast === "boolean" &&
+    (usd === null || (typeof usd === "number" && Number.isFinite(usd) && usd >= 0))
+      ? { atLeast: saved.atLeast, usd }
+      : undefined;
   return {
     atLeast: used.atLeast === true || models.length < (list(used.models)?.length ?? 0),
     models: models.slice(0, LISTED),
+    ...(price === undefined ? {} : { price }),
     ...(limits.length === 0 ? {} : { limits: limits.slice(0, LISTED) }),
   };
 };

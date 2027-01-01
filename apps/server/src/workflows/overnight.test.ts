@@ -40,6 +40,9 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import * as ProjectNotes from "../project/ProjectNotes.ts";
+import * as UsageService from "../usage/UsageService.ts";
+import { priceTurns } from "../usage/turnCost.ts";
+import { parseRateTable } from "../usage/usagePricing.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as NightData from "./nightData.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
@@ -1118,6 +1121,7 @@ it.effect("the morning report shows what the night added, and only what can be r
       ],
       used: {
         atLeast: false,
+        price: { atLeast: true, usd: 4.1 },
         models: [tokens, { model: "broken" }],
         limits: [{ account: "codex", before: 31, after: 44 }],
       },
@@ -1149,6 +1153,8 @@ it.effect("the morning report shows what the night added, and only what can be r
     assert.deepStrictEqual(report.used, {
       atLeast: true,
       models: [tokens],
+      // The saved price is shown as it was saved, and a damaged one is no price.
+      price: { atLeast: true, usd: 4.1 },
       limits: [{ account: "codex", before: 31, after: 44 }],
     });
     assert.equal(report.written, "Two tasks are ready.");
@@ -1158,6 +1164,13 @@ it.effect("the morning report shows what the night added, and only what can be r
     }))!;
     assert.equal(older.used, undefined);
     assert.equal(older.written, undefined);
+    const damaged = (yield* reportOn({
+      result: {
+        tasks: [],
+        used: { atLeast: false, models: [tokens], price: { atLeast: false, usd: -1 } },
+      },
+    }))!;
+    assert.deepStrictEqual(damaged.used, { atLeast: false, models: [tokens] });
     assert.deepStrictEqual(older.ready, [{ title: "old", number: 1 }]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1248,6 +1261,21 @@ it.effect("the night's use and line count no unknown as zero and pass on no key"
             return { line: answer };
           }),
       } as unknown as TextGeneration.TextGeneration["Service"]),
+      Effect.provideService(UsageService.UsageService, {
+        // Prices the night's turns as the thread row does, against a fixed list.
+        priceStoredTurns: (payloads: ReadonlyArray<string>) =>
+          Effect.succeed({
+            ...priceTurns(payloads, {
+              rates: parseRateTable({
+                m: { input_cost_per_token: 1, output_cost_per_token: 1 },
+              }),
+              overrides: new Map(),
+              aliases: new Map(),
+            }),
+            pricesFrom: null,
+            pricesOld: false,
+          }),
+      } as unknown as UsageService.UsageService["Service"]),
     );
     // Read from the stored turns of these threads only; a thread with none is use nobody counted.
     const sql = yield* SqlClient.SqlClient;
@@ -1258,6 +1286,16 @@ it.effect("the night's use and line count no unknown as zero and pass on no key"
     assert.equal((yield* data.used(["built"])).models[0]!.inputTokens, 5);
     assert.equal((yield* data.used(["built"])).atLeast, false);
     assert.equal((yield* data.used(["built", "unstored"])).atLeast, true);
+    // The night's price is its threads' prices added up, and a thread with none makes it a floor.
+    assert.deepStrictEqual((yield* data.used(["built", "elsewhere"])).price, {
+      atLeast: false,
+      usd: 12,
+    });
+    assert.deepStrictEqual((yield* data.used(["built", "unstored"])).price, {
+      atLeast: true,
+      usd: 6,
+    });
+    assert.equal((yield* data.used(["unstored"])).price, undefined);
 
     const write = (facts: string) =>
       data.write({ instanceId: "codex", model: "gpt", facts, threadIds: [] });
