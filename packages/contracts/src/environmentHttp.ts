@@ -1,5 +1,6 @@
 import { BrowserLinkTarget } from "./settings.ts";
 import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
+import { TelegramConnectInput, TelegramError, TelegramState } from "./telegram.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -755,6 +756,12 @@ const RunStopEndpointErrors = [
   EnvironmentInternalError,
 ] as const;
 
+const TelegramEndpointErrors = [
+  TelegramError,
+  EnvironmentScopeRequiredError,
+  EnvironmentInternalError,
+] as const;
+
 /** Stop everything, for `dume stop-all`. Releasing takes a scope that stopping does not. */
 class EnvironmentRunStopHttpApi extends HttpApiGroup.make("runStop")
   .add(
@@ -773,6 +780,24 @@ class EnvironmentRunStopHttpApi extends HttpApiGroup.make("runStop")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
+/** Connect and disconnect, for `dume telegram`. Pairing is only ever done in the app. */
+class EnvironmentTelegramHttpApi extends HttpApiGroup.make("telegram")
+  .add(
+    HttpApiEndpoint.post("connect", "/api/telegram/connect", {
+      headers: OptionalBearerHeaders,
+      payload: TelegramConnectInput,
+      success: TelegramState,
+      error: TelegramEndpointErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("disconnect", "/api/telegram/disconnect", {
+      headers: OptionalBearerHeaders,
+      success: TelegramState,
+      error: TelegramEndpointErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
@@ -782,5 +807,6 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentPreviewHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentRunStopHttpApi)
+  .add(EnvironmentTelegramHttpApi)
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi) {}

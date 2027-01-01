@@ -33,6 +33,19 @@ export class AgentShellReleaseError extends Schema.TaggedError<AgentShellRelease
   }
 }
 
+export class AgentShellTelegramError extends Schema.TaggedError<AgentShellTelegramError>()(
+  "AgentShellTelegramError",
+  {},
+) {
+  override get message(): string {
+    return "Telegram was not changed: this shell belongs to a Dum-E thread on this server, and agents may not connect or disconnect it. Use Settings, or run this command in a terminal outside Dum-E.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
 /**
  * Whether this server started the thread or its direct parent, where a delegation is recorded.
  * A `migrate-dev-db` copy keeps thread rows but no receipts, and none of these types is pruned.
@@ -62,7 +75,10 @@ export const ranThread = Effect.fn("cli.ranThread")(function* (threadId: string)
  */
 export const refuseFromAgentShell = Effect.fn("cli.refuseFromAgentShell")(function* (
   dbPath: string,
-  refusal: AgentShellCredentialError | AgentShellReleaseError = new AgentShellCredentialError(),
+  refusal:
+    | AgentShellCredentialError
+    | AgentShellReleaseError
+    | AgentShellTelegramError = new AgentShellCredentialError(),
 ) {
   const threadId = (yield* HostProcess.Environment)[AGENT_THREAD_ENV]?.trim();
   if (!threadId) return;

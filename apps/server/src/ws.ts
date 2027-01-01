@@ -94,6 +94,7 @@ import type { UsageLimitSourceSnapshot } from "@dume/contracts/providerUsageLimi
 import type { PullRequestRef } from "@dume/contracts/pullRequest";
 import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@dume/contracts/rpc";
 import { RunStopError } from "@dume/contracts/runStop";
+import { TelegramError } from "@dume/contracts/telegram";
 import type { ScheduledTaskListResult } from "@dume/contracts/scheduledTask";
 import {
   type CompactServerConfig,
@@ -361,6 +362,7 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as RunGate from "./orchestration-v2/RunGate.ts";
 import * as RunStopService from "./orchestration-v2/RunStopService.ts";
+import * as TelegramService from "./telegram/TelegramService.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1274,6 +1276,13 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.telegramConnect,
+  WS_METHODS.telegramDisconnect,
+  WS_METHODS.telegramPair,
+  WS_METHODS.telegramConfirm,
+  WS_METHODS.telegramCancelPairing,
+  WS_METHODS.telegramReconnect,
+  WS_METHODS.subscribeTelegram,
   WS_METHODS.runStopStop,
   WS_METHODS.runStopRelease,
   WS_METHODS.subscribeRunStop,
@@ -2230,6 +2239,12 @@ export const layerServerConfigWsRpc = (options: {
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const runStops = yield* RunStopService.RunStopService;
+      // Optional, as the decision log is: test runtimes are built without it.
+      const telegramService = yield* Effect.serviceOption(TelegramService.TelegramService);
+      const telegram = Effect.gen(function* () {
+        if (Option.isSome(telegramService)) return telegramService.value;
+        return yield* new TelegramError({ message: "This server has no Telegram." });
+      });
       const recordDecision = yield* DecisionLog.recorder;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const whenReady = <A>(change: Effect.Effect<A, RunStopError>) =>
@@ -2412,6 +2427,22 @@ export const layerServerConfigWsRpc = (options: {
       });
 
       return ServerConfigWsRpcGroup.of({
+        [WS_METHODS.telegramConnect]: (input) =>
+          Effect.flatMap(telegram, (service) => service.connect(input.token)),
+        [WS_METHODS.telegramDisconnect]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.disconnect),
+        [WS_METHODS.telegramPair]: (_input) => Effect.flatMap(telegram, (service) => service.pair),
+        [WS_METHODS.telegramConfirm]: (input) =>
+          Effect.flatMap(telegram, (service) => service.confirm(input.userId)),
+        [WS_METHODS.telegramCancelPairing]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.cancelPairing),
+        [WS_METHODS.telegramReconnect]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.reconnect),
+        [WS_METHODS.subscribeTelegram]: (_input) =>
+          Option.match(telegramService, {
+            onNone: () => Stream.empty,
+            onSome: (service) => service.changes,
+          }),
         [WS_METHODS.runStopStop]: (input) =>
           whenReady(runStops.stop(input.from ?? "a connected device")),
         [WS_METHODS.runStopRelease]: (_input) => whenReady(runStops.release),

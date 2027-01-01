@@ -142,6 +142,7 @@ function SettingsContentLayout() {
   const contentScopeKey =
     pathname === "/settings/diagnostics" ||
     pathname === "/settings/decision-log" ||
+    pathname === "/settings/telegram" ||
     pathname === "/settings/providers" ||
     pathname === "/settings/tools"
       ? environment?.environmentId
@@ -186,7 +187,8 @@ function SettingsRouteLayout() {
       singleEnvironment={
         pathname === "/settings/providers" ||
         pathname === "/settings/tools" ||
-        pathname === "/settings/decision-log"
+        pathname === "/settings/decision-log" ||
+        pathname === "/settings/telegram"
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {
