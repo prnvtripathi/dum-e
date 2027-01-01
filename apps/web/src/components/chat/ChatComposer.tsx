@@ -387,6 +387,7 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import type { PlanFirstControl } from "./usePlanFirst";
+import type { PlanImplementControl } from "./usePlanImplement";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -449,6 +450,7 @@ export interface ChatComposerHandle {
   /** False where the switch does not apply or cannot be changed. */
   togglePlanFirst: () => boolean;
   readPlanFirst: () => PlanFirstControl | null;
+  readPlanImplement: () => PlanImplementControl | null;
   isModelPickerOpen: () => boolean;
   /** Stops the running turn through the visible Stop button; false when none is mounted. */
   requestStop: () => boolean;
@@ -580,6 +582,7 @@ export interface ChatComposerProps {
   permissionsShownInStrip: boolean;
   /** Null where the Plan first switch does not apply. */
   planFirst: PlanFirstControl | null;
+  planImplement: PlanImplementControl | null;
 
   promptRef: React.RefObject<string>;
   composerImagesRef: React.RefObject<ComposerImageAttachment[]>;
@@ -761,6 +764,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     getModelDisabledReason,
     handleRuntimeModeChange,
     planFirst,
+    planImplement,
     focusComposer,
     scheduleComposerFocus,
     setThreadError,
@@ -4401,6 +4405,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return true;
       },
       readPlanFirst: () => planFirst,
+      readPlanImplement: () => planImplement,
       requestStop: () => {
         const stop = (isComposerCollapsedMobile ? collapsedStopRef : footerStopRef).current;
         stop?.requestStop();
@@ -4603,6 +4608,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       isComposerCollapsedMobile,
       routeComposerPasteStable,
       planFirst,
+      planImplement,
     ],
   );
 

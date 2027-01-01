@@ -19,10 +19,18 @@ Turn on **Plan first** to get a plan before the agent changes anything. It is th
 
 While a Claude or Codex thread is planning, the agent must ask before it changes a file, even in **Full access**. Tools from MCP servers are not held back. Commands that your own Codex rules allow still run without asking while planning.
 
-- The switch stays on while you refine the plan. Turn it off to let the agent build, and copy or quote the plan as usual. On a started thread this saves at once and clears the thread's **Needs you** entry. New threads start with it off.
+- The switch stays on while you refine the plan. Turn it off to let the agent build, or press **Implement** on the plan. On a started thread this saves at once and clears the thread's **Needs you** entry. New threads start with it off.
 - A message sent into a running turn joins that turn, so a change applies from the next one.
 - If you pick an agent that cannot plan first while the switch is on, the chip says so and nothing is sent until you turn it off or pick another agent.
 - The server you are connected to has to support it. With an older server there is no switch.
+
+### Implement a plan
+
+The newest plan card has **Implement with** and the model picked in the composer. To build with another model, pick it in the composer first. Implement sends the plan as a message in this thread, turns Plan first off, and keeps your unsent text and attachments.
+
+- The menu beside it has **In a new thread**: a new thread named after the plan, in the same folder and branch, which opens once it starts. If it cannot start, it is removed and the plan stays as it was. Both are also in the command palette.
+- A card says **Implemented** once built, and **Replaced** when a newer plan takes its place.
+- It waits while the thread is working or has queued messages. With an older server there is no button.
 
 ## Remembering Dum-E tool approvals
 
