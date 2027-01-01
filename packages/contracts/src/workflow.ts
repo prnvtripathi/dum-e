@@ -284,6 +284,17 @@ export const NightReportDecision = Schema.Struct({
 });
 export type NightReportDecision = typeof NightReportDecision.Type;
 
+/** A night before the one shown, in a line. Its report is asked for by its run. */
+export const NightReportEarlier = Schema.Struct({
+  runId: Schema.String,
+  endedAt: Schema.String,
+  projectPath: Schema.optionalKey(Schema.String),
+  trial: Schema.optionalKey(Schema.Boolean),
+  ready: Schema.Int,
+  needsDecision: Schema.Int,
+});
+export type NightReportEarlier = typeof NightReportEarlier.Type;
+
 /** The last night of one server, already grouped and ordered. */
 export const NightReport = Schema.Struct({
   runId: Schema.String,
@@ -366,10 +377,15 @@ export const NightReport = Schema.Struct({
       ),
     }),
   ),
+  /** Nights before this one that are still kept, newest first. Absent when there are none. */
+  earlier: Schema.optionalKey(Schema.Array(NightReportEarlier)),
 });
 export type NightReport = typeof NightReport.Type;
 
-export const WorkflowNightReportInput = Schema.Struct({});
+export const WorkflowNightReportInput = Schema.Struct({
+  /** One of the `earlier` nights. The last one when left out. */
+  runId: Schema.optionalKey(Schema.String),
+});
 export const WorkflowNightReportResult = Schema.Struct({ night: Schema.NullOr(NightReport) });
 export type WorkflowNightReportResult = typeof WorkflowNightReportResult.Type;
 

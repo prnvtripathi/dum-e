@@ -14,6 +14,7 @@ import type { NightReport as NightReportContract } from "@dume/contracts/workflo
 import { parseCommitThreadTrailerField } from "@dume/shared/commitThreadTrailer";
 import * as NodeSqliteClient from "@dume/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -300,8 +301,9 @@ const morning = (
   workflows: Workflows.Workflows["Service"],
   stoppedBy?: string,
   notes: Readonly<Record<string, ReadonlyArray<string>>> = {},
+  runId?: string,
 ) =>
-  NightReport.latest().pipe(
+  NightReport.latest(runId).pipe(
     Effect.provideService(ProjectNotes.ProjectNotes, {
       byThreads: () => Effect.succeed(new Map(Object.entries(notes))),
     } as unknown as ProjectNotes.ProjectNotes["Service"]),
@@ -1697,6 +1699,96 @@ const reportOn = (run: object, steps: ReadonlyArray<object> = []) => {
     }),
   );
 };
+
+it.effect("earlier nights stay within reach of the newest one", () =>
+  Effect.gen(function* () {
+    const hour = 3_600_000;
+    yield* TestClock.setTime(240 * hour);
+    const at = (hoursAgo: number) =>
+      DateTime.formatIso(DateTime.makeUnsafe((240 - hoursAgo) * hour));
+    const night = (runId: string, hoursAgo: number, result: unknown, more: object = {}) => ({
+      runId,
+      workflow: "overnight",
+      status: "completed",
+      detail: null,
+      endedAt: at(hoursAgo),
+      result,
+      ...more,
+    });
+    const done = (title: string, ...more: ReadonlyArray<object>) => ({
+      trial: false,
+      tasks: [{ task: 1, title, status: "combined" }, ...more],
+    });
+    const parked = { task: 2, title: "p", status: "parked", reason: "Why?", asked: true };
+    const ask = (runs: ReadonlyArray<ReturnType<typeof night>>, runId?: string) =>
+      morning(
+        Workflows.Workflows.of({
+          ...Workflows.disabled,
+          list: () => Effect.succeed(runs as never),
+          get: (id) =>
+            id === "broken"
+              ? Effect.die(new Error("no such table"))
+              : Effect.succeed({
+                  run: runs.find((run) => run.runId === id),
+                  steps: [
+                    {
+                      name: "prepare",
+                      result: { outcome: "done", value: { ok: true, night: { project: "/shop" } } },
+                    },
+                  ],
+                  references: [],
+                  questions: [],
+                } as never),
+        }),
+        undefined,
+        {},
+        runId,
+      );
+    const real = night("real", 20, done("real", parked));
+    const trial = night("trial", 2, { ...done("trial"), trial: true });
+    const shown = (yield* ask([trial, real]))!;
+    assert.equal(shown.runId, "trial");
+    assert.deepStrictEqual(shown.earlier, [
+      {
+        runId: "real",
+        endedAt: at(20),
+        projectPath: "/shop",
+        trial: false,
+        ready: 1,
+        needsDecision: 1,
+      },
+    ]);
+    assert.equal((yield* ask([real]))!.earlier, undefined);
+
+    const asked = (yield* ask([trial, real], "real"))!;
+    assert.deepStrictEqual([asked.runId, asked.ready[0]!.title], ["real", "real"]);
+    assert.equal(asked.earlier, undefined);
+
+    const old = night("old", 80, done("old"));
+    const other = night("other", 3, done("other"), { workflow: "tasks" });
+    assert.equal(yield* ask([trial, old], "old"), null);
+    assert.equal(yield* ask([other], "other"), null);
+
+    // What cannot be read, or never got to a task, is left out and hides nothing.
+    const broken = night("broken", 5, done("broken"));
+    const cancelled = night("cancelled", 4, null, { status: "cancelled" });
+    const names = (report: NightReportContract | null) =>
+      report?.earlier?.map((each) => each.runId);
+    assert.deepStrictEqual(names(yield* ask([trial, cancelled, broken, real, old])), ["real"]);
+
+    // Trials leave before real nights do when there are more than five.
+    const trials = [3, 4, 5, 6, 7].map((ago) =>
+      night(`trial-${ago}`, ago, { ...done("t"), trial: true }),
+    );
+    assert.deepStrictEqual(names(yield* ask([trial, ...trials, real])), [
+      "trial-3",
+      "trial-4",
+      "trial-5",
+      "trial-6",
+      "real",
+    ]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.live("a night branch counts as merged however it was merged, and is not guessed at", () =>
   Effect.gen(function* () {

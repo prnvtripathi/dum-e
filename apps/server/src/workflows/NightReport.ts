@@ -4,7 +4,10 @@
 import type {
   NightReport,
   NightReportDecision,
+  NightReportEarlier,
   NightReportTask,
+  WorkflowRun,
+  WorkflowRunDetail,
   WorkflowRunStatus,
   WorkflowStep,
 } from "@dume/contracts/workflow";
@@ -20,6 +23,9 @@ import * as Workflows from "./Workflows.ts";
 
 /** How long an ended night stays on the card. */
 const KEPT_MS = Duration.toMillis(Duration.days(3));
+/** How many nights before the last one are listed, out of how many runs. */
+const EARLIER = 5;
+const RUNS_READ = 12;
 const TITLE_LENGTH = 200;
 const DETAIL_LENGTH = 500;
 /** A night has up to twelve tasks; a workflow of your own may have more. */
@@ -351,20 +357,26 @@ const stateOf = (status: WorkflowRunStatus): NightReport["state"] => {
   }
 };
 
-const read = Effect.fnUntraced(function* () {
-  const workflows = yield* Workflows.Workflows;
-  const [newest] = yield* workflows.list({ workflow: "overnight", limit: 1 });
-  if (newest === undefined) return null;
-  const now = yield* Clock.currentTimeMillis;
-  if (newest.endedAt !== null && now - Date.parse(newest.endedAt) > KEPT_MS) return null;
-  const { run, steps, questions } = yield* workflows.get(newest.runId);
-
+const stored = (steps: ReadonlyArray<WorkflowStep>) => {
   // What was approved, or why it was refused.
   const prepared = steps
     .map(stepValue)
     .find((value) => fields(value?.night) !== undefined || value?.ok === false);
   const night = fields(prepared?.night);
-  const planned = list(night?.tasks) ?? [];
+  return {
+    prepared,
+    night,
+    planned: list(night?.tasks) ?? [],
+    projectPath: string(night?.project) ?? string(prepared?.project),
+  };
+};
+
+const reportOf = Effect.fnUntraced(function* ({
+  run,
+  steps,
+  questions = [],
+}: Pick<WorkflowRunDetail, "run" | "steps" | "questions">) {
+  const { prepared, night, planned, projectPath } = stored(steps);
   const result = fields(run.result);
   const outcomes = list(result?.tasks);
   const grouped = yield* withNotes(group(outcomes ?? [], planned));
@@ -405,7 +417,6 @@ const read = Effect.fnUntraced(function* () {
     );
   }
 
-  const projectPath = string(night?.project) ?? string(prepared?.project);
   const trial = result?.trial ?? night?.trial;
   const reason =
     state === "stopped" || state === "cancelled" ? line(run.detail ?? prepared?.reason) : undefined;
@@ -460,9 +471,65 @@ const read = Effect.fnUntraced(function* () {
   return report;
 });
 
-/** The last night on this server, or null when there is none to show. */
-export const latest = Effect.fn("NightReport.latest")(function* () {
-  return yield* read().pipe(
+/** A night as one line, or nothing when it never got to a result that can be read. */
+const earlierOf = Effect.fnUntraced(function* (runId: string) {
+  const { run, steps } = yield* (yield* Workflows.Workflows).get(runId);
+  const result = fields(run.result);
+  const outcomes = list(result?.tasks);
+  if (run.endedAt === null || outcomes === undefined) return [];
+  const { night, planned, projectPath } = stored(steps);
+  const { ready, decisions } = group(outcomes, planned);
+  const trial = result?.trial ?? night?.trial;
+  const earlier: NightReportEarlier = {
+    runId,
+    endedAt: run.endedAt,
+    ...(projectPath === undefined ? {} : { projectPath }),
+    ...(typeof trial === "boolean" ? { trial } : {}),
+    ready: ready.length,
+    needsDecision: decisions.length + (fields(result?.main)?.unchanged === "moved" ? 1 : 0),
+  };
+  return [earlier];
+});
+
+/** The newest nights, real ones before trials when there are too many, in their own order. */
+const fewest = (nights: ReadonlyArray<NightReportEarlier>) => {
+  const kept = new Set(
+    nights
+      .toSorted((a, b) => Number(a.trial === true) - Number(b.trial === true))
+      .slice(0, EARLIER),
+  );
+  return nights.filter((night) => kept.has(night));
+};
+
+const read = Effect.fnUntraced(function* (runId: string | undefined) {
+  const workflows = yield* Workflows.Workflows;
+  const now = yield* Clock.currentTimeMillis;
+  const kept = (run: WorkflowRun) =>
+    run.endedAt === null || now - Date.parse(run.endedAt) <= KEPT_MS;
+  if (runId !== undefined) {
+    const found = yield* workflows.get(runId);
+    return found.run.workflow === "overnight" && kept(found.run) ? yield* reportOf(found) : null;
+  }
+  const runs = yield* workflows.list({ workflow: "overnight", limit: RUNS_READ });
+  const [newest, ...others] = runs;
+  if (newest === undefined || !kept(newest)) return null;
+  const report = yield* reportOf(yield* workflows.get(newest.runId));
+  // The list shortens results, so each night is read whole. One that cannot be is left out.
+  const earlier = fewest(
+    (yield* Effect.forEach(others.filter(kept), (run) =>
+      earlierOf(run.runId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("An earlier night could not be read", cause).pipe(Effect.as([])),
+        ),
+      ),
+    )).flat(),
+  );
+  return earlier.length === 0 ? report : { ...report, earlier };
+});
+
+/** The last night on this server, or the one asked for. Null when there is none to show. */
+export const latest = Effect.fn("NightReport.latest")(function* (runId?: string) {
+  return yield* read(runId).pipe(
     // Workflows that are off, or a run that cannot be read, mean no card and no broken page.
     Effect.catch((error) => Effect.logDebug("No night report", error).pipe(Effect.as(null))),
     Effect.catchDefect((defect) =>

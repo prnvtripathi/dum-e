@@ -2,11 +2,12 @@
 // and each task's checks, findings and proof. And the approval text, with Start.
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@dume/contracts/baseSchemas";
-import type { NightReport, NightReportTask } from "@dume/contracts/workflow";
-import { T, useGT } from "gt-react";
+import type { NightReport, NightReportEarlier, NightReportTask } from "@dume/contracts/workflow";
+import { part, plural, T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 
 import { useAssetUrlState } from "../../assets/assetUrls";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
@@ -67,13 +68,6 @@ const name = (task: NightReportTask, fallback: string) =>
 const clock = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" });
 
 export function ReportDialog(props: { environmentId: EnvironmentId; night: NightReport }) {
-  const gt = useGT();
-  const { night, environmentId } = props;
-  const tasks = entries(night);
-  // A need comes before what needs it, so the night's order is an order they can merge in.
-  const mergeable = tasks.filter(
-    ({ task, outcome }) => outcome === "ready" && task.pullRequest !== undefined,
-  );
   return (
     <Dialog>
       <DialogTrigger render={<Button variant="outline" size="sm" className="self-start" />}>
@@ -86,40 +80,119 @@ export function ReportDialog(props: { environmentId: EnvironmentId; night: Night
           </DialogTitle>
         </DialogHeader>
         <DialogPanel>
-          {mergeable.length > 0 ? (
-            <Part title={gt`Pull requests, in merge order`}>
-              <ol className="list-decimal ps-5">
-                {mergeable.map(({ task }) => (
-                  <li key={task.pullRequest!.url} className="min-w-0 break-words">
-                    <a
-                      href={task.pullRequest!.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline-offset-2 hover:underline"
-                    >
-                      {task.title || gt`Untitled task`}
-                    </a>
-                  </li>
-                ))}
-              </ol>
-            </Part>
-          ) : null}
-          <Outcomes tasks={tasks} />
-          <Timeline tasks={tasks} />
-          <Sizes tasks={tasks} />
-          {night.usage ? <UsageThrough usage={night.usage} /> : null}
-          <Part title={gt`Tasks`}>
-            {tasks.map((entry) => (
-              <TaskDetail
-                key={`${entry.task.number}:${entry.task.title}`}
-                environmentId={environmentId}
-                {...entry}
-              />
-            ))}
-          </Part>
+          <Report {...props} />
         </DialogPanel>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+
+/** A line for a night before the last one, which opens its report. */
+export function EarlierNight(props: { environmentId: EnvironmentId; night: NightReportEarlier }) {
+  const gt = useGT();
+  const { night, environmentId } = props;
+  const date = day.format(Date.parse(night.endedAt));
+  const line = [
+    date,
+    gt`${{ ready: night.ready }} ready`,
+    night.needsDecision > 0
+      ? gt`${plural(
+          { count: night.needsDecision },
+          {
+            one: part`${{ count: night.needsDecision }} needs you`,
+            other: part`${{ count: night.needsDecision }} need you`,
+          },
+        )}`
+      : null,
+    night.trial ? gt`trial` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    <Dialog>
+      <DialogTrigger
+        render={
+          <button
+            type="button"
+            className="rounded-sm text-start outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        {line}
+      </DialogTrigger>
+      <DialogPopup className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>{gt`Night report, ${{ date }}`}</DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <EarlierReport environmentId={environmentId} runId={night.runId} />
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+/** Mounted only while its dialog is open, so a night is read only when someone asks for it. */
+function EarlierReport({ environmentId, runId }: { environmentId: EnvironmentId; runId: string }) {
+  const query = useEnvironmentQuery(
+    serverEnvironment.nightReport({ environmentId, input: { runId } }),
+  );
+  const night = query.data?.night;
+  if (night) return <Report environmentId={environmentId} night={night} />;
+  return (
+    <p className="text-muted-foreground text-sm">
+      {query.error !== null || query.data !== null ? (
+        <T>This report could not be read.</T>
+      ) : (
+        <T>Loading report</T>
+      )}
+    </p>
+  );
+}
+
+function Report({ environmentId, night }: { environmentId: EnvironmentId; night: NightReport }) {
+  const gt = useGT();
+  const tasks = entries(night);
+  // A need comes before what needs it, so the night's order is an order they can merge in.
+  const mergeable = tasks.filter(
+    ({ task, outcome }) => outcome === "ready" && task.pullRequest !== undefined,
+  );
+  return (
+    <>
+      {mergeable.length > 0 ? (
+        <Part title={gt`Pull requests, in merge order`}>
+          <ol className="list-decimal ps-5">
+            {mergeable.map(({ task }) => (
+              <li key={task.pullRequest!.url} className="min-w-0 break-words">
+                <a
+                  href={task.pullRequest!.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline-offset-2 hover:underline"
+                >
+                  {task.title || gt`Untitled task`}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </Part>
+      ) : null}
+      <Outcomes tasks={tasks} />
+      <Timeline tasks={tasks} />
+      <Sizes tasks={tasks} />
+      {night.usage ? <UsageThrough usage={night.usage} /> : null}
+      <Part title={gt`Tasks`}>
+        {tasks.map((entry) => (
+          <TaskDetail
+            key={`${entry.task.number}:${entry.task.title}`}
+            environmentId={environmentId}
+            {...entry}
+          />
+        ))}
+      </Part>
+    </>
   );
 }
 

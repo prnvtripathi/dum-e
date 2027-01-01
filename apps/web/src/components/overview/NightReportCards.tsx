@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProjectPathForComparison } from "@dume/client-runtime/state/projects";
 import type { EnvironmentId, ThreadId } from "@dume/contracts/baseSchemas";
-import type { NightReport, NightReportDecision, NightReportTask } from "@dume/contracts/workflow";
+import type {
+  NightReport,
+  NightReportDecision,
+  NightReportEarlier,
+  NightReportTask,
+} from "@dume/contracts/workflow";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, type ReactNode } from "react";
@@ -13,7 +18,7 @@ import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ReportDialog, StartDialog } from "./NightReportDetail";
+import { EarlierNight, ReportDialog, StartDialog } from "./NightReportDetail";
 
 const LINK =
   "rounded-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -69,21 +74,48 @@ function NightReportQuery({
   const night = query.data?.night;
   if (!night) return null;
   // A night that never stored its project cannot be told apart, so it is shown under each.
-  if (
-    projectPath !== undefined &&
-    night.projectPath !== undefined &&
-    normalizeProjectPathForComparison(night.projectPath) !==
-      normalizeProjectPathForComparison(projectPath)
-  ) {
-    return null;
-  }
+  const belongs = (ran: { readonly projectPath?: string }) =>
+    projectPath === undefined ||
+    ran.projectPath === undefined ||
+    normalizeProjectPathForComparison(ran.projectPath) ===
+      normalizeProjectPathForComparison(projectPath);
+  const earlier = night.earlier?.filter(belongs) ?? [];
   return (
-    <NightCard
-      environmentId={environmentId}
-      night={night}
-      machine={machine}
-      onAnswered={query.refresh}
-    />
+    <>
+      {belongs(night) ? (
+        <NightCard
+          environmentId={environmentId}
+          night={night}
+          machine={machine}
+          onAnswered={query.refresh}
+        />
+      ) : null}
+      {earlier.length > 0 ? (
+        <EarlierNights environmentId={environmentId} nights={earlier} machine={machine} />
+      ) : null}
+    </>
+  );
+}
+
+function EarlierNights(props: {
+  environmentId: EnvironmentId;
+  nights: ReadonlyArray<NightReportEarlier>;
+  machine: string | undefined;
+}) {
+  return (
+    <section className="flex min-w-0 flex-col gap-1 px-3 text-sm">
+      <h2 className="font-medium text-xs">
+        <T>Earlier nights</T>
+        {props.machine ? <span className="text-muted-foreground"> · {props.machine}</span> : null}
+      </h2>
+      <ul className="flex min-w-0 flex-col gap-1 text-muted-foreground">
+        {props.nights.map((night) => (
+          <li key={night.runId} className="min-w-0">
+            <EarlierNight environmentId={props.environmentId} night={night} />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

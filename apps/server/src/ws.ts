@@ -3896,8 +3896,8 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
-          [WS_METHODS.workflowsNightReport]: (_input) =>
-            NightReport.latest().pipe(
+          [WS_METHODS.workflowsNightReport]: ({ runId }) =>
+            NightReport.latest(runId).pipe(
               Effect.map((night) => ({ night })),
               Effect.provideService(Workflows.Workflows, workflows),
               Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
