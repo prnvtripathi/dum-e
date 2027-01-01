@@ -641,7 +641,7 @@ it.live("a test task reports what it found, changes nothing, and is reviewed for
       ["full", "thin"].map((title) => task(title, { kind: "test", checks: [] })),
       script,
     );
-    assert.deepStrictEqual(statuses(result), ["tested", "parked"]);
+    assert.deepStrictEqual(statuses(result), ["tested", "parked"], JSON.stringify(result.tasks));
     assert.include(result.tasks[1]!.reason, "never tried");
     // What was found stays, also when the coverage did not pass, and no ref was made for it.
     assert.deepStrictEqual(
