@@ -13,7 +13,7 @@ Configure the default for new threads in **Settings → Threads → New threads 
 
 Permission modes never stop an agent from asking clarifying questions. Subagent approval requests appear in the parent conversation with the subagent's name so you can approve without switching threads.
 
-While a Claude or Codex thread is planning, the agent must ask before it changes a file, even in **Full access**. Tools from MCP servers are not held back.
+While a Claude or Codex thread is planning, the agent must ask before it changes a file, even in **Full access**. Tools from MCP servers are not held back. Commands that your own Codex rules allow still run without asking while planning.
 
 ## Remembering Dum-E tool approvals
 
