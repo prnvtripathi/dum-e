@@ -89,13 +89,15 @@ A message saying that a thread finished, failed, paused or needs you has buttons
 that thread instructions. A reply more than 5 minutes old is shown back to you and sent only when you tap **Send**.
 Replying to a question still answers it.
 
-- **Stop** while it is working, like Stop in the app. Messages already queued wait.
+- **Stop the agent** while it is working, like Stop in the app. Messages already queued wait.
 - **Resume** when a run limit or quota paused it.
 - **Open pull request** when it has changes in its own worktree. The bot shows the repository, branch, base and title
   first, because publishing can make them public. Nothing is published before you tap **Open**.
 
+While a thread waits for a permission or an answer, **Stop the agent** is the only one of these.
+
 These need **Allow commands from Telegram** and a project that is still allowed. A thread with Full access takes only
-**Stop**, and nothing sent from the phone raises a thread's mode. No pull request is opened from the default branch,
+**Stop the agent**, and nothing sent from the phone raises a thread's mode. No pull request is opened from the default branch,
 when the repository has a remote for another repository (such as a fork's upstream) or push hooks, or when the secret
 scan finds something.
 

@@ -784,6 +784,27 @@ it.live("sends each request of an allowed project once, and nothing of any other
   ),
 );
 
+it.live("offers only Stop beside a request that must be answered in the app", () =>
+  run(
+    Effect.gen(function* () {
+      const { fake, service, world } = yield* alerting;
+      world.states.set(command.threadId, { ...idle, running: true, waiting: true });
+      world.changed.add(command.threadId);
+      world.requests.set("r1", { ...command, command: undefined, pushesWithHooks: true });
+      yield* service.look;
+      const sent = fake.sent.at(-1)!;
+      assert.equal(
+        sent.text,
+        "shop · Fix the cart\nAn agent asks to push a branch and run the repository's hooks. Answer this in the app.",
+      );
+      assert.deepEqual(
+        sent.buttons.map((button) => button.text),
+        ["Stop the agent"],
+      );
+    }),
+  ),
+);
+
 it.live("allows a command once, however often it is tapped, and logs it as Telegram", () =>
   run(
     Effect.gen(function* () {
@@ -1277,7 +1298,7 @@ it.live("sends instructions and stops a thread from its message, and asks before
       const finished = yield* told(context);
       assert.deepEqual(
         finished.buttons.map((button) => button.text),
-        ["Stop"],
+        ["Stop the agent"],
       );
       yield* deliver(context, () => fake.reply(STRANGER, finished.messageId, "delete it all"));
       assert.lengthOf(world.done, 0);
@@ -1311,7 +1332,7 @@ it.live("takes nothing but Stop for a Full access thread, or anything for one no
       const failed = yield* told(context);
       assert.deepEqual(
         failed.buttons.map((button) => button.text),
-        ["Stop"],
+        ["Stop the agent"],
       );
       assert.include((yield* replyTo(context, failed, "go on")).text, "Full access");
       world.states.set(threadId, { ...idle, projectId: "p2", running: true });
