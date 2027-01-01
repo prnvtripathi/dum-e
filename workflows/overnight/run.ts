@@ -157,6 +157,17 @@ const abortedWithin = (signal: AbortSignal | undefined, ms: number) =>
     signal?.addEventListener("abort", done, { once: true });
   });
 
+/** Makes every folder in `folder` removable, as Go leaves its module cache read-only. */
+function makeWritable(folder: string) {
+  // A link is not a folder here, so nothing outside is touched.
+  const stat = NodeFS.lstatSync(folder, { throwIfNoEntry: false });
+  if (!stat?.isDirectory()) return;
+  NodeFS.chmodSync(folder, stat.mode | 0o700);
+  for (const entry of NodeFS.readdirSync(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) makeWritable(NodePath.join(folder, entry.name));
+  }
+}
+
 /**
  * Runs `commands` in a clean checkout of `commit`, with a short environment, an empty home folder
  * and ports of its own. Resolves to undefined when all pass, and else says which did not. Safe to
@@ -177,8 +188,9 @@ export async function runClean(input: {
   const root = NodePath.join(privateFolder(), name);
   const tree = NodePath.join(root, "tree");
   const clear = async () => {
+    makeWritable(root);
     await git(input.repo, "worktree", "remove", "--force", "--force", tree).catch(() => {});
-    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   };
   await clear();
   try {
@@ -220,6 +232,7 @@ export async function runClean(input: {
     }
     return undefined;
   } finally {
-    await clear();
+    // What is left is cleared at the next run. It says nothing about the commit.
+    await clear().catch(() => {});
   }
 }

@@ -945,6 +945,52 @@ it.live("a check gets a bare environment and leaves no process or worktree behin
   }),
 );
 
+it.live("a check that leaves read-only folders behind keeps its verdict", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const outside = NodeFS.mkdtempSync(NodePath.join(scratch, "outside-"));
+    NodeFS.chmodSync(outside, 0o555);
+    const homeFile = NodePath.join(scratch, "read-only.home");
+    const run = (commands: ReadonlyArray<string>) =>
+      runClean({
+        repo: root,
+        commit: base,
+        key: `${root}/read-only`,
+        commands,
+        commandMs: 10_000,
+        totalMs: 60_000,
+      });
+    // As Go leaves its module cache, plus a link that leads out of the folder.
+    const cache = [
+      `printf %s "$HOME" > "${homeFile}"`,
+      'mkdir -p "$HOME/mod/sub"',
+      'touch "$HOME/mod/sub/file"',
+      `ln -s "${outside}" "$HOME/mod/out"`,
+      'chmod -R a-w "$HOME/mod"',
+    ].join(" && ");
+    assert.equal(yield* Effect.promise(() => run([cache])), undefined);
+    const home = NodeFS.readFileSync(homeFile, "utf8");
+    assert.isFalse(NodeFS.existsSync(home));
+    assert.equal(NodeFS.statSync(outside).mode & 0o777, 0o555);
+
+    // Only macOS lets a test make a file its owner cannot remove by changing modes.
+    // oxlint-disable-next-line dume/no-global-process-runtime -- the test's own platform.
+    if (process.platform !== "darwin") return;
+    const pinned = `${cache} && chflags uchg "$HOME/mod/sub/file"`;
+    assert.equal(yield* Effect.promise(() => run([pinned])), undefined);
+    // Starting over on top of what is left still fails.
+    const over = yield* Effect.promise(() =>
+      run(["true"]).then(
+        () => "ran",
+        () => "threw",
+      ),
+    );
+    NodeChildProcess.execFileSync("chflags", ["-R", "nouchg", NodePath.dirname(home)]);
+    assert.equal(over, "threw");
+    assert.equal(yield* Effect.promise(() => run(["true"])), undefined);
+  }),
+);
+
 it.live("a signal from outside is not a verdict on a check", () =>
   Effect.gen(function* () {
     const { root, base } = makeRepo("shop");
