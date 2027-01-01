@@ -1,8 +1,5 @@
 import { CommandId, ThreadId } from "@dume/contracts/baseSchemas";
-import {
-  isOrchestrationV2WorkActive,
-  type OrchestrationV2Run,
-} from "@dume/contracts/orchestrationV2";
+import { isOrchestrationV2WorkActive } from "@dume/contracts/orchestrationV2";
 import {
   RunStopError,
   type RunStopFailure,
@@ -31,6 +28,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { isLiveRun } from "./CommandPolicy.ts";
 import * as RunGate from "./RunGate.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -117,7 +115,7 @@ export const make = Effect.gen(function* () {
     if (records.thread.deletedAt !== null) return undefined;
     const queued = records.runs.filter((run) => run.status === "queued").length;
     const working =
-      records.runs.some(isRunningRun) ||
+      records.runs.some(isLiveRun) ||
       records.runtimeRequests.some((request) => request.status === "pending") ||
       records.subagents.some((task) => isOrchestrationV2WorkActive(task.status)) ||
       derivePendingBackgroundWork({
@@ -150,7 +148,7 @@ export const make = Effect.gen(function* () {
 
   const hasRunningRun = (threadId: ThreadId) =>
     threads.getThreadRecords(threadId, ["runs"]).pipe(
-      Effect.map(({ runs }) => runs.some(isRunningRun)),
+      Effect.map(({ runs }) => runs.some(isLiveRun)),
       Effect.orElseSucceed(() => false),
     );
 
@@ -344,8 +342,5 @@ export const make = Effect.gen(function* () {
     ),
   });
 });
-
-const isRunningRun = (run: OrchestrationV2Run): boolean =>
-  run.status === "preparing" || run.status === "starting" || run.status === "running";
 
 export const layer = Layer.effect(RunStopService, make).pipe(Layer.provide(RunGate.layer));

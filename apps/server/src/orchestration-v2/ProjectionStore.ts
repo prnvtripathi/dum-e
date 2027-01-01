@@ -3294,18 +3294,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
+    // Fields a write may omit without erasing what the row already records.
+    const keepRecordedRunFields = (payload: Statement.Fragment) =>
+      [
+        "$.delegatedCompletion",
+        "$.restartCancelledBackgroundWork",
+        "$.restartNoteRead",
+        "$.explicitQueue",
+        "$.droppedLaunches",
+      ].reduce((kept, path) => {
+        const recorded = sql`orchestration_v2_projection_runs.payload_json`;
+        // '$' always exists, so nothing is inserted when the row has no value.
+        return sql`json_insert(
+          ${kept},
+          CASE WHEN json_type(${recorded}, ${path}) IS NULL THEN '$' ELSE ${path} END,
+          ${recorded} -> ${path}
+        )`;
+      }, payload);
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -3736,19 +3741,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(
-                        keepRecordedRunField(
-                          keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                          "$.restartCancelledBackgroundWork",
-                        ),
-                        "$.restartNoteRead",
-                      ),
-                      "$.explicitQueue",
-                    ),
-                    "$.droppedLaunches",
-                  ),
+                  keepRecordedRunFields(sql`excluded.payload_json`),
                 )}
             `);
               break;

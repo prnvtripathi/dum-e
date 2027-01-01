@@ -7523,6 +7523,18 @@ it.layer(
       yield* sweep();
       assert.deepEqual(yield* thread.notices, ["Turn limit reached"]);
 
+      // Resume cannot lift the limit for an agent's message, and says why.
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const resumeRefusal = yield* orchestrator
+        .dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("limit-turns-resume"),
+          threadId: ThreadId.make("limit-turns"),
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(resumeRefusal, RunGate.RunRefusedError);
+      assert.include(resumeRefusal.message, "1 turn started without you");
+
       yield* thread.send("again");
       yield* thread.update("again", { status: "completed" });
       // The held wake follows the person's message, on the new count.

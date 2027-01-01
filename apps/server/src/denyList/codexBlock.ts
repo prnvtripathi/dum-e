@@ -2,12 +2,11 @@
 // which carries the hook's reason but not the call. Loaded by the hook process: no server modules.
 import type { DenyListGroup } from "@dume/contracts/denyList";
 
-import { type DenyListAction, denyListMessage, GROUP_NAMES } from "./matcher.ts";
+import { DENIAL_PREFIX, type DenyListAction, denyListMessage, GROUP_NAMES } from "./matcher.ts";
 
 const CALL = "\nBlocked call: ";
 /** The line `codexHookCommand` adds after every denial. */
 const AFTER = "\nDum-E stopped this call.";
-const PREFIX = "Blocked by Dum-E's deny list (";
 
 export const codexBlockMessage = (
   verdict: Parameters<typeof denyListMessage>[0],
@@ -25,7 +24,7 @@ export function readCodexBlock(feedback: string): {
   readonly call: string;
 } {
   const group = (Object.keys(GROUP_NAMES) as Array<DenyListGroup>).find((key) =>
-    feedback.startsWith(`${PREFIX}${GROUP_NAMES[key]})`),
+    feedback.startsWith(`${DENIAL_PREFIX} (${GROUP_NAMES[key]})`),
   );
   const start = feedback.indexOf(CALL);
   const end = feedback.lastIndexOf(AFTER);

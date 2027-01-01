@@ -4,6 +4,7 @@
  * cannot reach an error, a log or a message.
  */
 import type { GitPushSecretMatch, GitPushSecretScan } from "@dume/contracts/git";
+import { unquoteGitPatchPath } from "@dume/shared/gitPatchPath";
 import { findSecrets } from "@dume/shared/secretPatterns";
 import * as Effect from "effect/Effect";
 import type * as PlatformError from "effect/PlatformError";
@@ -31,10 +32,12 @@ export class PushScanFailed extends Schema.TaggedError<PushScanFailed>()("PushSc
   }
 }
 
-export type PushScanResult =
+type PushScanResult =
   | {
       readonly _tag: "push";
       readonly args: ReadonlyArray<string>;
+      /** The config key a successful push removes, so later pushes are not read whole. */
+      readonly fullScanKey: string | null;
       /** The matches a person's approval let through. */
       readonly allowed?: GitPushSecretScan["matches"];
     }
@@ -50,33 +53,6 @@ type Spawn = (
 
 interface Match extends GitPushSecretMatch {
   readonly fullCommit: string;
-}
-
-// Git quotes a path holding a quote, a backslash or a control character, C style.
-function unquotePath(quoted: string) {
-  if (!quoted.startsWith('"')) return quoted;
-  const bytes: Array<number> = [];
-  const body = quoted.slice(1, -1);
-  const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 };
-  const encoder = new TextEncoder();
-  for (let at = 0; at < body.length;) {
-    if (body[at] !== "\\") {
-      const character = String.fromCodePoint(body.codePointAt(at)!);
-      bytes.push(...encoder.encode(character));
-      at += character.length;
-      continue;
-    }
-    const octal = /^[0-7]{3}/.exec(body.slice(at + 1))?.[0];
-    if (octal) {
-      bytes.push(Number.parseInt(octal, 8));
-      at += 4;
-    } else {
-      const escaped = body[at + 1] ?? "";
-      bytes.push(escapes[escaped] ?? escaped.charCodeAt(0));
-      at += 2;
-    }
-  }
-  return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
 /** A file can be named after a key, and a name can hold line breaks that would forge a message. */
@@ -158,7 +134,7 @@ function makeLogReader(matches: ReturnType<typeof makeMatches>) {
       // A rename or mode change alone has no `index` line to take its name.
       if (blob === undefined || (columns === 1 && fields[2] === blob)) return;
       const list = paths.get(blob) ?? [];
-      list.push(unquotePath(names.at(-1) ?? ""));
+      list.push(unquoteGitPatchPath(names.at(-1) ?? ""));
       paths.set(blob, list);
     } else if (text.startsWith("index ")) {
       const ids = /^index ([0-9a-f,]+)\.\.([0-9a-f]+)/.exec(text);
@@ -171,7 +147,7 @@ function makeLogReader(matches: ReturnType<typeof makeMatches>) {
       hidden.push({ commit, ...blobs });
     } else if (text.startsWith("+++ ") && text !== "+++ /dev/null") {
       // A path with a space in it is followed by a tab.
-      path = unquotePath(text.slice(4).replace(/\t$/, "")).slice(2);
+      path = unquoteGitPatchPath(text.slice(4).replace(/\t$/, "")).slice(2);
     }
   };
 
@@ -591,12 +567,11 @@ export const scanPush = Effect.fn("pushSecretScan.scanPush")(function* (input: {
       : destination;
   if (full === "") return yield* fail("The branch to push to could not be read.");
   const args = ["push", ...flags, "--", remote, `${sha}:${full}`];
-  const push: {
-    readonly _tag: "push";
-    readonly args: ReadonlyArray<string>;
-    readonly fullScanKey: string | null;
-    readonly allowed?: GitPushSecretScan["matches"];
-  } = { _tag: "push", args, fullScanKey: fullScan ? fullScanKey : null };
+  const push: Extract<PushScanResult, { readonly _tag: "push" }> = {
+    _tag: "push",
+    args,
+    fullScanKey: fullScan ? fullScanKey : null,
+  };
   if (matches.found.size === 0) return push;
   const found = [...matches.found.values()];
   const truncated = matches.truncated();

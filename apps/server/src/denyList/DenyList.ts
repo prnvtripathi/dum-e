@@ -31,6 +31,7 @@ import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { codexHookCommand, findCodexDenyListHook } from "./codexLaunch.ts";
+import { DENIAL_PREFIX } from "./matcher.ts";
 import { denyTextRules } from "./textRules.ts";
 
 const encodeSwitches = Schema.encodeSync(Schema.fromJsonString(DenyListSettings));
@@ -104,9 +105,6 @@ export interface DenyListSession {
   readonly unprotected: (key: string, reason: string | undefined) => Effect.Effect<void>;
 }
 
-/** What the hook writes first when it denies, and no shell or wrapper does. */
-const DENIAL = "Blocked by Dum-E's deny list";
-
 /** Whether the command denies a call it must deny whatever the switches say. */
 function selfTest(command: string, forbidden: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -118,7 +116,7 @@ function selfTest(command: string, forbidden: string): Promise<boolean> {
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", () => resolve(false));
-    child.on("close", (code) => resolve(code === 2 && stderr.includes(DENIAL)));
+    child.on("close", (code) => resolve(code === 2 && stderr.includes(DENIAL_PREFIX)));
     child.stdin.on("error", () => resolve(false));
     child.stdin.end(forbidden);
   });

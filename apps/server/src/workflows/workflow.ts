@@ -19,13 +19,10 @@ import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import { checkOptions, durationOf } from "./options.ts";
-import { Checks, unavailableChecks } from "./checks.ts";
-import { NightData, unavailableNightData } from "./nightData.ts";
-import { Projects, unavailableProjects } from "./projects.ts";
-import { Quota, unavailableQuota } from "./quota.ts";
 import {
   EngineLink,
   forStep,
+  optionalStepServices,
   type InFlight,
   type InStep,
   KeyValues,
@@ -1127,16 +1124,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const forge = plainForge(
         Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
       );
-      const quota = Option.getOrElse(yield* Effect.serviceOption(Quota), () => unavailableQuota);
-      const checks = Option.getOrElse(yield* Effect.serviceOption(Checks), () => unavailableChecks);
-      const nightData = Option.getOrElse(
-        yield* Effect.serviceOption(NightData),
-        () => unavailableNightData,
-      );
-      const projects = Option.getOrElse(
-        yield* Effect.serviceOption(Projects),
-        () => unavailableProjects,
-      );
+      const optional = yield* optionalStepServices;
       yield* Activity.make({
         name: "run/begin",
         execute: store
@@ -1216,19 +1204,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) =>
-              forStep(
-                store,
-                keyValues,
-                link,
-                forge,
-                quota,
-                checks,
-                nightData,
-                projects,
-                runId,
-                name,
-              ),
+            forStep: (name) => forStep(store, keyValues, link, forge, optional, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);

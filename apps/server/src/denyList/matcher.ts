@@ -39,9 +39,12 @@ export const GROUP_NAMES: Record<DenyListGroup, string> = {
   "agent-rules": "editing agent rules or hooks",
 };
 
+/** How every denial starts, which is how a block is told apart from other output. */
+export const DENIAL_PREFIX = "Blocked by Dum-E's deny list";
+
 /** What a blocked agent is told. */
 export const denyListMessage = (verdict: Extract<DenyListVerdict, { allowed: false }>) =>
-  `Blocked by Dum-E's deny list (${GROUP_NAMES[verdict.group]}): ${verdict.reason} ` +
+  `${DENIAL_PREFIX} (${GROUP_NAMES[verdict.group]}): ${verdict.reason} ` +
   "The user can turn this group off in Dum-E's Settings. Do not work around this block; " +
   "if the task needs this action, ask the user.";
 /** Nested `sh -c` scripts deeper than this are not read. */
