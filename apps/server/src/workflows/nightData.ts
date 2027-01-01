@@ -4,7 +4,6 @@ import * as NodeOS from "node:os";
 
 import { type ModelSelection } from "@dume/contracts/modelSelection";
 import { ProviderInstanceId } from "@dume/contracts/providerInstance";
-import { TurnTokenUsage } from "@dume/contracts/providerRuntime";
 import { findSecrets } from "@dume/shared/secretPatterns";
 import { graphemePrefix } from "@dume/shared/graphemes";
 import * as Context from "effect/Context";
@@ -15,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectNotes from "../project/ProjectNotes.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { readTurns, sumTurns } from "../usage/turnCost.ts";
 import { checkOptions } from "./options.ts";
 
 export const WRITTEN_LENGTH = 400;
@@ -67,48 +67,17 @@ export const unavailableNightData = NightData.of({
   }),
 });
 
-const decodeTurn = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      model: Schema.optional(Schema.String),
-      turnTokenUsage: Schema.optional(TurnTokenUsage),
-    }),
-  ),
-);
-
-const encodeThreadIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-
-/** The sum by model of what these turns reported. A missing number is not counted as zero use. */
-export const sumTurns = (payloads: ReadonlyArray<string>): UsedTokens => {
-  const models = new Map<string, UsedTokens["models"][number]>();
-  let atLeast = false;
-  for (const payload of payloads) {
-    const turn = Option.getOrUndefined(decodeTurn(payload));
-    const usage = turn?.turnTokenUsage;
-    if (usage?.localCommand === true) continue;
-    if (
-      usage?.usageStatus !== "complete" ||
-      (usage.hasSubagents && usage.otherUsage === undefined)
-    ) {
-      atLeast = true;
-    }
-    if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) continue;
-    const model = turn?.model ?? usage.models?.[0] ?? "unknown model";
-    const sum = models.get(model);
-    models.set(model, {
-      model,
-      inputTokens:
-        (sum?.inputTokens ?? 0) + (usage.inputTokens ?? 0) + (usage.otherUsage?.inputTokens ?? 0),
-      cachedInputTokens: (sum?.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0),
-      outputTokens:
-        (sum?.outputTokens ?? 0) +
-        (usage.outputTokens ?? 0) +
-        (usage.otherUsage?.outputTokens ?? 0),
-    });
-  }
+/** The night's view of the shared sum. Saved results keep this shape. */
+export const usedTokens = (payloads: ReadonlyArray<string>): UsedTokens => {
+  const sum = sumTurns(payloads);
   return {
-    atLeast,
-    models: [...models.values()].toSorted((left, right) => right.inputTokens - left.inputTokens),
+    atLeast: sum.missingUsage || sum.stillRunning || sum.uncountedSubagents,
+    models: sum.models.map((model) => ({
+      model: model.model ?? "unknown model",
+      inputTokens: model.inputTokens,
+      cachedInputTokens: model.cachedInputTokens,
+      outputTokens: model.outputTokens,
+    })),
   };
 };
 
@@ -127,12 +96,11 @@ export const make = Effect.gen(function* () {
   const writer = yield* TextGeneration.TextGeneration;
 
   const used = Effect.fn("NightData.used")(function* (threadIds: ReadonlyArray<string>) {
-    const rows = yield* sql<{ readonly threadId: string; readonly payload: string }>`
-      SELECT thread_id AS "threadId", payload_json AS payload
-      FROM orchestration_v2_projection_provider_turns
-      WHERE thread_id IN (SELECT value FROM json_each(${encodeThreadIds(threadIds)}))
-    `.pipe(Effect.orDie);
-    const sum = sumTurns(rows.map((row) => row.payload));
+    const rows = yield* readTurns(threadIds).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.orDie,
+    );
+    const sum = usedTokens(rows.map((row) => row.payload));
     // A thread that ran and has no turn stored is use nobody counted.
     const seen = new Set(rows.map((row) => row.threadId));
     return { ...sum, atLeast: sum.atLeast || threadIds.some((id) => !seen.has(id)) };
