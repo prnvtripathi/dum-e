@@ -151,6 +151,9 @@ function NightCard(props: {
       <Group title={gt`Failed`} count={night.failed.length}>
         {rows(night.failed)}
       </Group>
+      <Group title={gt`Tested`} count={night.tested?.length ?? 0}>
+        {rows(night.tested ?? [])}
+      </Group>
       <Group title={gt`Did not run`} count={night.didNotRun.length}>
         {rows(night.didNotRun)}
       </Group>
@@ -166,6 +169,7 @@ function NightCard(props: {
         />
       ) : null}
       {night.ready.length + night.failed.length + night.didNotRun.length > 0 ||
+      night.tested !== undefined ||
       night.needsDecision.some((decision) => decision.task !== undefined) ? (
         <ReportDialog environmentId={environmentId} night={night} />
       ) : null}
@@ -370,6 +374,7 @@ function TaskRow(props: {
       : null,
     props.reviewFirst && (findings > 0 || rounds > 0) ? gt`review first` : null,
     findings > 0 ? gt`open findings: ${findings}` : null,
+    task.tests ? gt`bugs found: ${task.tests.filter((test) => !test.ok).length}` : null,
     rounds > 0 ? gt`fix rounds: ${rounds}` : null,
   ].filter(Boolean);
   const title = task.title || gt`Untitled task`;

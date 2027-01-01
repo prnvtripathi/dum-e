@@ -189,7 +189,9 @@ export function mergeLimits<L extends Limits>(
 }
 
 /** The input's setup wins, and the project's checks are added to every task's. */
-export function mergeCommands<T extends { readonly checks: ReadonlyArray<string> }>(
+export function mergeCommands<
+  T extends { readonly checks: ReadonlyArray<string>; readonly kind?: "test" | undefined },
+>(
   project: ProjectSettings,
   input: { readonly setup?: ReadonlyArray<string> | undefined; readonly tasks: ReadonlyArray<T> },
 ) {
@@ -199,10 +201,12 @@ export function mergeCommands<T extends { readonly checks: ReadonlyArray<string>
     tasks:
       added.length === 0
         ? input.tasks
-        : input.tasks.map((task) => ({
-            ...task,
-            checks: [...new Set([...task.checks, ...added])],
-          })),
+        : // A test task changes nothing, so the project's checks have nothing to say about it.
+          input.tasks.map((task) =>
+            task.kind === "test"
+              ? task
+              : { ...task, checks: [...new Set([...task.checks, ...added])] },
+          ),
   };
 }
 

@@ -93,6 +93,18 @@ function proofOf(value: unknown): NightReportTask["proof"] {
   return { threadId, files, ...(note === undefined ? {} : { note }) };
 }
 
+const testsOf = (value: unknown): NightReportTask["tests"] => {
+  const items = (list(value) ?? []).slice(0, LISTED).flatMap((value) => {
+    const item = fields(value);
+    const what = line(item?.what);
+    const detail = line(item?.detail);
+    return what === undefined || typeof item?.ok !== "boolean"
+      ? []
+      : [{ what, ok: item.ok, ...(detail === undefined ? {} : { detail }) }];
+  });
+  return items.length === 0 ? undefined : items;
+};
+
 const timeOf = (value: unknown) => {
   const of = fields(value);
   const from = count(of?.from);
@@ -129,6 +141,7 @@ const task = (input: {
   readonly checks?: NightReportTask["checks"];
   readonly findings?: NightReportTask["findings"];
   readonly proof?: NightReportTask["proof"];
+  readonly tests?: NightReportTask["tests"];
   readonly time?: NightReportTask["time"];
 }): NightReportTask => {
   const threadId = string(input.threadId);
@@ -144,6 +157,7 @@ const task = (input: {
     ...(input.checks === undefined ? {} : { checks: input.checks }),
     ...(input.findings === undefined ? {} : { findings: input.findings }),
     ...(input.proof === undefined ? {} : { proof: input.proof }),
+    ...(input.tests === undefined ? {} : { tests: input.tests }),
     ...(input.time === undefined ? {} : { time: input.time }),
   };
 };
@@ -205,6 +219,7 @@ const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>
     ...grouped.decisions.map((decision) => decision.task),
     ...grouped.ready,
     ...grouped.failed,
+    ...grouped.tested,
     ...grouped.didNotRun,
     ...grouped.unknown,
   ].flatMap((task) => (task?.threadId === undefined ? [] : [task.threadId]));
@@ -223,6 +238,7 @@ const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>
     ),
     ready: grouped.ready.map(noted),
     failed: grouped.failed.map(noted),
+    tested: grouped.tested.map(noted),
     didNotRun: grouped.didNotRun.map(noted),
     unknown: grouped.unknown.map(noted),
   };
@@ -244,6 +260,7 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
   const decisions: Array<NightReportDecision> = [];
   const ready: Array<NightReportTask> = [];
   const failed: Array<NightReportTask> = [];
+  const tested: Array<NightReportTask> = [];
   const didNotRun: Array<NightReportTask> = [];
   const unknown: Array<NightReportTask> = [];
   for (const [index, value] of outcomes.slice(0, LISTED).entries()) {
@@ -262,6 +279,7 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
         return problem === undefined || file === undefined ? problem : `${file}: ${problem}`;
       }),
       proof: proofOf(outcome.proof),
+      tests: testsOf(outcome.tests),
       time: timeOf(outcome.time),
       threadId: outcome.threadId,
       rounds: count(outcome.rounds),
@@ -285,10 +303,11 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
     if (status === "combined" && about.pullRequest?.ci !== "failing") ready.push(entry);
     else if (status === "combined") failed.push(entry);
     else if (status === "parked") failed.push(entry);
+    else if (status === "tested") tested.push(entry);
     else if (status === "skipped" || status === "not_run") didNotRun.push(entry);
     else unknown.push(entry);
   }
-  return { decisions, ready: ready.toSorted(reviewFirst), failed, didNotRun, unknown };
+  return { decisions, ready: ready.toSorted(reviewFirst), failed, tested, didNotRun, unknown };
 }
 
 /**
@@ -505,6 +524,7 @@ const read = Effect.fnUntraced(function* () {
     needsDecision: [...decisions, ...grouped.decisions],
     ready: grouped.ready,
     failed: grouped.failed,
+    ...(grouped.tested.length === 0 ? {} : { tested: grouped.tested }),
     didNotRun: grouped.didNotRun,
     unknown: grouped.unknown,
   };

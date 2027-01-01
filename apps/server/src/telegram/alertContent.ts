@@ -187,6 +187,7 @@ export const renderMorning = (
   projectTitle: string,
   quota: ReadonlyArray<string>,
 ) => {
+  const tested = report.tested ?? [];
   const tasks = [...report.ready, ...report.failed, ...report.didNotRun, ...report.unknown];
   const files = tasks.reduce((sum, task) => sum + (task.size?.files ?? 0), 0);
   const asking = report.needsDecision.flatMap((decision) =>
@@ -201,6 +202,15 @@ export const renderMorning = (
     ...taskLines("Ready to review", report.ready),
     ...taskLines("Waiting for your decision", asking),
     ...taskLines("Failed", report.failed),
+    ...(tested.length === 0
+      ? []
+      : [
+          `Tested: ${tested.length}`,
+          ...tested.map((task) => {
+            const bugs = task.tests?.filter((test) => !test.ok).length ?? 0;
+            return `- ${oneLine(task.title) || "A task"} (bugs found: ${bugs})`;
+          }),
+        ]),
     ...taskLines("Did not run", report.didNotRun),
     ...(report.written === undefined ? [] : [plain(report.written)]),
   ].join("\n");

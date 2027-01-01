@@ -24,13 +24,14 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 interface Entry {
   readonly task: NightReportTask;
-  readonly outcome: "ready" | "decision" | "failed" | "skipped" | "unknown";
+  readonly outcome: "ready" | "tested" | "decision" | "failed" | "skipped" | "unknown";
 }
 
 /** Every task of the night, in its own order. */
 const entries = (night: NightReport): ReadonlyArray<Entry> =>
   [
     ...night.ready.map((task) => ({ task, outcome: "ready" as const })),
+    ...(night.tested ?? []).map((task) => ({ task, outcome: "tested" as const })),
     ...night.needsDecision.flatMap(({ task }) =>
       task === undefined ? [] : [{ task, outcome: "decision" as const }],
     ),
@@ -41,6 +42,7 @@ const entries = (night: NightReport): ReadonlyArray<Entry> =>
 
 const FILL: Record<Entry["outcome"], string> = {
   ready: "bg-success",
+  tested: "bg-primary",
   decision: "bg-warning",
   failed: "bg-destructive",
   skipped: "bg-muted-foreground",
@@ -51,6 +53,7 @@ function useOutcomeNames(): Record<Entry["outcome"], string> {
   const gt = useGT();
   return {
     ready: gt`Ready`,
+    tested: gt`Tested`,
     decision: gt`Needs a decision`,
     failed: gt`Failed`,
     skipped: gt`Did not run`,
@@ -302,6 +305,16 @@ function TaskDetail({
         </p>
       ) : null}
       <Lines title={gt`Checks`} lines={task.checks} />
+      <Lines
+        title={gt`Bugs found`}
+        lines={task.tests
+          ?.filter((test) => !test.ok)
+          .map((test) => (test.detail ? `${test.what}: ${test.detail}` : test.what))}
+      />
+      <Lines
+        title={gt`Worked`}
+        lines={task.tests?.filter((test) => test.ok).map((test) => test.what)}
+      />
       <Lines title={gt`Review findings`} lines={task.findings} />
       {task.proof ? (
         <div className="flex min-w-0 flex-col gap-2">
@@ -327,7 +340,7 @@ function TaskDetail({
 }
 
 function Lines({ title, lines }: { title: string; lines: ReadonlyArray<string> | undefined }) {
-  if (lines === undefined) return null;
+  if (lines === undefined || lines.length === 0) return null;
   return (
     <div className="text-xs">
       <p className="text-muted-foreground">{title}</p>
