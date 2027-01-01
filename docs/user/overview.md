@@ -3,6 +3,7 @@
 The Overview page lists what your threads need from you and what your agents have been doing, across all connected environments.
 
 - **Open it**: Click **Overview** in the sidebar, run **Open overview** from the command palette, or press `mod+alt+o` outside terminals.
+- **Prices**: **Last 30 days, at API prices** shows what each project [was worth](./usage.md#see-what-one-thread-is-worth).
 - **Next thread**: Press `mod+shift+y`, or run **Go to next thread that needs you**, to step through waiting threads and then unread finished ones. With none left it opens the Overview.
 
 ## Sections

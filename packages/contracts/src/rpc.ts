@@ -434,6 +434,7 @@ import {
   UsageReadError,
   UsageSummary,
   UsageSummaryInput,
+  ProjectCosts,
   ThreadCostInput,
   TurnCost,
 } from "./usage.ts";
@@ -674,6 +675,7 @@ export const WS_METHODS = {
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
   serverGetThreadCost: "server.getThreadCost",
+  serverGetProjectCosts: "server.getProjectCosts",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -1321,6 +1323,12 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
 const WsServerGetThreadCostRpc = Rpc.make(WS_METHODS.serverGetThreadCost, {
   payload: ThreadCostInput,
   success: TurnCost,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetProjectCostsRpc = Rpc.make(WS_METHODS.serverGetProjectCosts, {
+  payload: Schema.Struct({}),
+  success: ProjectCosts,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
 });
 
@@ -2792,6 +2800,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerGetUsageSummaryRpc,
   WsServerGetThreadCostRpc,
+  WsServerGetProjectCostsRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
