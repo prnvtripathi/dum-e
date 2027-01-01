@@ -573,8 +573,9 @@ it.live("stops once for one /stop, whether the server ended before or after savi
 it.live("disconnects with Telegram down, and ends a command already waiting", () =>
   run(
     Effect.gen(function* () {
-      const context = yield* paired;
+      const context = yield* alerting;
       const { fake, calls, sql, service } = context;
+      yield* service.updateSettings({ alertLevel: "everything" });
       calls.gate = yield* Deferred.make<void>();
       calls.entered = yield* Deferred.make<void>();
       fake.message(ME, "/stop");
@@ -587,6 +588,8 @@ it.live("disconnects with Telegram down, and ends a command already waiting", ()
       assert.equal(calls.stops, 0);
       assert.deepEqual(yield* sql`SELECT * FROM telegram_buttons`, []);
       assert.deepEqual(yield* sql`SELECT * FROM telegram_updates`, []);
+      assert.deepEqual(state.settings?.allowedProjectIds, []);
+      assert.equal(state.settings?.alertLevel, "balanced");
       const secrets = yield* ServerSecretStore.ServerSecretStore;
       assert.equal((yield* secrets.get("telegram-bot-token"))._tag, "None");
     }),
@@ -596,7 +599,7 @@ it.live("disconnects with Telegram down, and ends a command already waiting", ()
 it.live("pauses on a conflict until Reconnect, and obeys retry_after", () =>
   run(
     Effect.gen(function* () {
-      const context = yield* paired;
+      const context = yield* alerting;
       const { fake, service } = context;
       fake.fault("getUpdates", { kind: "refuse", code: 409 }, 1);
       fake.message(ME, "/status");
@@ -605,7 +608,9 @@ it.live("pauses on a conflict until Reconnect, and obeys retry_after", () =>
       fake.fault("sendMessage", { kind: "refuse", code: 429, retryAfter: 1 }, 1);
       fake.message(ME, "/status");
       const began = yield* Clock.currentTimeMillis;
-      yield* service.reconnect;
+      assert.deepEqual((yield* service.reconnect).settings?.allowedProjectIds, [
+        ProjectId.make("p1"),
+      ]);
       yield* wait(() => fake.nextSent(3));
       assert.isAtLeast((yield* Clock.currentTimeMillis) - began, 900);
     }),

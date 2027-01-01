@@ -110,6 +110,6 @@ of common shapes. It cannot recognise a plain password, and a quoted line of cod
 ## Disconnect
 
 Press **Disconnect**, or run `dume telegram disconnect`. It works even when Telegram is unreachable, ends every button
-and deletes the token. Running threads go on. If the token may have leaked, also replace it in BotFather.
+and deletes the token, your alert settings and the list of allowed projects. Running threads go on. If the token may have leaked, also replace it in BotFather.
 
 If the page says another program uses the bot, stop that program and press **Reconnect**.

@@ -16,6 +16,7 @@ import type {
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
+import { ensureLocalApi } from "../../localApi";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -90,6 +91,13 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
   };
   const target = { environmentId, input: {} };
   const state = query.data;
+  const askDisconnect = async () => {
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      gt`Disconnect Telegram? This also clears your alert settings and allowed projects.`,
+      { variant: "destructive" },
+    );
+    if (confirmed) await run(() => disconnect(target));
+  };
 
   return (
     <>
@@ -140,7 +148,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
             onConfirm={(userId) => void run(() => confirm({ environmentId, input: { userId } }))}
             onCancelPairing={() => void run(() => cancelPairing(target))}
             onReconnect={() => void run(() => reconnect(target))}
-            onDisconnect={() => void run(() => disconnect(target))}
+            onDisconnect={() => void askDisconnect()}
           />
         )}
         {error === null ? null : (

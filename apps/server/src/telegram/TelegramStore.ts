@@ -1,4 +1,4 @@
-// The saved connection, what was sent under it, and the settings. Disconnect keeps the settings.
+// The saved connection, what was sent under it, and the settings. Disconnect clears them all.
 import { ModelSelection } from "@dume/contracts/modelSelection";
 import type { RuntimeMode } from "@dume/contracts/providerPolicy";
 import { TelegramSettings } from "@dume/contracts/telegram";
@@ -306,6 +306,7 @@ export const forgetConnection = Effect.gen(function* () {
       Effect.andThen(sql`DELETE FROM telegram_alerts`),
       Effect.andThen(sql`DELETE FROM telegram_starts`),
       Effect.andThen(sql`DELETE FROM telegram_updates`),
+      Effect.andThen(sql`DELETE FROM telegram_settings`),
     ),
   );
   yield* secrets.remove(TELEGRAM_TOKEN_SECRET);
