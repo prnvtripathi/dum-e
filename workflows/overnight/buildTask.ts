@@ -4,36 +4,25 @@
 import { type MainAt } from "./combine.ts";
 import { commitOf, descendsFrom, worktreeOf } from "./git.ts";
 import { agentCheck, keyIn, promised } from "./guards.ts";
-import {
-  buildBrief,
-  cut,
-  describeFindings,
-  FIX_ROUNDS,
-  fixBrief,
-  judgeBrief,
-  proofBrief,
-  reviewBrief,
-} from "./prompts.ts";
-import { judgeProof } from "./proof.ts";
+import { buildBrief, cut, describeFindings, FIX_ROUNDS, fixBrief, reviewBrief } from "./prompts.ts";
 import { protectedChanges } from "./protected.ts";
+import { proveTask } from "./proof.ts";
 import { judgeReview, uncommitted } from "./review.ts";
 import { runClean } from "./run.ts";
-import { GO_ON, look, turnFor } from "./turns.ts";
+import { judgedTurn, look, turnFor } from "./turns.ts";
 import {
   branchOf,
   Built,
-  Captured,
   Checked,
   MINUTE,
   type NightOf,
   Proof,
-  Proved,
   type Resume,
   Review,
   Reviewed,
 } from "./types.ts";
 
-const { step, agent, secrets } = Dume;
+const { step, secrets } = Dume;
 
 /** The agent's word counts for nothing: the commit is read from Git and checked from scratch. */
 export const check = (
@@ -176,13 +165,11 @@ export const runTask = Effect.fnUntraced(function* (
     read,
   });
   const stopped = () => parked(`The night stopped: ${moved}`, `The night stopped: ${moved}`);
-  /** What one turn may take: of the turn's limit, the task's time and the night's. */
-  const turnMs = (now: number) =>
-    Math.min(limits.turnMinutes * MINUTE, limits.taskMinutes * MINUTE - spent, nightEnd - now);
-  const outOfTime = `The task's ${limits.taskMinutes} minutes were used up.`;
 
   for (;;) {
     const suffix = rounds === 0 ? `${number}` : `${number}-${rounds}`;
+    // Not a `judgedTurn`: `check` judges it, and confirms the deny list before any output of the
+    // checks goes back to the builder.
     const building = yield* turnFor({
       night,
       who: night.builder,
@@ -190,52 +177,39 @@ export const runTask = Effect.fnUntraced(function* (
       gate: `gate-${suffix}`,
       name: rounds === 0 ? `build-${number}` : `fix-${suffix}`,
       nightEnd,
-      turnMs: (now, earlier) => turnMs(now) - earlier,
-      thread,
-      ask: (name, continued, timeout) =>
-        agent.try(name, {
-          returns: Built,
-          timeout,
-          deadline: nightEnd,
-          limitWaits: 0,
-          ...(continued === undefined
-            ? {
-                brief: buildBrief(night.setup, task, night),
-                model: night.builder,
-                project,
-                title: `Overnight ${number}: ${task.title}`,
-                workspace: { type: "worktree" as const, baseRef: from, branch },
-                runtimeMode: "auto" as const,
-              }
-            : // A thread that has this round's feedback only stopped for a usage limit.
-              { brief: name.includes("-after-") ? GO_ON : feedback!, thread: continued }),
-        }),
+      spent,
+      answers: Built,
+      brief: thread === undefined ? buildBrief(night.setup, task, night) : feedback!,
+      in:
+        thread === undefined
+          ? { title: `Overnight ${number}: ${task.title}`, branch, baseRef: from }
+          : { thread },
     });
     spent += building.earlier;
     thread = building.thread;
     if (thread !== undefined) threads.add(thread.threadId);
-    if (building.over !== undefined) {
+    if (!("answer" in building)) {
+      const { reason, over } = building;
+      if (over === undefined) return parked(reason);
       return thread === undefined
         ? {
             threads,
             state: undefined,
-            outcome: { ...about, status: "not_run" as const, reason: building.over },
-            over: building.over,
+            outcome: { ...about, status: "not_run" as const, reason },
+            over,
             moved,
             read,
           }
-        : parked(`${building.over} ${sentBack}`.trim(), building.over);
+        : parked(`${reason} ${sentBack}`.trim(), over);
     }
-    if (building.parked !== undefined) return parked(building.parked);
-    if (building.timedOut) return parked(outOfTime);
-    const built = building.answer!;
+    const built = building.answer;
     const turned = yield* step(
       `built-${suffix}`,
       { returns: Schema.Number },
       Effect.sync(() => Date.now()),
     );
-    spent += Math.max(0, turned - building.now!);
-    began ??= building.now!;
+    spent += Math.max(0, turned - building.now);
+    began ??= building.now;
     ended = turned;
     ({ moved, read } = yield* look(night, `main-${suffix}`, found));
     if (moved !== undefined) return stopped();
@@ -280,185 +254,66 @@ export const runTask = Effect.fnUntraced(function* (
     const turn = `${number}-${rounds}`;
     // A branch of its own, so nothing it commits lands on the task's.
     const reading = `overnight-review/${night.date}-${turn}-${run.id.slice(0, 8)}`;
-    const reviewing = yield* turnFor({
+    const reviewing = yield* judgedTurn({
       night,
       who: night.reviewer,
       task: number,
       gate: `review-gate-${turn}`,
       name: `review-${turn}`,
+      judgeName: `reviewed-${turn}`,
       nightEnd,
+      spent,
       and: uncommitted(project, branch),
-      turnMs: (now, earlier) => turnMs(now) - earlier,
-      thread: undefined,
-      ask: (name, continued, timeout) =>
-        agent.try(name, {
-          returns: Review,
-          timeout,
-          deadline: nightEnd,
-          limitWaits: 0,
-          ...(continued === undefined
-            ? {
-                brief: reviewBrief(task, from, commit),
-                model: night.reviewer,
-                project,
-                title: `Overnight ${number} review: ${task.title}`,
-                workspace: { type: "worktree" as const, baseRef: commit, branch: reading },
-                runtimeMode: "auto" as const,
-              }
-            : { brief: GO_ON, thread: continued }),
-        }),
-    });
-    spent += reviewing.earlier;
-    if (reviewing.thread !== undefined) threads.add(reviewing.thread.threadId);
-    if (reviewing.over !== undefined) {
-      return parked(`No review. ${reviewing.over}`, reviewing.over);
-    }
-    if (reviewing.parked !== undefined) return parked(`No review. ${reviewing.parked}`);
-    if (reviewing.timedOut) return parked(`No review. ${outOfTime}`);
-    const review = reviewing.answer!;
-    const judged = yield* step.try(
-      `reviewed-${turn}`,
-      { returns: Reviewed },
-      Effect.gen(function* () {
-        const cwd = yield* promised(() => worktreeOf(project, reading));
-        return yield* judgeReview(night, {
+      answers: Review,
+      brief: reviewBrief(task, from, commit),
+      in: { title: `Overnight ${number} review: ${task.title}`, branch: reading, baseRef: commit },
+      returns: Reviewed,
+      judge: ({ answer, failed, dirt }) =>
+        judgeReview(night, {
           key: `${run.id}/reviewed-${turn}`,
           number,
           commit,
-          dirt: reviewing.dirt!,
-          cwd: cwd ?? project,
-          failed: review.outcome === "failed" ? review.reason : undefined,
-          review: review.outcome === "done" ? review.value : undefined,
-        });
-      }),
-    );
-    if (judged.outcome === "failed") return parked(judged.reason);
-    spent += Math.max(0, judged.value.now - reviewing.now!);
-    ended = judged.value.now;
+          dirt,
+          failed,
+          review: answer,
+        }),
+    });
+    spent += reviewing.spent;
+    ended = reviewing.to ?? ended;
+    if (reviewing.thread !== undefined) threads.add(reviewing.thread.threadId);
+    if ("at" in reviewing && reviewing.at === "turn") {
+      return parked(`No review. ${reviewing.reason}`, reviewing.over);
+    }
     ({ moved, read } = yield* look(night, `main-review-${turn}`, found));
     if (moved !== undefined) return stopped();
-    if (judged.value.reason !== undefined) return parked(judged.value.reason);
+    if ("at" in reviewing) return parked(reviewing.reason);
 
-    const blocking = judged.value.findings.filter((finding) => finding.blocking);
-    const open = judged.value.findings.filter((finding) => !finding.blocking);
+    const blocking = reviewing.value.findings.filter((finding) => finding.blocking);
+    const open = reviewing.value.findings.filter((finding) => !finding.blocking);
     if (blocking.length === 0) {
       let proof: (typeof Proof)["Type"] | undefined;
       if (task.proof !== undefined) {
-        const showing = `overnight-proof/${night.date}-${turn}-${run.id.slice(0, 8)}`;
-        const proving = yield* turnFor({
+        const proved = yield* proveTask({
           night,
-          who: night.builder,
-          task: number,
-          gate: `proof-gate-${turn}`,
-          name: `proof-${turn}`,
+          run,
+          number,
+          turn,
+          commit,
           nightEnd,
-          turnMs: (now, earlier) => turnMs(now) - earlier,
-          thread: undefined,
-          ask: (name, continued, timeout) =>
-            agent.try(name, {
-              returns: Proved,
-              timeout,
-              deadline: nightEnd,
-              limitWaits: 0,
-              ...(continued === undefined
-                ? {
-                    brief: proofBrief(task, commit),
-                    model: night.builder,
-                    project,
-                    title: `Overnight ${number} proof: ${task.title}`,
-                    workspace: { type: "worktree" as const, baseRef: commit, branch: showing },
-                    runtimeMode: "auto" as const,
-                  }
-                : { brief: GO_ON, thread: continued }),
-            }),
+          found,
+          spent,
+          reviewer: reviewing.thread!,
+          dirt: reviewing.dirt!,
         });
-        spent += proving.earlier;
-        if (proving.thread !== undefined) threads.add(proving.thread.threadId);
-        if (proving.over !== undefined) return parked(`No proof. ${proving.over}`, proving.over);
-        if (proving.parked !== undefined) return parked(`No proof. ${proving.parked}`);
-        if (proving.timedOut) return parked(`No proof. ${outOfTime}`);
-        const answer = proving.answer!;
-        const captured = yield* step.try(
-          `proved-${turn}`,
-          { returns: Captured },
-          Effect.gen(function* () {
-            const cwd = yield* promised(() => worktreeOf(project, showing));
-            return yield* judgeProof(night, {
-              key: `${run.id}/proved-${turn}`,
-              number,
-              commit,
-              since: proving.now!,
-              cwd: cwd ?? project,
-              threadId: proving.thread?.threadId,
-              failed: answer.outcome === "failed" ? answer.reason : undefined,
-              proved: answer.outcome === "done" ? answer.value : undefined,
-            });
-          }),
-        );
-        if (captured.outcome === "failed") return parked(`No proof. ${captured.reason}`);
-        spent += Math.max(0, captured.value.now - proving.now!);
-        ended = captured.value.now;
-        proof = captured.value.proof;
-        if (proof === undefined) return parked(`No proof. ${captured.value.reason}`);
-        // The reviewer says whether it shows the task done, in the thread that read the change.
-        const shots = proof.files.filter((file) => file.kind === "screenshot");
-        const looking = yield* turnFor({
-          night,
-          who: night.reviewer,
-          task: number,
-          gate: `judge-gate-${turn}`,
-          name: `judge-${turn}`,
-          nightEnd,
-          turnMs: (now, earlier) => turnMs(now) - earlier,
-          thread: reviewing.thread,
-          ask: (name, continued, timeout) =>
-            agent.try(name, {
-              returns: Review,
-              timeout,
-              deadline: nightEnd,
-              limitWaits: 0,
-              brief: name.includes("-after-")
-                ? GO_ON
-                : judgeBrief(
-                    commit,
-                    shots.map((file) => file.path),
-                  ),
-              thread: continued!,
-            }),
-        });
-        spent += looking.earlier;
-        if (looking.over !== undefined) {
-          return parked(`Proof not judged. ${looking.over}`, looking.over);
-        }
-        if (looking.parked !== undefined) return parked(`Proof not judged. ${looking.parked}`);
-        if (looking.timedOut) return parked(`Proof not judged. ${outOfTime}`);
-        const verdict = looking.answer!;
-        const ruled = yield* step.try(
-          `ruled-${turn}`,
-          { returns: Reviewed },
-          judgeReview(night, {
-            key: `${run.id}/ruled-${turn}`,
-            number,
-            commit,
-            dirt: reviewing.dirt!,
-            cwd: project,
-            failed: verdict.outcome === "failed" ? verdict.reason : undefined,
-            review: verdict.outcome === "done" ? verdict.value : undefined,
-          }),
-        );
-        if (ruled.outcome === "failed") return parked(ruled.reason);
-        spent += Math.max(0, ruled.value.now - looking.now!);
-        ended = ruled.value.now;
-        ({ moved, read } = yield* look(night, `main-proof-${turn}`, found));
+        spent += proved.spent;
+        ended = proved.to ?? ended;
+        if (proved.thread !== undefined) threads.add(proved.thread.threadId);
+        if (proved.main !== undefined) ({ moved, read } = proved.main);
         if (moved !== undefined) return stopped();
-        if (ruled.value.reason !== undefined) {
-          return parked(`Proof not judged. ${ruled.value.reason}`);
-        }
-        const short = ruled.value.findings.filter((finding) => finding.blocking);
-        if (short.length > 0) {
-          const done = parked(
-            `The proof does not show it done.\n${cut(describeFindings(short), 2_000)}`,
-          );
+        proof = proved.proof;
+        if (proved.reason !== undefined) {
+          const done = parked(proved.reason, proved.over);
+          if (proof === undefined) return done;
           return { ...done, outcome: { ...done.outcome, findings: open, proof } };
         }
       }

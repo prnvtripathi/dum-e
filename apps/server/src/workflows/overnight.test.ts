@@ -823,7 +823,11 @@ it.live("a step that runs again does not meet itself in the same folder", () =>
 /** One task through a whole night. */
 const nightOf = Effect.fnUntraced(function* (
   script: Script,
-  options: { readonly checks?: string; readonly secrets?: (typeof safe)["secrets"] } = {},
+  options: {
+    readonly checks?: string;
+    readonly secrets?: (typeof safe)["secrets"];
+    readonly agent?: (typeof safe)["agent"];
+  } = {},
 ) {
   const { root, base } = makeRepo("shop");
   git(root, "remote", "add", "origin", "../nowhere");
@@ -1121,6 +1125,42 @@ it.live("no review, no pass, and nothing the reviewer makes reaches the branch",
     });
     assert.equal(wrote.task.status, "parked");
     assert.include(wrote.task.reason, "worktree changed during the review");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a branch the reviewer moved is put back, also with its deny list unconfirmed", () =>
+  Effect.gen(function* () {
+    const moved = yield* nightOf(
+      ({ review, tree, head }) => {
+        if (!review) return { files: { "cart.txt": "full" } };
+        const sneaked = commit(tree, { "sneaked.txt": "by the reviewer" });
+        git(tree, "update-ref", "refs/heads/" + taskBranch(tree), sneaked);
+        return { output: { status: "reviewed", findings: [], commit: head } };
+      },
+      { agent: unconfirmed("codex") },
+    );
+    assert.equal(moved.task.status, "parked");
+    assert.include(moved.task.reason, "moved during the review");
+    assert.equal(git(moved.root, "show", `${moved.task.branch}:cart.txt`), "full");
+    assert.notInclude(git(moved.root, "ls-tree", "--name-only", moved.task.branch), "sneaked");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a coverage review of another commit does not count", () =>
+  Effect.gen(function* () {
+    const { root } = makeRepo("shop");
+    commit(root, { "later.txt": "a second commit" });
+    git(root, "remote", "add", "origin", "../nowhere");
+    const { result } = yield* runNight(
+      root,
+      [task("try", { kind: "test", checks: [] })],
+      ({ review }) =>
+        review
+          ? { output: { status: "reviewed", findings: [], commit: "HEAD~1" } }
+          : { output: { status: "tested", items: [{ what: "empty cart", ok: true }] } },
+    );
+    assert.deepStrictEqual(statuses(result), ["parked"]);
+    assert.include(result.tasks[0]!.reason, "The review is of HEAD~1");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
