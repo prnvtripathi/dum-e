@@ -71,6 +71,11 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   /** How long the agent has. Past it the thread is stopped and the step has failed. */
   readonly timeout?: Duration.Input;
   /**
+   * When the step must be over, in milliseconds as `Date.now()` gives them. No turn runs or starts
+   * past it, and a usage limit that ends at or after it is not waited out.
+   */
+  readonly deadline?: number;
+  /**
    * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
    * that waits to be woken: by a pull request it watches, by work it left running. Only when
    * its thread has done nothing for this long is it asked for the result. Without it, a turn
@@ -108,6 +113,7 @@ const AGENT_OPTIONS = [
   "thread",
   "issue",
   "timeout",
+  "deadline",
   "quiet",
   "limitWaits",
   "title",
@@ -134,6 +140,7 @@ export const TurnWatch = Schema.Struct({
     turn: AgentTurn,
     startedAt: Schema.optional(Schema.Number),
     timeoutMs: Schema.optional(Schema.Number),
+    deadline: Schema.optional(Schema.Number),
     quietMs: Schema.optional(Schema.Number),
     owesOutput: Schema.Boolean,
     onFailure: Schema.Literals(["pause", "return"]),
@@ -188,11 +195,13 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
           ),
     );
   const settled = Effect.gen(function* () {
-    if (watch.timeoutMs === undefined || startedAt === undefined) {
-      return yield* resultOf(watch.quietMs);
-    }
-    const limit = Duration.millis(watch.timeoutMs);
-    const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
+    const timeUp =
+      watch.timeoutMs === undefined || startedAt === undefined
+        ? Infinity
+        : startedAt + watch.timeoutMs;
+    const end = Math.min(timeUp, watch.deadline ?? Infinity);
+    if (end === Infinity) return yield* resultOf(watch.quietMs);
+    const left = end - (yield* Clock.currentTimeMillis);
     if (left > 0) {
       const result = yield* resultOf(watch.quietMs).pipe(
         Effect.timeoutOption(Duration.millis(left)),
@@ -210,7 +219,10 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
       ? stopping
       : stopping.pipe(Effect.orElseSucceed(() => "failed" as const));
-    const late = `it was not done after ${Duration.format(limit)}`;
+    const late =
+      end < timeUp
+        ? "it was not done by its deadline"
+        : `it was not done after ${Duration.format(Duration.millis(watch.timeoutMs!))}`;
     if (stop === "ended") {
       // The turn ended before it could be stopped, maybe long ago, as a run that resumes late
       // finds it. What it left is the answer when it is one, read in bounded time: the read can
@@ -287,6 +299,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     options.timeout === undefined
       ? undefined
       : Duration.toMillis(durationOf(`agent("${name}")'s timeout`, options.timeout));
+  const { deadline } = options;
+  if (deadline !== undefined && !Number.isFinite(deadline)) {
+    return yield* Effect.die(
+      new Error(
+        `agent("${name}")'s deadline is a time in milliseconds, such as \`Date.now() + 3_600_000\`.`,
+      ),
+    );
+  }
   const limitWaits = options.limitWaits ?? (onFailure === "pause" ? LIMIT_WAITS : 0);
   if (!Number.isInteger(limitWaits) || limitWaits < 0) {
     return yield* Effect.die(
@@ -310,7 +330,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
   const keyOf = (key: string) => `${run.runId}/${name}/${key}`;
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+  const startTurn = (key: string, prompt: string, thread: AgentThread | undefined) =>
     agents
       .start({
         key: keyOf(key),
@@ -358,6 +378,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
             ),
       );
+  // Asked inside the journaled start, so a replay gets what was decided then.
+  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      deadline !== undefined && now >= deadline
+        ? Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: "its deadline passed" })
+        : startTurn(key, prompt, thread),
+    );
   /**
    * Starts a turn, waiting while the server has no place for another agent. The wait is bounded by
    * the step's time limit and is not the agent's time.
@@ -386,9 +413,10 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           run.store.runStatus(run.runId, "waiting", `agent ${name}: waiting for a free place`),
         ),
       );
+      const untilDeadline = (deadline ?? Infinity) - (yield* Clock.currentTimeMillis);
       yield* DurableClock.sleep({
         name: `${at}/place/${tries}/sleep`,
-        duration: Duration.millis(ms),
+        duration: Duration.millis(Math.max(0, Math.min(ms, untilDeadline))),
         inMemoryThreshold: Duration.zero,
       });
       placeMs += ms;
@@ -422,6 +450,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           turn,
           startedAt,
           timeoutMs,
+          deadline,
           quietMs: quiet === undefined ? undefined : Duration.toMillis(quiet),
           owesOutput: outputSchema !== undefined,
           onFailure,
@@ -494,8 +523,18 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   let waits = 0;
   let waitedMs = 0;
   const waited = () => (waitedMs === 0 ? {} : { waitedMs });
+  // A named branch is made once, so another try goes on in the thread that has it.
+  const namesBranch =
+    options.workspace?.type === "worktree" && options.workspace.branch !== undefined;
+  /** The last thread a turn of this step started in, and why the try before ended. */
+  let last: AgentThread | undefined;
+  let earlier: string | undefined;
   for (let round = 0; ; round++) {
-    const first = start(`${round}`, options.brief, options.thread);
+    const first = start(
+      `${round}`,
+      options.brief,
+      (namesBranch ? last : undefined) ?? options.thread,
+    );
     const begun = yield* startWhenFree(
       `agent/${name}/${round}/start`,
       Effect.andThen(
@@ -509,7 +548,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // Counted from the step's first turn, so corrections do not buy more time.
     let startedAt = turn.startedAt;
     let limit: { readonly usageLimited?: boolean; readonly resetAt?: string } = {};
-    let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
+    if (turn.failed === undefined) last = threadOf(turn);
+    let problem =
+      turn.failed === undefined
+        ? ""
+        : earlier === undefined
+          ? `the agent could not be started: ${turn.failed}`
+          : `${earlier}, and it could not be tried again: ${turn.failed}`;
     let stopped = false;
     let died = false;
     let conclusive = false;
@@ -535,6 +580,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               const from = yield* Clock.currentTimeMillis;
               if (!(resetAt - from <= MAX_LIMIT_WAIT)) return null;
               const until = resetAt + AFTER_RESET;
+              if (deadline !== undefined && until >= deadline) return null;
               const continuesAt = DateTime.formatIso(DateTime.makeUnsafe(until));
               yield* agents.holdForLimit(limited, continuesAt);
               const note = `waiting for a usage limit, continues at ${continuesAt} (wait ${waits + 1} of ${limitWaits})`;
@@ -652,11 +698,11 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       ));
       if (lingers) problem = `${problem}; its turn could not be stopped`;
     }
-    // A turn that died is not the job's fault the first time: once more, on a thread of its own,
-    // or on the same thread for a step that continues one, since only that thread has its project.
-    // Anything else is not tried again behind a person's back: one they stopped, one that never
-    // started, one a usage limit or a refusal ended, or one that did its work but gave no result.
-    if (round % 2 === 0 && died && !lingers && !conclusive) continue;
+    // A turn that died is tried once more: on the thread that has the project or the named branch,
+    // where it is queued until this one is over. Nothing a person, a usage limit or a refusal
+    // ended is tried again, nor what never started or gave no result.
+    earlier = round % 2 === 0 && died && !lingers && !conclusive ? problem : undefined;
+    if (earlier !== undefined) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,
@@ -671,7 +717,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
-        ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
+        ...(last === undefined ? {} : { thread: last }),
         ...limit,
         ...waited(),
       };

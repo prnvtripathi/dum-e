@@ -24,6 +24,7 @@ import { changedSize, commitOf, descendsFrom, git, worktreeOf } from "./overnigh
 import {
   buildBrief,
   cut,
+  DEFAULT_CAPS,
   describeFindings,
   FIX_ROUNDS,
   fixBrief,
@@ -53,9 +54,7 @@ const DEFAULTS = {
   turnMinutes: 60,
   checkMinutes: 20,
   nightHours: 8,
-  // Percent used at which no further turn starts: the 5-hour limit, and weekly or monthly ones.
-  session: 80,
-  longer: 70,
+  ...DEFAULT_CAPS,
 };
 
 const Text = Schema.String.check(Schema.isPattern(/\S/));
@@ -135,7 +134,6 @@ const Night = Schema.Struct({
   mayAssume: Schema.optional(Commands),
   builderNote: Schema.optional(Schema.String),
   reviewerNote: Schema.optional(Schema.String),
-  caps: Schema.optional(Schema.Struct({ session: Schema.Number, longer: Schema.Number })),
 });
 
 const Built = Schema.Struct({
@@ -483,9 +481,6 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       ...(settings.mayAssume?.length ? { mayAssume: settings.mayAssume } : {}),
       ...(builder.note === undefined ? {} : { builderNote: builder.note }),
       ...(reviewer.note === undefined ? {} : { reviewerNote: reviewer.note }),
-      ...(settings.limits?.session === undefined && settings.limits?.longer === undefined
-        ? {}
-        : { caps: { session: limits.session, longer: limits.longer } }),
     };
     const failed = yield* Effect.interruptible(
       promised((signal) =>
@@ -695,8 +690,17 @@ const roomFor = Effect.fnUntraced(function* (
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
           return { now: Date.now(), ok: false, reason: allowed.reason };
         }
-        const dirt = yield* and;
-        return { now: Date.now(), ok: true, dirt };
+        // Unreadable files park this task: failing the step would pause the whole night.
+        return yield* and.pipe(
+          Effect.match({
+            onSuccess: (dirt) => ({ now: Date.now(), ok: true, dirt }),
+            onFailure: (error) => ({
+              now: Date.now(),
+              ok: false,
+              reason: cut(error.message, 2_000),
+            }),
+          }),
+        );
       }),
     );
     if (gate.now >= nightEnd) {
@@ -876,6 +880,7 @@ const runTask = Effect.fnUntraced(function* (
     const built = yield* agent.try(rounds === 0 ? `build-${number}` : `fix-${suffix}`, {
       returns: Built,
       timeout: turnMs(room.now!),
+      deadline: nightEnd,
       limitWaits: 3,
       ...(thread === undefined
         ? {
@@ -960,6 +965,7 @@ const runTask = Effect.fnUntraced(function* (
       workspace: { type: "worktree", baseRef: commit, branch: reading },
       runtimeMode: "auto",
       timeout: turnMs(reviewing.now!),
+      deadline: nightEnd,
       limitWaits: 3,
     });
     if (review.thread !== undefined) threads.add(review.thread.threadId);
