@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, type ReactNode } from "react";
 
+import { useApiPriceText } from "../../lib/apiPrice";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -156,6 +157,9 @@ const tokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractio
 /** One line: the totals and the week. Each model and account is in its tooltip. */
 function Used({ used }: { used: NonNullable<NightReport["used"]> }) {
   const gt = useGT();
+  const amount = useApiPriceText();
+  // A night saved before prices has none, and it is not worked out again.
+  const price = used.price;
   const sum = (of: "inputTokens" | "cachedInputTokens" | "outputTokens") =>
     tokens.format(used.models.reduce((total, model) => total + model[of], 0));
   const counted = gt`${sum("inputTokens")} in (${sum("cachedInputTokens")} cached), ${sum("outputTokens")} out`;
@@ -167,6 +171,11 @@ function Used({ used }: { used: NonNullable<NightReport["used"]> }) {
       : used.atLeast
         ? gt`Used at least ${counted}`
         : gt`Used ${counted}`,
+    price === undefined
+      ? null
+      : price.usd === null || (price.atLeast && price.usd < 0.01)
+        ? gt`API price unknown`
+        : gt`${{ price: amount(price.usd, price.atLeast) }} at API prices`,
     weeks ? gt`week ${weeks}` : null,
     name,
   ].filter(Boolean);
@@ -182,7 +191,9 @@ function Used({ used }: { used: NonNullable<NightReport["used"]> }) {
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<p className="truncate text-muted-foreground text-xs tabular-nums" tabIndex={0} />}
+        render={
+          <p className="break-words text-muted-foreground text-xs tabular-nums" tabIndex={0} />
+        }
       >
         {parts.join(" · ")}
       </TooltipTrigger>

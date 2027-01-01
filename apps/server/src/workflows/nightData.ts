@@ -1,5 +1,5 @@
 // What the morning report asks of the server at the end of a night: what the night's threads used,
-// and a model's line about it. Neither may fail a night, and neither holds money amounts.
+// and a model's line about it. Neither may fail a night.
 import * as NodeOS from "node:os";
 
 import { type ModelSelection } from "@dume/contracts/modelSelection";
@@ -14,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectNotes from "../project/ProjectNotes.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as UsageService from "../usage/UsageService.ts";
 import { readTurns, sumTurns } from "../usage/turnCost.ts";
 import { checkOptions } from "./options.ts";
 
@@ -22,6 +23,13 @@ const WRITE_TIMEOUT = "90 seconds";
 const NOTES_PER_THREAD = 3;
 const NOTE_LENGTH = 300;
 const FACTS_LENGTH = 6_000;
+
+/** What the tokens would cost at public API prices on the day of the night. Never recomputed. */
+const NightPrice = Schema.Struct({
+  atLeast: Schema.Boolean,
+  /** Null where unknown, which is not 0. */
+  usd: Schema.NullOr(Schema.Number),
+});
 
 export const UsedTokens = Schema.Struct({
   /** A turn of these threads reported no numbers, or not all of them. */
@@ -35,6 +43,8 @@ export const UsedTokens = Schema.Struct({
       outputTokens: Schema.Number,
     }),
   ),
+  /** Absent where nothing was counted or the prices could not be read. */
+  price: Schema.optional(NightPrice),
 });
 export type UsedTokens = typeof UsedTokens.Type;
 
@@ -94,6 +104,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const notes = yield* ProjectNotes.make;
   const writer = yield* TextGeneration.TextGeneration;
+  const usage = yield* UsageService.UsageService;
 
   const used = Effect.fn("NightData.used")(function* (threadIds: ReadonlyArray<string>) {
     const rows = yield* readTurns(threadIds).pipe(
@@ -103,7 +114,21 @@ export const make = Effect.gen(function* () {
     const sum = usedTokens(rows.map((row) => row.payload));
     // A thread that ran and has no turn stored is use nobody counted.
     const seen = new Set(rows.map((row) => row.threadId));
-    return { ...sum, atLeast: sum.atLeast || threadIds.some((id) => !seen.has(id)) };
+    const unstored = threadIds.some((id) => !seen.has(id));
+    const price =
+      sum.models.length === 0
+        ? undefined
+        : yield* usage.priceStoredTurns(rows.map((row) => row.payload)).pipe(
+            Effect.map((cost) => ({ atLeast: cost.atLeast || unstored, usd: cost.usd })),
+            Effect.catch((error) =>
+              Effect.logInfo("The night's price was not read", error).pipe(Effect.as(undefined)),
+            ),
+          );
+    return {
+      ...sum,
+      atLeast: sum.atLeast || unstored,
+      ...(price === undefined ? {} : { price }),
+    };
   });
 
   const write = Effect.fn("NightData.write")(

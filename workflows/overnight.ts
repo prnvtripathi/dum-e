@@ -181,7 +181,10 @@ const Outcome = Schema.Struct({
   ),
 });
 
-/** What the night's threads used, and each account's weekly limit around it. No money. */
+/**
+ * What the night's threads used, and each account's weekly limit around it. `price` is what the
+ * tokens would cost at public API prices, which a subscription does not pay.
+ */
 const Used = Schema.Struct({
   atLeast: Schema.Boolean,
   models: Schema.Array(
@@ -191,6 +194,9 @@ const Used = Schema.Struct({
       cachedInputTokens: Schema.Number,
       outputTokens: Schema.Number,
     }),
+  ),
+  price: Schema.optional(
+    Schema.Struct({ atLeast: Schema.Boolean, usd: Schema.NullOr(Schema.Number) }),
   ),
   limits: Schema.optional(
     Schema.Array(
@@ -264,7 +270,13 @@ const reportExtras = Effect.fnUntraced(function* (
   const after = yield* weekly(night, "limits-end");
   const tokens = yield* step.try(
     "used",
-    { returns: Schema.Struct({ atLeast: Used.fields.atLeast, models: Used.fields.models }) },
+    {
+      returns: Schema.Struct({
+        atLeast: Used.fields.atLeast,
+        models: Used.fields.models,
+        price: Used.fields.price,
+      }),
+    },
     Effect.suspend(() => nightData.used(input.threads)),
   );
   const limits = (after.outcome === "done" ? after.value : []).flatMap((now) => {
