@@ -1,7 +1,8 @@
-import { EnvironmentId } from "@dume/contracts/baseSchemas";
+import { EnvironmentId, PlanId } from "@dume/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
+import { PlanImplementContext } from "./PlanImplementContext";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 
 const writeFile = vi.hoisted(() =>
@@ -22,6 +23,8 @@ it("collapses a long plan whose lines end in bare carriage returns", async () =>
 
   await using screen = await render(
     <ProposedPlanCard
+      planId={PlanId.make("plan-1")}
+      planStatus="active"
       planMarkdown={plan}
       environmentId={EnvironmentId.make("environment-local")}
       cwd="/workspace"
@@ -38,6 +41,8 @@ it("collapses a long plan whose lines end in bare carriage returns", async () =>
 it("lays out a right-to-left plan title from the right so truncation keeps its opening words", async () => {
   await using screen = await render(
     <ProposedPlanCard
+      planId={PlanId.make("plan-1")}
+      planStatus="active"
       planMarkdown={"# خطة ترحيل قاعدة البيانات إلى الإصدار الجديد\n\n- الخطوة الأولى"}
       environmentId={EnvironmentId.make("environment-local")}
       cwd="/workspace"
@@ -46,4 +51,52 @@ it("lays out a right-to-left plan title from the right so truncation keeps its o
   );
 
   await expect.element(screen.getByRole("heading", { level: 3 })).toHaveAttribute("dir", "rtl");
+});
+
+it("offers Implement on the newest plan only, and says why it waits", async () => {
+  const implementInNewThread = vi.fn();
+  const card = (planId: string) => (
+    <ProposedPlanCard
+      planId={PlanId.make(planId)}
+      planStatus="active"
+      planMarkdown={`# ${planId}`}
+      environmentId={EnvironmentId.make("environment-local")}
+      cwd="/workspace"
+      workspaceRoot="/workspace"
+    />
+  );
+  const context = (blockedReason: string | null) => ({
+    latestPlanId: PlanId.make("newer"),
+    actions: {
+      modelName: "Test model",
+      blockedReason,
+      busy: false,
+      implement: vi.fn(),
+      implementInNewThread,
+    },
+  });
+
+  const view = (blockedReason: string | null) => (
+    <PlanImplementContext value={context(blockedReason)}>
+      {card("older")}
+      {card("newer")}
+    </PlanImplementContext>
+  );
+  await using screen = await render(view(null));
+
+  await expect.element(screen.getByText("Replaced")).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Implement with Test model" }))
+    .toBeEnabled();
+  await screen.getByRole("button", { name: "More ways to implement" }).click();
+  await screen.getByRole("menuitem", { name: "In a new thread" }).click();
+  expect(implementInNewThread).toHaveBeenCalledOnce();
+
+  await screen.rerender(view("Wait for the thread to finish."));
+  await expect
+    .element(screen.getByRole("button", { name: "Implement with Test model" }))
+    .toBeDisabled();
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveTextContent("Wait for the thread to finish.");
 });

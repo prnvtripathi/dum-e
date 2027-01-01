@@ -159,6 +159,15 @@ export function usePlanFirst<E>(input: {
   };
 
   const toggleStable = useStableCallback(toggle);
+  /** For a command that changed the mode along with its own work, such as Implement. */
+  const settle = useStableCallback((mode: ProviderInteractionMode, sequence: number) => {
+    setSaving({
+      threadKey: input.routeThreadKey,
+      mode,
+      id: ++saveIdRef.current,
+      savedSequence: sequence,
+    });
+  });
 
   const selected = input.selectedInstanceIds.map((instanceId) => entryFor(instanceId));
   const support = selected.some((entry) => entry?.snapshot.planFirst === "requested")
@@ -184,5 +193,5 @@ export function usePlanFirst<E>(input: {
           toggle: toggleStable,
         };
 
-  return { interactionMode, control, blockReason };
+  return { interactionMode, control, blockReason, settle };
 }

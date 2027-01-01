@@ -298,6 +298,7 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
 import type { PlanFirstControl } from "./chat/usePlanFirst";
+import type { PlanImplementControl } from "./chat/usePlanImplement";
 import { pickableProjectGroups } from "@dume/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@dume/client-runtime/state/new-thread-project";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
@@ -437,8 +438,10 @@ function OpenCommandPaletteDialog(props: {
   const composerHandleRef = useComposerHandleContext();
   // The composer's switch as it was when the palette opened; the dialog blocks it from changing.
   const [planFirst, setPlanFirst] = useState<PlanFirstControl | null>(null);
+  const [planImplement, setPlanImplement] = useState<PlanImplementControl | null>(null);
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- reads the composer's imperative handle, which cannot be read during render
   useEffect(() => {
+    setPlanImplement(composerHandleRef?.current?.readPlanImplement() ?? null);
     setPlanFirst(composerHandleRef?.current?.readPlanFirst() ?? null);
   }, [composerHandleRef]);
   const [workspaceFolder] = useState(() =>
@@ -1663,6 +1666,29 @@ function OpenCommandPaletteDialog(props: {
         planFirst.toggle();
       },
     });
+  }
+
+  if (planImplement) {
+    const implementItems = [
+      ["action:implement-plan", gt`Implement plan`, planImplement.implement],
+      [
+        "action:implement-plan-new-thread",
+        gt`Implement plan in a new thread`,
+        planImplement.implementInNewThread,
+      ],
+    ] as const;
+    for (const [value, title, implement] of implementItems) {
+      actionItems.push({
+        kind: "action",
+        value,
+        title,
+        searchTerms: ["implement", "plan", "build"],
+        icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          implement();
+        },
+      });
+    }
   }
 
   const promptLinkTarget = paletteRouteTarget

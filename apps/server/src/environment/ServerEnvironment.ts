@@ -237,6 +237,7 @@ export const make = Effect.gen(function* () {
       reviewFileGroups: true,
       commitThreadLinks: true,
       sideChats: true,
+      planImplement: true,
       threadPreviews: true,
       nightReport: true,
       projectNotes: true,

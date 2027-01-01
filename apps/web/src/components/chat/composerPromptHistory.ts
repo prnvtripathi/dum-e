@@ -1,3 +1,4 @@
+import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "@dume/client-runtime/state/plan-implement";
 import "../../composer-markdown-math";
 import { resolveUserMessagePresentation } from "@dume/client-runtime/user-message";
 import {
@@ -18,7 +19,6 @@ import { restoreTrailingTokenSpace } from "@dume/shared/composerInlineTokens";
 import { trimMessageText } from "@dume/shared/model";
 import * as Schema from "effect/Schema";
 import { collectComposerPromptInlineTokens } from "@dume/client-runtime/composer-editor/mentions";
-import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../../proposedPlan";
 
 const CLAUDE_ULTRATHINK_PREFIX = "Ultrathink:\n";
 const LEGACY_CONTEXT_TAGS = ["terminal_context", "element_context", "preview_annotation"] as const;
