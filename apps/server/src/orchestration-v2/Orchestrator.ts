@@ -1385,6 +1385,32 @@ function nextQueuedRun(
   );
 }
 
+// A queued message of a person's own is not held by the thread's counts.
+function isQueuedPersonMessage(
+  run: OrchestrationV2Run,
+  message: OrchestrationV2ConversationMessage | undefined,
+): boolean {
+  return (
+    message !== undefined &&
+    RunLimits.isPersonMessage({
+      ...message,
+      restartContinuationOfRunId: run.restartContinuationOfRunId,
+    })
+  );
+}
+
+// Compaction counts against no per-thread limit.
+function queuedRunCountsAsTurn(
+  run: OrchestrationV2Run,
+  message: OrchestrationV2ConversationMessage | undefined,
+): boolean {
+  return (
+    message !== undefined &&
+    message.idleCompaction === undefined &&
+    !isQueuedPersonMessage(run, message)
+  );
+}
+
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
 // model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
 function followsCurrentConversation(
@@ -3381,16 +3407,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: modelSelection.instanceId,
       };
       const startCommandId = CommandId.make(`command:system:start-queued:${queuedRun.id}`);
-      // A queued message of a person's own is not held by the thread's counts, and starting it
-      // starts them again, so resuming one by hand after a limit does not run uncapped.
-      const fromPerson =
-        queuedMessage !== undefined &&
-        RunLimits.isPersonMessage({
-          ...queuedMessage,
-          restartContinuationOfRunId: queuedRun.restartContinuationOfRunId,
-        });
-      const countsAsTurn =
-        queuedMessage !== undefined && queuedMessage.idleCompaction === undefined && !fromPerson;
+      // Starting a person's own message starts the counts again, so resuming one by hand after a
+      // limit does not run uncapped.
+      const fromPerson = isQueuedPersonMessage(queuedRun, queuedMessage);
+      const countsAsTurn = queuedRunCountsAsTurn(queuedRun, queuedMessage);
       const limit =
         (countsAsTurn ? yield* runLimits.reached(threadId) : undefined) ??
         (yield* runLimits.admit(threadId, placeKey(threadId)));
@@ -20743,6 +20763,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? projection.thread.providerInstanceId
             : queuedRunModelSelection(projection, nextRun).instanceId;
         yield* ensureQueueProviderAvailable(command, projection, nextInstanceId);
+        // The start would hold an automatic message again with no word, so say which limit.
+        if (
+          nextRun !== undefined &&
+          queuedRunCountsAsTurn(
+            nextRun,
+            messages.find((message) => message.id === nextRun.userMessageId),
+          )
+        ) {
+          const limit = yield* runLimits.reached(command.threadId);
+          if (limit !== undefined) {
+            return yield* new RunGate.RunRefusedError({ reason: "limit", detail: limit.detail });
+          }
+        }
         // A later run can finish while an older worktree setup still blocks the queue.
         if (
           thread.worktreePath === null &&
