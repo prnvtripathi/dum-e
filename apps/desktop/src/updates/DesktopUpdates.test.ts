@@ -1278,6 +1278,33 @@ describe("DesktopUpdates under a managed policy", () => {
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     });
 
+    it.effect("says in plain words that the download is damaged", () => {
+      const harness = makeMacHarness(
+        {},
+        {
+          downloadUpdate: Effect.fail(
+            new ElectronUpdater.ElectronUpdaterDownloadUpdateError({
+              channel: "latest",
+              cause: Object.assign(new Error("sha512 checksum mismatch, expected a, got b"), {
+                code: "ERR_CHECKSUM_MISMATCH",
+              }),
+            }),
+          ),
+        },
+      );
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          const { state } = yield* updates.download;
+          assert.equal(state.status, "available");
+          assert.equal(
+            state.message,
+            "The download is damaged, so nothing was changed. Download the update again.",
+          );
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
     it.effect("offers the download again when the app can't be prepared", () => {
       const harness = makeMacHarness({
         prepare: () => Effect.fail(new MacAppReplacement.MacReplaceError({ reason: "signature" })),

@@ -36,7 +36,7 @@ const GIB = 1024 ** 3;
 const APP_BACKUP_NAME = /^app-.+-(\d+)$/;
 const APP_BACKUPS_KEPT = 2;
 const QUIT_WAIT_SECONDS = "60";
-const START_WAIT_SECONDS = "60";
+const START_WAIT_SECONDS = "30";
 // `open` starts the app with a fresh environment, so these would be lost.
 const REOPEN_ENV = ["DUME_HOME", "DUME_PORT", "DUME_DISABLE_AUTO_UPDATE"];
 const REOPEN_MOCK_ENV = [
@@ -200,6 +200,8 @@ export const make = Effect.gen(function* () {
       const left = path.join(workFolder, "probe-a");
       const right = path.join(workFolder, "probe-b");
       const writable = yield* fileSystem.access(app, { writable: true }).pipe(
+        // The swap renames the app in this folder. An old work folder can be writable without it.
+        Effect.andThen(fileSystem.access(path.dirname(app), { writable: true })),
         Effect.andThen(fileSystem.makeDirectory(left, { recursive: true })),
         Effect.andThen(fileSystem.makeDirectory(right, { recursive: true })),
         Effect.as(true),

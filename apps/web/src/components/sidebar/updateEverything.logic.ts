@@ -657,7 +657,7 @@ export function describeUpdateCapsule(
   if (run.phase === "held") {
     return {
       tone: "default",
-      label: resolve(msg("Agents are working")),
+      label: resolve(msg("On hold")),
       action: "restart",
     };
   }

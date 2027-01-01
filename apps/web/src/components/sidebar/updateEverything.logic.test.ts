@@ -504,7 +504,7 @@ it("settles provider-only rows independently and keeps pending server work visib
 it("offers the restart while agents hold it", () => {
   const run = { localVersion: "9.9.9", phase: "held", restartAt: null, machines: [] } as const;
   expect(describeUpdateCapsule(run, [], null, 0)).toMatchObject({
-    label: "Agents are working",
+    label: "On hold",
     action: "restart",
   });
 });

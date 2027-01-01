@@ -215,6 +215,12 @@ describe.runIf(process.platform === "darwin")("MacAppReplacement on macOS", () =
       });
 
       const locked = yield* installApp();
+      // An earlier update leaves the old app in here, and this folder stays writable.
+      yield* Effect.promise(() =>
+        NodeFSP.mkdir(NodePath.join(locked.applications, ".dume-update/previous"), {
+          recursive: true,
+        }),
+      );
       yield* Effect.acquireRelease(
         Effect.promise(() => NodeFSP.chmod(locked.applications, 0o555)),
         () => Effect.promise(() => NodeFSP.chmod(locked.applications, 0o755)),

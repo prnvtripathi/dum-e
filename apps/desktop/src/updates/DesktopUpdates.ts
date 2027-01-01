@@ -949,8 +949,12 @@ export const make = Effect.gen(function* () {
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
             const cause = describeUpdateErrorCause(error.cause);
-            yield* updateState((current) =>
-              reduceDesktopUpdateStateOnDownloadFailure(current, `${error.message} ${cause}`),
+            const damaged =
+              macSupport._tag === "Supported" && cause.includes("ERR_CHECKSUM_MISMATCH");
+            yield* failDownload(
+              damaged
+                ? new MacAppReplacement.MacReplaceError({ reason: "checksum" }).message
+                : `${error.message} ${cause}`,
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,

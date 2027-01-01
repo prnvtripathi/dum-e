@@ -114,6 +114,8 @@ export function SidebarUpdateCapsule({
         : view.action === "retry"
           ? gt`Retry`
           : gt`Dismiss`;
+  // Most of a narrow capsule is its action, so a click meant to open it would restart.
+  const showsInlineAction = view.action !== null && view.action !== "restart";
   const runAction = () => {
     if (view.action === "later") postponeUpdateRestart();
     else if (view.action === "restart") restartForUpdateNow();
@@ -167,7 +169,7 @@ export function SidebarUpdateCapsule({
             <span className="text-warning tabular-nums"> {view.slow.elapsed}</span>
           ) : null}
         </span>
-        {view.action !== null ? (
+        {showsInlineAction ? (
           <button
             type="button"
             className={cn(
@@ -184,7 +186,7 @@ export function SidebarUpdateCapsule({
         <span
           className={cn(
             "pointer-events-none relative grid size-8 shrink-0 place-items-center",
-            view.action !== null && "@min-[5rem]/sidebar-update:hidden",
+            showsInlineAction && "@min-[5rem]/sidebar-update:hidden",
             restartSeconds !== null &&
               "rounded-full text-xs font-medium tabular-nums ring-1 ring-current/22 ring-inset",
           )}
