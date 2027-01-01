@@ -21,6 +21,7 @@ import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublish
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 import {
   nextRemoteDesktopUpdateStep,
+  notAppliedInstallReason,
   offersNotAppliedVersion,
   normalizeRemoteUpdateReason,
   type RemoteDesktopUpdateAttempts,
@@ -513,11 +514,16 @@ export const listen: Effect.Effect<
         },
       );
       if (claim._tag === "invalid") {
+        const state = yield* updates.getState;
         yield* publishReport(
-          yield* updates.getState,
+          state,
           {
             outcome: "failed",
-            reason: "This desktop update is no longer prepared.",
+            // A client retries its commit when this app comes back on the old version.
+            reason:
+              state.notAppliedReason === undefined
+                ? "This desktop update is no longer prepared."
+                : notAppliedInstallReason(state),
           },
           commit.requestId,
         );

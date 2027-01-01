@@ -20,6 +20,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
+import * as MacAppReplacement from "./MacAppReplacement.ts";
 import { flushCallbacks, makeHarness, type UpdatesHarnessOptions } from "./updatesTestHarness.ts";
 
 const encodeUpdateState = Schema.encodeEffect(DesktopUpdateStateSchema);
@@ -1210,5 +1211,192 @@ describe("DesktopUpdates under a managed policy", () => {
         assert.equal(harness.checkCount(), 1);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  describe("on an unsigned Mac", () => {
+    const release = {
+      version: "1.2.4",
+      downloadedFile: "/cache/update.zip",
+      files: [
+        { url: "Dum-E-1.2.4-arm64.zip", sha512: "zip" },
+        { url: "Dum-E-1.2.4-arm64.dmg", sha512: "dmg" },
+      ],
+    };
+    const makeMacHarness = (
+      macReplacement: UpdatesHarnessOptions["macReplacement"] = {},
+      options: UpdatesHarnessOptions = {},
+    ) => {
+      const harness = makeHarness({
+        checkForUpdates: Effect.sync(() => harness.emit("update-available", release)),
+        downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", release)),
+        ...options,
+        macReplacement: {
+          support: () => Effect.succeed({ _tag: "Supported" }),
+          ...macReplacement,
+        },
+      });
+      return harness;
+    };
+    const configured = Effect.gen(function* () {
+      const updates = yield* DesktopUpdates.DesktopUpdates;
+      yield* updates.configure;
+      yield* updates.check("test");
+      return updates;
+    });
+
+    it.effect("swaps the checked app after the server stopped and its data was copied", () => {
+      let prepared: unknown;
+      const harness = makeMacHarness(
+        {
+          prepare: (input) =>
+            Effect.sync(() => {
+              prepared = input;
+              harness.installSteps.push("prepare");
+            }),
+        },
+        { stopBackend: Effect.sync(() => void harness.installSteps.push("stopBackend")) },
+      );
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          const downloaded = yield* updates.download;
+          assert.isTrue(downloaded.completed);
+          assert.equal(downloaded.state.status, "downloaded");
+          assert.isTrue(downloaded.state.unsignedMac);
+          assert.deepEqual(prepared, {
+            version: "1.2.4",
+            zipPath: "/cache/update.zip",
+            sha512s: ["zip"],
+          });
+
+          assert.isTrue((yield* updates.install).accepted);
+          assert.deepEqual(
+            harness.installSteps.filter((step) => step !== "closeSshTunnels"),
+            ["prepare", "recheck", "stopBackend", "backupDatabase", "beginSwap", "quit"],
+          );
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
+    it.effect("offers the download again when the app can't be prepared", () => {
+      const harness = makeMacHarness({
+        prepare: () => Effect.fail(new MacAppReplacement.MacReplaceError({ reason: "signature" })),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          const { completed, state } = yield* updates.download;
+          assert.isFalse(completed);
+          assert.equal(state.status, "available");
+          assert.equal(state.errorContext, "download");
+          assert.include(state.message, "changed after it was built");
+          assert.isFalse((yield* updates.install).accepted);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
+    it.effect("prepares a fresh copy when the prepared app was changed before the install", () => {
+      let changed = false;
+      const harness = makeMacHarness({
+        recheck: () =>
+          changed
+            ? Effect.fail(new MacAppReplacement.MacReplaceError({ reason: "signature" }))
+            : Effect.void,
+        prepare: () =>
+          Effect.sync(() => {
+            changed = false;
+            harness.installSteps.push("prepare");
+          }),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          yield* updates.download;
+          changed = true;
+          assert.isTrue((yield* updates.install).accepted);
+          assert.deepEqual(
+            harness.installSteps.filter((step) => step === "prepare" || step === "beginSwap"),
+            ["prepare", "prepare", "beginSwap"],
+          );
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
+    it.effect.each(["backup", "helper"] as const)(
+      "keeps running with its server when the %s step fails",
+      (reason) => {
+        const failure = Effect.fail(new MacAppReplacement.MacReplaceError({ reason }));
+        const harness = makeMacHarness(
+          reason === "backup" ? { backupDatabase: failure } : { beginSwap: () => failure },
+        );
+        return Effect.scoped(
+          Effect.gen(function* () {
+            const updates = yield* configured;
+            const desktopState = yield* DesktopState.DesktopState;
+            yield* updates.download;
+            const { state } = yield* updates.install;
+            assert.equal(state.status, "downloaded");
+            assert.equal(state.errorContext, "install");
+            assert.isNotNull(state.message);
+            assert.include(harness.installSteps, "startBackend");
+            assert.notInclude(harness.installSteps, "quit");
+            assert.isFalse(yield* Ref.get(desktopState.quitting));
+          }),
+        ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+      },
+    );
+
+    it.effect("brings its server back when the app does not quit", () => {
+      const harness = makeMacHarness({ takeResult: Effect.succeedSome("still-running") });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          yield* updates.download;
+          yield* updates.install;
+          assert.notInclude(harness.installSteps, "startBackend");
+          yield* TestClock.adjust("2 minutes");
+          assert.include(harness.installSteps, "startBackend");
+          assert.include((yield* updates.getState).message, "did not close completely");
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
+    it.effect("offers only the download where the app can't be replaced", () => {
+      const harness = makeMacHarness({
+        support: () => Effect.succeed({ _tag: "Blocked", reason: "no-write-access" }),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* configured;
+          const desktopState = yield* DesktopState.DesktopState;
+          const state = yield* updates.getState;
+          assert.equal(state.status, "manual");
+          assert.equal(state.manualReason, "no-write-access");
+          assert.isFalse(yield* Ref.get(desktopState.canInstallUpdates));
+          assert.isFalse((yield* updates.download).accepted);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
+
+    it.effect("says at once why the last swap was undone", () => {
+      const harness = makeMacHarness(
+        { takeResult: Effect.succeedSome("did-not-start") },
+        {
+          // Inside the grace period in which an installer may still be working.
+          installRecord: JSON.stringify({
+            fromVersion: "1.2.3",
+            targetVersion: "1.2.4",
+            startedAt: 0,
+          }),
+        },
+      );
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const state = yield* (yield* configured).getState;
+          assert.equal(state.notAppliedVersion, "1.2.4");
+          assert.equal(state.notAppliedReason, "did-not-start");
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    });
   });
 });

@@ -50,6 +50,7 @@
     "./source-control-writing": "./src/sourceControlWriting.ts",
     "./environment-matrix": "./src/environmentMatrix.ts",
     "./environment-identity": "./src/environmentIdentity.ts",
+    "./mac-app-update": "./src/macAppUpdate.ts",
     "./update-servers": "./src/updateServers.ts",
     "./workflows": "./src/workflows.ts",
     "./model-search": "./src/modelSearch.ts",

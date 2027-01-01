@@ -15,6 +15,7 @@ import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopNetworkCost from "../app/DesktopNetworkCost.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -23,6 +24,7 @@ import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
+import * as MacAppReplacement from "./MacAppReplacement.ts";
 
 export const flushCallbacks = Effect.yieldNow;
 
@@ -58,6 +60,8 @@ export interface UpdatesHarnessOptions {
   readonly wslBackend?: boolean;
   readonly metered?: boolean;
   readonly alwaysOn?: boolean;
+  /** How an unsigned Mac app replaces itself. By default the platform updater installs. */
+  readonly macReplacement?: Partial<MacAppReplacement.MacAppReplacement["Service"]>;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -341,7 +345,21 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       }),
   });
 
+  const macStep = (step: string) => Effect.sync(() => void installSteps.push(step));
+  const layerMacReplacement = Layer.mock(MacAppReplacement.MacAppReplacement, {
+    support: () => Effect.succeed({ _tag: "NotApplicable" }),
+    prepare: () => macStep("prepare"),
+    recheck: () => macStep("recheck"),
+    backupDatabase: macStep("backupDatabase"),
+    beginSwap: () => macStep("beginSwap"),
+    confirmStarted: Effect.void,
+    takeResult: Effect.succeedNone,
+    ...options.macReplacement,
+  });
+
   const layer = DesktopUpdates.layer.pipe(
+    Layer.provide(layerMacReplacement),
+    Layer.provide(Layer.mock(ElectronApp.ElectronApp, { quit: macStep("quit") })),
     Layer.provide(
       Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {
         exitCode: () =>

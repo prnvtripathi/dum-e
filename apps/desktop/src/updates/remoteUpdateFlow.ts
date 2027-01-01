@@ -1,5 +1,8 @@
+import { macSwapFailureText } from "@dume/client-runtime/mac-app-update";
 import type { DesktopUpdateState } from "@dume/contracts/ipc";
 import type { DesktopUpdateRemoteOutcome } from "@dume/contracts/resourceTelemetry";
+
+import { m } from "../i18n/messages.ts";
 
 export type RemoteDesktopUpdateStep =
   | { readonly action: "check" }
@@ -37,6 +40,14 @@ export function offersNotAppliedVersion(state: DesktopUpdateState): boolean {
   );
 }
 
+export function notAppliedInstallReason(state: DesktopUpdateState): string {
+  const advice =
+    state.notAppliedReason === undefined
+      ? "Retry it from the desktop app there."
+      : m(macSwapFailureText[state.notAppliedReason]);
+  return `Update ${state.notAppliedVersion} did not apply on this machine. ${advice}`;
+}
+
 export function nextRemoteDesktopUpdateStep(
   state: DesktopUpdateState,
   attempts: RemoteDesktopUpdateAttempts,
@@ -62,7 +73,7 @@ export function nextRemoteDesktopUpdateStep(
     return {
       action: "done",
       outcome: "failed",
-      reason: `Update ${state.notAppliedVersion} did not apply on this machine. Retry it from the desktop app there.`,
+      reason: notAppliedInstallReason(state),
     };
   }
   // Match install admission, including retained downloads after unrelated background or earlier install errors.
