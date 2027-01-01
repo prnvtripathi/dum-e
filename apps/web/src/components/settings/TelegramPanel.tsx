@@ -95,7 +95,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
           description={gt`Create a bot with @BotFather in Telegram, then paste its token. It is saved on this machine and never shown again.`}
         >
           <form
-            className="flex flex-col gap-2 pb-3 sm:flex-row"
+            className="flex flex-col gap-2 pt-2 pb-3 sm:flex-row"
             onSubmit={(event) => {
               event.preventDefault();
               void run(
