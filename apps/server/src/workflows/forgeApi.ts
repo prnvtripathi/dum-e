@@ -36,6 +36,7 @@ export const issues = {
       "assignee",
       "sort",
       "limit",
+      "all",
     ]);
     return forge((all) => all.issues.list(query));
   },

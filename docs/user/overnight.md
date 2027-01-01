@@ -44,7 +44,7 @@ dume workflow start tasks --key "tasks-$(date +%F)-1" --input '{"project":"/User
 
 Open **Workflows**, read the question, choose **Pick** and give the numbers. Only an answer given in the app counts, and it waits 12 hours. The result holds the items you picked, as they were shown.
 
-- **Issues:** open ones with the label, oldest first, up to 10. The title and description only, no comments. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
+- **Issues:** open ones with the label, oldest first, up to 10. Each is shown with its description and then its comments, of which the oldest are left out when they do not all fit. Up to 1,000 labelled issues are read. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
 - **Notes:** up to 10 `.md` files straight inside the folder, by name. No subfolders, dot-files or links. Nothing is moved or changed. A first line that is a heading becomes the title.
 - **Shown in full or not offered.** Text over 4,000 characters, or holding something like a key, is listed without it and cannot be picked. At most 10 are offered, notes before issues.
 
@@ -140,7 +140,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
 | Field                 | Meaning                                                                                    | Against the night's input                |
 | --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
 | `builder`, `reviewer` | The models. `fallback` is taken if the first fails its check or quota before you are asked | The input wins, and has no fallback      |
-| `limits`              | `nightHours`, `session` and `longer` only                                                  | The lower number wins                    |
+| `limits`              | `nightHours`, `session`, `longer` and `points`                                             | The lower number wins                    |
 | `setup`, `checks`     | Commands for one project                                                                   | The input's `setup` wins. All checks run |
 | `protect`             | Files or folders protected like the ones [below](#protected-files)                         | `mayChange` can allow a file             |
 | `never`               | Files or folders no task may change                                                        | Nothing can allow it                     |

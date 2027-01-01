@@ -7,6 +7,7 @@ import {
   IssueListEntry,
   IssueRef,
   type IssueCreateResult,
+  type IssueListCursors,
   type IssueListState,
 } from "@dume/contracts/issue";
 import {
@@ -93,6 +94,9 @@ export interface PullRequestWatch {
       };
 }
 
+const ISSUE_PAGE = 200;
+const ALL_ISSUES = 1_000;
+
 // Checks take a moment to be listed after a push, so "none" only counts once it has stayed none.
 const NO_CHECKS_AFTER_MS = 2 * 60_000;
 
@@ -145,6 +149,8 @@ export interface IssueQuery {
   readonly sort?: "updated" | "created" | undefined;
   readonly limit?: number | undefined;
 }
+/** With `all`, every page up to the newest 1,000 instead of `limit`, or a failure: never a part. */
+export type IssueListQuery = IssueQuery & { readonly all?: boolean | undefined };
 export interface PullRequestQuery {
   readonly project: string;
   /** Defaults to open. */
@@ -311,7 +317,9 @@ export class WorkflowForge extends Context.Service<
   WorkflowForge,
   {
     readonly issues: {
-      readonly list: (query: IssueQuery) => Effect.Effect<ReadonlyArray<Issue>, WorkflowForgeError>;
+      readonly list: (
+        query: IssueListQuery,
+      ) => Effect.Effect<ReadonlyArray<Issue>, WorkflowForgeError>;
       readonly listPage: (query: IssueQuery) => Effect.Effect<IssuePage, WorkflowForgeError>;
       readonly read: (issue: IssueAddress) => Effect.Effect<IssueDetail, WorkflowForgeError>;
       readonly comment: (
@@ -500,7 +508,10 @@ export const layer = Layer.effect(
     const pullRequestTouched = (ref: PullRequestRef, seen: PullRequestSeen) =>
       noteReference(pullRequestReferenceOf(ref, seen));
 
-    const listIssuePage = Effect.fn("WorkflowForge.issues.listPage")(function* (query: IssueQuery) {
+    const listIssuePage = Effect.fn("WorkflowForge.issues.listPage")(function* (
+      query: IssueQuery,
+      cursors?: IssueListCursors,
+    ) {
       const result = yield* issues
         .list({
           projectId: yield* projectIdOf(query.project),
@@ -510,6 +521,7 @@ export const layer = Layer.effect(
           ...(query.assignee === undefined ? {} : { assignee: query.assignee }),
           ...(query.sort === undefined ? {} : { sort: query.sort }),
           ...(query.limit === undefined ? {} : { limit: query.limit }),
+          ...(cursors === undefined ? {} : { cursors }),
         })
         .pipe(
           Effect.mapError(
@@ -527,7 +539,27 @@ export const layer = Layer.effect(
       return {
         entries: result.entries,
         incomplete: result.errors.length > 0,
+        problem,
+        next: Object.keys(result.nextCursors).length === 0 ? undefined : result.nextCursors,
       };
+    });
+
+    const listAllIssues = Effect.fn("WorkflowForge.issues.listAll")(function* (query: IssueQuery) {
+      const found: Array<Issue> = [];
+      let cursors: IssueListCursors | undefined;
+      do {
+        const page = yield* listIssuePage({ ...query, limit: ISSUE_PAGE }, cursors);
+        if (page.problem !== undefined) {
+          return yield* new WorkflowForgeError({
+            reason: "Could not list issues",
+            cause: page.problem,
+          });
+        }
+        found.push(...page.entries);
+        // A page that adds nothing would be followed for ever.
+        cursors = page.entries.length === 0 ? undefined : page.next;
+      } while (cursors !== undefined && found.length < ALL_ISSUES);
+      return found.slice(0, ALL_ISSUES);
     });
 
     const listPullRequestPage = Effect.fn("WorkflowForge.pullRequests.listPage")(function* (
@@ -571,8 +603,11 @@ export const layer = Layer.effect(
 
     return WorkflowForge.of({
       issues: {
-        list: (query) => Effect.map(listIssuePage(query), (page) => page.entries),
-        listPage: listIssuePage,
+        list: (query) =>
+          query.all === true
+            ? listAllIssues(query)
+            : Effect.map(listIssuePage(query), (page) => page.entries),
+        listPage: (query) => listIssuePage(query),
         read: Effect.fn("WorkflowForge.issues.read")(function* (issue) {
           const ref = yield* issueRef(issue);
           const detail = yield* issues

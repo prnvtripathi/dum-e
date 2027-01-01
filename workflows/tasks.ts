@@ -51,6 +51,13 @@ interface Found {
   readonly refused?: string | undefined;
 }
 
+interface Sourced {
+  readonly found: ReadonlyArray<Found>;
+  readonly more: number;
+  /** What the person should know of how it was read. */
+  readonly problem?: string;
+}
+
 const TOO_LONG = "too long to show in full. Open it instead";
 
 const oneLine = (text: string) =>
@@ -87,6 +94,46 @@ const judge = (key: string, found: Found) =>
     return { title: oneLine(found.title), source, text: visible(text) };
   });
 
+const ALL_ISSUES = 1_000;
+
+type Issue =
+  ReturnType<typeof issues.read> extends Effect.Effect<infer A, unknown, unknown> ? A : never;
+
+/**
+ * The description, then the newest comments that fit beside it. The description is never cut: one
+ * that is too long by itself is refused by its length.
+ */
+const withComments = (issue: Issue) => {
+  if (issue.commentsUnavailable === true) {
+    return `${issue.body || "(no description)"}\n\nIts comments could not be read.`;
+  }
+  const older = issue.commentsCursor !== null;
+  if (issue.comments.length === 0 && !older) return issue.body;
+  const texts = issue.comments
+    .toSorted((a, b) => Date.parse(String(a.createdAt)) - Date.parse(String(b.createdAt)))
+    .map(
+      (comment) =>
+        `${comment.author?.login ?? "someone"}, ${String(comment.createdAt).slice(0, 10)}:\n${comment.body.trim()}`,
+    );
+  const withNewest = (kept: number) => {
+    const left = texts.length - kept;
+    const note = older
+      ? ["Older comments are left out."]
+      : left > 0
+        ? [`${left} older comment${left === 1 ? " is" : "s are"} left out.`]
+        : [];
+    return [
+      issue.body || "(no description)",
+      "Comments",
+      ...note,
+      ...(kept === 0 ? [] : texts.slice(-kept)),
+    ].join("\n\n");
+  };
+  let kept = texts.length;
+  while (kept > 0 && withNewest(kept).length > TEXT_LENGTH) kept--;
+  return withNewest(kept);
+};
+
 /** The open issues with the label, oldest first. */
 const fromIssues = (project: string, label: string) =>
   Effect.gen(function* () {
@@ -95,7 +142,7 @@ const fromIssues = (project: string, label: string) =>
       state: "open",
       labels: [label],
       sort: "created",
-      limit: 200,
+      all: true,
     });
     const oldest = [...listed]
       .sort((a, b) => Date.parse(String(a.createdAt)) - Date.parse(String(b.createdAt)))
@@ -109,7 +156,7 @@ const fromIssues = (project: string, label: string) =>
           Effect.map((issue) => ({
             title: issue.title,
             source: named(issue.author?.login),
-            text: issue.body,
+            text: withComments(issue),
           })),
           Effect.catch((error) =>
             Effect.succeed({
@@ -121,11 +168,17 @@ const fromIssues = (project: string, label: string) =>
         ),
       );
     }
-    return { found, more: listed.length - oldest.length };
+    return {
+      found,
+      more: listed.length - oldest.length,
+      ...(listed.length < ALL_ISSUES
+        ? {}
+        : { problem: "Only the newest 1,000 issues were read, so the oldest may be missing." }),
+    };
   });
 
 /** The notes in the folder, by name. A first line that is a heading names one. */
-const fromFolder = (folder: string) =>
+const fromFolder = (folder: string): Effect.Effect<Sourced, Error> =>
   Effect.try({
     try: () => {
       const names = ideaNames(folder);
@@ -151,6 +204,21 @@ const fromFolder = (folder: string) =>
     catch: (error) => error as Error,
   });
 
+/** One source that cannot be read leaves the other one. */
+const orProblem = <E extends { readonly message: string }, R>(
+  what: string,
+  source: Effect.Effect<Sourced, E, R>,
+) =>
+  source.pipe(
+    Effect.catch((error) =>
+      Effect.succeed<Sourced>({
+        found: [],
+        more: 0,
+        problem: `${what} could not be read: ${cut(error.message)}`,
+      }),
+    ),
+  );
+
 const read = (project: string, runId: string) =>
   Effect.gen(function* () {
     const no = (reason: string) => ({ ok: false as const, reason });
@@ -167,22 +235,15 @@ const read = (project: string, runId: string) =>
     const found: Array<Found> = [];
     let waiting = 0;
     // Your own notes come first, or a busy label would take every place.
-    for (const [what, source] of [
-      ["The folder", folder === undefined ? undefined : fromFolder(folder)],
-      ["GitHub", label === undefined ? undefined : fromIssues(project, label)],
-    ] as const) {
+    for (const source of [
+      folder === undefined ? undefined : orProblem("The folder", fromFolder(folder)),
+      label === undefined ? undefined : orProblem("GitHub", fromIssues(project, label)),
+    ]) {
       if (source === undefined) continue;
-      yield* source.pipe(
-        Effect.map((each) => {
-          found.push(...each.found);
-          waiting += each.more;
-        }),
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            problems.push(`${what} could not be read: ${cut(error.message)}`);
-          }),
-        ),
-      );
+      const each = yield* source;
+      found.push(...each.found);
+      waiting += each.more;
+      if (each.problem !== undefined) problems.push(each.problem);
     }
     const items: Array<(typeof Item)["Type"]> = [];
     let offered = 0;

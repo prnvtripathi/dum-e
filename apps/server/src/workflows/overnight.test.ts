@@ -2582,15 +2582,18 @@ it.live("a settings file that is not understood stops the night and names the fi
 );
 
 /** GitHub with these issues. `bodies` may be edited while the question waits. */
-const github = (bodies: Array<{ title: string; body: string }>) => {
+const github = (
+  bodies: Array<{ title: string; body: string; [more: string]: unknown }>,
+  total = bodies.length,
+) => {
   const queries: Array<object> = [];
   const entry = (index: number) => ({
     key: `${index + 1}`,
     displayKey: `#${index + 1}`,
-    title: bodies[index]!.title,
+    title: bodies[index]?.title ?? `Issue ${index + 1}`,
     url: `https://github.test/o/r/issues/${index + 1}`,
     author: { login: "maria" },
-    createdAt: `2027-01-0${index + 1}T00:00:00.000Z`,
+    createdAt: DateTime.formatIso(DateTime.makeUnsafe(index * 86_400_000)),
   });
   const forge = WorkflowForge.of({
     ...unavailable,
@@ -2600,12 +2603,18 @@ const github = (bodies: Array<{ title: string; body: string }>) => {
         Effect.sync(() => {
           queries.push(query);
           // Newest first, as a tracker lists them.
-          return bodies.map((_, index) => entry(index)).reverse() as never;
+          return Array.from({ length: total }, (_, index) => entry(index)).reverse() as never;
         }),
       read: (issue) =>
         Effect.sync(() => {
           const index = Number((issue as { readonly key: string }).key) - 1;
-          return { ...entry(index), body: bodies[index]!.body } as never;
+          return {
+            comments: [],
+            commentsCursor: null,
+            ...entry(index),
+            body: "",
+            ...bodies[index],
+          } as never;
         }),
     },
   });
@@ -2722,6 +2731,79 @@ it.live("only what a person picks in the app comes out, as it was shown", () =>
     ]);
     // A link swapped in after the listing is not followed.
     assert.throws(() => readIdea(folder, "link.md", 100));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("issues are offered oldest first with their comments, newest kept when they are long", () =>
+  Effect.gen(function* () {
+    const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+    const said = (login: string, body: string, day: number) => ({
+      author: { login },
+      body,
+      createdAt: `2027-01-0${day}T10:00:00.000Z`,
+    });
+    const long = "x".repeat(1_900);
+    const { forge, queries } = github(
+      [
+        {
+          title: "Totals",
+          body: "They are wrong.",
+          comments: [said("ann", "Only for EUR.", 2), said("bo", "And GBP.\u202E", 3)],
+        },
+        {
+          title: "Long talk",
+          body: "Start.",
+          comments: [
+            said("a", `first${long}`, 1),
+            said("b", `second${long}`, 2),
+            said("c", `third${long}`, 3),
+          ],
+        },
+        { title: "Leaky", body: "Fine.", comments: [said("d", `Use ${key}`, 1)] },
+        { title: "No comments read", body: "Fine too.", commentsUnavailable: true },
+        { title: "Older ones", body: "", comments: [said("e", "Recent.", 1)], commentsCursor: "c" },
+        {
+          title: "One huge comment",
+          body: "Body stays.",
+          comments: [said("f", long.repeat(3), 1)],
+        },
+      ],
+      1_000,
+    );
+    const scan = Checks.of({
+      ...safe,
+      secrets: ({ cwd }) =>
+        Effect.succeed(
+          NodeFS.readFileSync(NodePath.join(cwd, "output.txt"), "utf8").includes(key)
+            ? { ok: false as const, reason: "A key.", matches: [], more: false }
+            : { ok: true as const },
+        ),
+    });
+    const run = yield* askSources({ label: "overnight" }, forge, scan);
+    assert.deepInclude(queries[0], { all: true });
+    const shown = yield* run.body;
+    assert.include(shown, "1. Totals\n");
+    assert.include(shown, "10. Issue 10\n");
+    assert.include(shown, "990 more wait");
+    assert.include(shown, "Only the newest 1,000");
+    assert.include(
+      shown,
+      "They are wrong.\n\nComments\n\nann, 2027-01-02:\nOnly for EUR.\n\nbo, 2027-01-03:\nAnd GBP.⟨U+202E⟩",
+    );
+    assert.include(
+      shown,
+      "Start.\n\nComments\n\n1 older comment is left out.\n\nb, 2027-01-02:\nsecond",
+    );
+    assert.include(shown, "c, 2027-01-03:\nthird");
+    assert.notInclude(shown, "firstx");
+    assert.include(shown, "3. (title withheld)\n   holds something like a key");
+    assert.notInclude(shown, key);
+    assert.include(shown, "Fine too.\n\nIts comments could not be read.");
+    assert.include(
+      shown,
+      "(no description)\n\nComments\n\nOlder comments are left out.\n\ne, 2027-01-01:\nRecent.",
+    );
+    assert.include(shown, "Body stays.\n\nComments\n\n1 older comment is left out.");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
