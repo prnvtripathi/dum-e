@@ -95,14 +95,19 @@ export function ProjectNotesSection({
   return <Notes environmentId={environmentId} projectId={projectId} />;
 }
 
+/** The one open edit. Held above the rows, which a refetch can move or unmount. */
+interface NoteEdit {
+  readonly noteId: ProjectNote["noteId"];
+  readonly text: string;
+}
+
 function NotesFrame(props: {
-  ref?: React.Ref<HTMLElement>;
   count?: number | undefined;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section ref={props.ref} className="flex flex-col gap-1">
+    <section className="flex flex-col gap-1">
       <div className="flex min-h-7 items-center justify-between gap-2 px-2">
         <h2 className="flex items-baseline gap-2 font-medium text-sm">
           <T>Notes</T>
@@ -125,21 +130,17 @@ function Notes(scope: NotesScope) {
   const save = useAtomCommand(projectNotesEnvironment.save);
   const failureText = useFailureText();
   const changed = () => setVersion((current) => current + 1);
-  const section = useRef<HTMLElement>(null);
+  const [edit, setEdit] = useState<NoteEdit | null>(null);
 
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- agents add notes while the window is away
   useEffect(() => {
-    const onFocus = () => {
-      // A refetch can move a note to the next page, which would drop what is typed in its editor.
-      if (!section.current?.querySelector("form")) setVersion((current) => current + 1);
-    };
+    const onFocus = () => setVersion((current) => current + 1);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
   return (
     <NotesFrame
-      ref={section}
       count={query.data?.total}
       action={
         canWrite && !adding ? (
@@ -194,6 +195,9 @@ function Notes(scope: NotesScope) {
             version={version}
             changed={changed}
             canWrite={canWrite}
+            edit={edit}
+            setEdit={setEdit}
+            editFound={false}
             more={pages - 1}
             showMore={() => setPages((current) => current + 1)}
           />
@@ -208,19 +212,36 @@ interface PageProps {
   readonly version: number;
   readonly changed: () => void;
   readonly canWrite: boolean;
+  readonly edit: NoteEdit | null;
+  readonly setEdit: React.Dispatch<React.SetStateAction<NoteEdit | null>>;
+  /** Whether a newer page holds the note being edited. */
+  readonly editFound: boolean;
   /** How many older pages to show after this one. */
   readonly more: number;
   readonly showMore: () => void;
 }
 
 function NotesPage({ data, ...props }: PageProps & { data: ProjectNotesListResult }) {
+  const { edit, setEdit } = props;
+  const editFound = props.editFound || data.notes.some((note) => note.noteId === edit?.noteId);
+  // The whole list was read without it, so it was deleted elsewhere.
+  const editGone = edit !== null && data.nextCursor === null && !editFound;
+  // oxlint-disable-next-line dume/no-unreasoned-state-sync -- only the last page learns from the server that the edited note is gone
+  useEffect(() => {
+    if (editGone) setEdit(null);
+  }, [editGone, setEdit]);
   return (
     <>
       {data.notes.map((note) => (
         <NoteRow key={note.noteId} note={note} {...props} />
       ))}
       {data.nextCursor === null ? null : props.more > 0 ? (
-        <OlderNotes {...props} more={props.more - 1} cursor={data.nextCursor} />
+        <OlderNotes
+          {...props}
+          editFound={editFound}
+          more={props.more - 1}
+          cursor={data.nextCursor}
+        />
       ) : (
         <li className="pt-1">
           <Button variant="ghost" size="sm" onClick={props.showMore}>
@@ -247,14 +268,20 @@ function NoteRow({
   scope,
   changed,
   canWrite,
+  edit,
+  setEdit,
 }: {
   note: ProjectNote;
   scope: NotesScope;
   changed: () => void;
   canWrite: boolean;
+  edit: NoteEdit | null;
+  setEdit: PageProps["setEdit"];
 }) {
   const gt = useGT();
-  const [editing, setEditing] = useState(false);
+  const editing = edit?.noteId === note.noteId ? edit : null;
+  const stopEditing = () =>
+    setEdit((current) => (current?.noteId === note.noteId ? null : current));
   const [failure, setFailure] = useState<string | null>(null);
   const save = useAtomCommand(projectNotesEnvironment.save);
   const remove = useAtomCommand(projectNotesEnvironment.remove);
@@ -281,9 +308,10 @@ function NoteRow({
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         {editing ? (
           <NoteEditor
-            initial={note.text}
+            initial={editing.text}
             label={gt`Edit note`}
-            onCancel={() => setEditing(false)}
+            onText={(text) => setEdit({ noteId: note.noteId, text })}
+            onCancel={stopEditing}
             onSave={async (text) => {
               const result = await save({
                 environmentId: scope.environmentId,
@@ -291,7 +319,7 @@ function NoteRow({
               });
               const why = failureText(result);
               if (why === null) {
-                setEditing(false);
+                stopEditing();
                 changed();
               }
               return why;
@@ -349,7 +377,7 @@ function NoteRow({
             <MoreHorizontalIcon />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={() => setEditing(true)}>
+            <MenuItem onClick={() => setEdit({ noteId: note.noteId, text: note.text })}>
               <T>Edit</T>
             </MenuItem>
             <MenuItem variant="destructive" onClick={() => void deleteNote()}>
@@ -366,6 +394,7 @@ function NoteRow({
 function NoteEditor(props: {
   initial: string;
   label: string;
+  onText?: (text: string) => void;
   onSave: (text: string) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -397,7 +426,10 @@ function NoteEditor(props: {
         aria-label={props.label}
         aria-invalid={tooLong || undefined}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value);
+          props.onText?.(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
