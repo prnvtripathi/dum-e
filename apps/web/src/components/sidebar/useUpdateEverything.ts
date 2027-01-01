@@ -7,7 +7,8 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
-import { useRunningAppVersion } from "~/state/desktopUpdate";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { useDesktopUpdateState, useRunningAppVersion } from "~/state/desktopUpdate";
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { npmReleaseAtom } from "~/state/npmRelease";
@@ -20,6 +21,7 @@ import {
 } from "@dume/client-runtime/provider-update-all";
 import { useProviderUpdates, useUncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
+import { hasRunningWorkAtom } from "./runningWork";
 import {
   type ChannelSwitchRelease,
   closeFinishedUpdateRun,
@@ -74,6 +76,7 @@ export function useUpdateEverything(
   const { environments } = useEnvironments();
   const resolve = useMessages();
   const appVersion = useRunningAppVersion();
+  const unsignedMac = useDesktopUpdateState()?.unsignedMac === true;
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const sessionStates = useAtomValue(environmentSessionStatesAtom(environmentIds));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
@@ -202,6 +205,13 @@ export function useUpdateEverything(
         UpdateRunMachine["environmentId"],
         { outcomes: ProviderUpdateRunOutcome[]; failure: string | null }
       >();
+      const runningWork = hasRunningWorkAtom(
+        environmentIdsKey(
+          machines.flatMap((machine) => (machine.hostedByThisApp ? [machine.environmentId] : [])),
+        ),
+      );
+      // Keeps the counts live until the restart is decided.
+      const releaseRunningWork = unsignedMac ? appAtomRegistry.mount(runningWork) : undefined;
       const finishedServers: Array<{ label: string; outcome: ServerUpdateOutcome }> = [];
       try {
         const outcome = await runUpdateEverything({
@@ -291,7 +301,10 @@ export function useUpdateEverything(
         if (
           outcome.localVersion !== null &&
           installLocal &&
-          (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS))
+          (await waitForUpdateRestart(
+            UPDATE_RESTART_DELAY_MS,
+            unsignedMac ? () => appAtomRegistry.get(runningWork) : undefined,
+          ))
         ) {
           setUpdateEverythingRun((run) => run && { ...run, phase: "installing", restartAt: null });
           const version = resolveInstallVersion
@@ -317,6 +330,8 @@ export function useUpdateEverything(
       } catch (error) {
         setUpdateEverythingRun(() => null);
         throw error;
+      } finally {
+        releaseRunningWork?.();
       }
     },
   };

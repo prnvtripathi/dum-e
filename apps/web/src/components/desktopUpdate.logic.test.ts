@@ -5,6 +5,7 @@ import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateActionError,
   installDesktopUpdate,
+  manualUpdateText,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
 
@@ -50,6 +51,14 @@ describe("desktop update button state", () => {
     };
     expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
     expect(getDesktopUpdateButtonTooltip(state)).toContain("Click to retry");
+  });
+
+  it("says why a Mac needs the download, and otherwise explains Linux packages", () => {
+    const manual = { ...baseState, status: "manual" as const, availableVersion: "1.1.0" };
+    expect(manualUpdateText({ ...manual, manualReason: "no-write-access" })).toContain(
+      "can’t replace Dum-E in this folder",
+    );
+    expect(manualUpdateText(manual)).toContain("AppImage");
   });
 
   it("reports an install the desktop refuses after accepting it", async () => {
