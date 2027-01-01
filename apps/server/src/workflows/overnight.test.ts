@@ -46,6 +46,7 @@ import { priceTurns } from "../usage/turnCost.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as NightData from "./nightData.ts";
+import { digest, installShipped, shippedFiles } from "./shipped.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { Checks } from "./checks.ts";
@@ -1010,6 +1011,30 @@ it.live("a check ends the processes a crashed server left, and no one else's", (
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it("Dum-E writes its own workflows, and never over a file someone changed", () => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(scratch, "shipped-"));
+  const read = (file: string) => NodeFS.readFileSync(NodePath.join(folder, file), "utf8");
+  const release = (text: string) => ({ "night.ts": text, "night/run.ts": `${text} run` });
+  const old = digest("copied");
+  // A copy made by hand from a release, which has no record, is brought up to date.
+  write(folder, { "night.ts": "copied" });
+  assert.deepStrictEqual(installShipped(folder, release("one"), { "night.ts": old }), []);
+  assert.equal(read("night.ts"), "one");
+  assert.deepStrictEqual(installShipped(folder, release("two"), {}), []);
+  assert.equal(read("night/run.ts"), "two run");
+  // One file changed or linked elsewhere keeps the whole set as it is.
+  write(folder, { "night/run.ts": "mine" });
+  assert.deepStrictEqual(installShipped(folder, release("three"), {}), ["night/run.ts"]);
+  assert.equal(read("night.ts"), "two");
+  NodeFS.rmSync(NodePath.join(folder, "night/run.ts"));
+  NodeFS.symlinkSync(NodePath.join(folder, "night.ts"), NodePath.join(folder, "night/run.ts"));
+  assert.deepStrictEqual(installShipped(folder, release("three"), {}), ["night/run.ts"]);
+  // What is embedded is the repository's folder, without the type declarations.
+  const files = Object.keys(shippedFiles());
+  assert.include(files, "overnight/run.ts");
+  assert.notInclude(files, "overnight/globals.d.ts");
+});
 
 it.live("a check gets a bare environment and leaves no process or worktree behind", () =>
   Effect.gen(function* () {
