@@ -43,7 +43,7 @@ export const DesktopConfig = Config.all({
   xdgDataHome: xdgBaseDirectory("XDG_DATA_HOME"),
   dumeHome: trimmedString("DUME_HOME"),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
-  /** Development only: its own profile, so side-by-side dev windows don't share one or its lock. */
+  /** Development and mock updates only: its own profile, so windows don't share one or its lock. */
   userDataDirectoryOverride: trimmedString("DUME_DESKTOP_USER_DATA_DIR"),
   appUserModelIdOverride: trimmedString("DUME_DESKTOP_APP_USER_MODEL_ID"),
   devRemoteDumeServerEntryPath: trimmedString("DUME_DEV_REMOTE_DUME_SERVER_ENTRY_PATH"),

@@ -245,6 +245,25 @@ export interface DesktopRuntimeInfo {
   runningUnderArm64Translation: boolean;
 }
 
+/** Why an unsigned Mac app can't be replaced where it is. */
+export const MacReplaceBlockSchema = Schema.Literals([
+  "translocated",
+  "disk-image",
+  "no-write-access",
+  "no-atomic-swap",
+  "other-feed",
+]);
+export type MacReplaceBlock = typeof MacReplaceBlockSchema.Type;
+
+/** Why the swap script left, or put back, the old Mac app. */
+export const MacSwapFailureSchema = Schema.Literals([
+  "still-running",
+  "swap-refused",
+  "did-not-start",
+  "rollback-refused",
+]);
+export type MacSwapFailure = typeof MacSwapFailureSchema.Type;
+
 export interface DesktopUpdateState {
   /** In-app installation is enabled. Only status "disabled" rules out release checks too. */
   enabled: boolean;
@@ -268,6 +287,12 @@ export interface DesktopUpdateState {
   channelBlockedByPolicy?: true;
   /** The check failed only because this build's track differs from the saved `channel`. */
   trackMismatch?: { readonly buildChannel: DesktopUpdateChannel };
+  /** An ad hoc signed Mac build that replaces itself, so clients hold its restart for running work. */
+  unsignedMac?: true;
+  /** Why this Mac can only offer the download. Set with status "manual". */
+  manualReason?: MacReplaceBlock;
+  /** What stopped the install of `notAppliedVersion`. */
+  notAppliedReason?: MacSwapFailure;
 }
 
 export interface DesktopUpdateReleaseNote {
@@ -313,6 +338,9 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   notAppliedVersion: Schema.optionalKey(Schema.String),
   channelBlockedByPolicy: Schema.optionalKey(Schema.Literal(true)),
   trackMismatch: Schema.optionalKey(Schema.Struct({ buildChannel: DesktopUpdateChannelSchema })),
+  unsignedMac: Schema.optionalKey(Schema.Literal(true)),
+  manualReason: Schema.optionalKey(MacReplaceBlockSchema),
+  notAppliedReason: Schema.optionalKey(MacSwapFailureSchema),
 });
 
 export const DesktopCliCommandStateSchema = Schema.Struct({

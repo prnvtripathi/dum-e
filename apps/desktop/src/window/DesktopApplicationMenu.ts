@@ -1,3 +1,4 @@
+import { macReplaceBlockText } from "@dume/client-runtime/mac-app-update";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -138,9 +139,11 @@ const checkForUpdatesFromMenu = Effect.fn("desktop.menu.checkForUpdates")(functi
       title: m(msg("Manual update required")),
       message: m(msg`Dum-E ${{ version: updateState.availableVersion }} is available.`),
       detail: m(
-        msg(
-          "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
-        ),
+        updateState.manualReason === undefined
+          ? msg(
+              "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+            )
+          : macReplaceBlockText[updateState.manualReason],
       ),
       buttons: [m(msg("Open downloads")), m(msg("Later"))],
       defaultId: 0,

@@ -358,6 +358,42 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("keeps mock-update Mac builds apart from the installed app", () =>
+    Effect.gen(function* () {
+      const identity = (mockUpdates: boolean) =>
+        createBuildConfig("mac", "dmg", "0.0.33", false, mockUpdates, undefined, undefined).pipe(
+          Effect.map((config) => {
+            const mac = config.mac as {
+              extendInfo: Record<string, unknown>;
+              protocols?: ReadonlyArray<unknown>;
+            };
+            return {
+              appId: config.appId,
+              productName: config.productName,
+              packageName: (config.extraMetadata as { name: string } | undefined)?.name,
+              opensLinks: mac.protocols !== undefined,
+              opensPages: mac.extendInfo.CFBundleDocumentTypes !== undefined,
+            };
+          }),
+        );
+
+      assert.deepEqual(yield* identity(true), {
+        appId: "com.dume.app.updatetest",
+        productName: "Dum-E Update Test",
+        packageName: "dume-update-test",
+        opensLinks: false,
+        opensPages: false,
+      });
+      assert.deepEqual(yield* identity(false), {
+        appId: "com.dume.app",
+        productName: "Dum-E (Beta)",
+        packageName: undefined,
+        opensLinks: true,
+        opensPages: true,
+      });
+    }),
+  );
+
   it.effect("names the layered Mac icon only when its catalog was compiled", () =>
     Effect.gen(function* () {
       const iconConfig = (macIconCatalog: boolean) =>

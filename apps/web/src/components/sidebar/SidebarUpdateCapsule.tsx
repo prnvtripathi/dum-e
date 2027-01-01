@@ -23,6 +23,7 @@ import {
 import {
   dismissSettledUpdateRunMachines,
   postponeUpdateRestart,
+  restartForUpdateNow,
   retryFailedUpdateRunServers,
 } from "./updateEverythingRun";
 
@@ -67,6 +68,7 @@ function localStatusLabel(
 ) {
   const seconds = restartSecondsLeft(run, now);
   if (seconds !== null) return resolve(msg`restarts in ${{ seconds }}s`);
+  if (run.phase === "held") return resolve(msg("agents are working"));
   if (run.phase === "installing") return resolve(msg("restarting"));
   if (local?.status === "downloading") {
     return local.percent === null
@@ -105,9 +107,18 @@ export function SidebarUpdateCapsule({
   const compactCountdown = restartSeconds === null ? null : m(msg`${{ seconds: restartSeconds }}s`);
 
   const actionLabel =
-    view.action === "later" ? gt`Later` : view.action === "retry" ? gt`Retry` : gt`Dismiss`;
+    view.action === "later"
+      ? gt`Later`
+      : view.action === "restart"
+        ? gt`Restart now`
+        : view.action === "retry"
+          ? gt`Retry`
+          : gt`Dismiss`;
+  // Most of a narrow capsule is its action, so a click meant to open it would restart.
+  const showsInlineAction = view.action !== null && view.action !== "restart";
   const runAction = () => {
     if (view.action === "later") postponeUpdateRestart();
+    else if (view.action === "restart") restartForUpdateNow();
     else if (view.action === "retry") {
       retryFailedUpdateRunServers(
         updateServer,
@@ -158,7 +169,7 @@ export function SidebarUpdateCapsule({
             <span className="text-warning tabular-nums"> {view.slow.elapsed}</span>
           ) : null}
         </span>
-        {view.action !== null ? (
+        {showsInlineAction ? (
           <button
             type="button"
             className={cn(
@@ -175,7 +186,7 @@ export function SidebarUpdateCapsule({
         <span
           className={cn(
             "pointer-events-none relative grid size-8 shrink-0 place-items-center",
-            view.action !== null && "@min-[5rem]/sidebar-update:hidden",
+            showsInlineAction && "@min-[5rem]/sidebar-update:hidden",
             restartSeconds !== null &&
               "rounded-full text-xs font-medium tabular-nums ring-1 ring-current/22 ring-inset",
           )}
@@ -234,6 +245,11 @@ export function SidebarUpdateCapsule({
               <Button size="xs" variant="outline" onClick={runAction}>
                 {actionLabel}
               </Button>
+              {view.action === "restart" ? (
+                <Button size="xs" variant="ghost" onClick={postponeUpdateRestart}>
+                  <T>Later</T>
+                </Button>
+              ) : null}
               {settled && failed && view.action !== "dismiss" ? (
                 <Button size="xs" variant="ghost" onClick={dismissSettledUpdateRunMachines}>
                   <T>Dismiss</T>

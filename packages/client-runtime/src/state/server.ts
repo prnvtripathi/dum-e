@@ -1793,6 +1793,7 @@ export function createServerEnvironmentAtoms<R, E>(
     nightReport,
     workflowsLive,
     workflowsLiveAcross,
+    workflowCounts,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,

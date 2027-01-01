@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AVAILABLE_CONNECTION_STATE } from "@dume/client-runtime/connection";
 import { thrownErrorMessage } from "@dume/client-runtime/errors";
+import { macSwapFailureText } from "@dume/client-runtime/mac-app-update";
 import {
   ServerUpdateTerminalError,
   nudgeReconnectDuringUpdateRestart,
@@ -193,15 +194,26 @@ export function waitForServerUpdateHandoff(
 
 let decideRestart: ((restart: boolean) => void) | null = null;
 
-export function waitForUpdateRestart(delayMs: number): Promise<boolean> {
+/**
+ * With `hasRunningWork`, work found when the countdown would start or end holds the restart until
+ * the user decides. Work that finishes meanwhile does not restart the app by itself.
+ */
+export function waitForUpdateRestart(
+  delayMs: number,
+  hasRunningWork: () => boolean = () => false,
+): Promise<boolean> {
   return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const decide = (restart: boolean) => {
       clearTimeout(timer);
       decideRestart = null;
       resolve(restart);
     };
-    const timer = setTimeout(() => decide(true), delayMs);
+    const hold = () =>
+      setUpdateEverythingRun((run) => run && { ...run, phase: "held", restartAt: null });
     decideRestart = decide;
+    if (hasRunningWork()) return hold();
+    timer = setTimeout(() => (hasRunningWork() ? hold() : decide(true)), delayMs);
     setUpdateEverythingRun(
       (run) => run && { ...run, phase: "countdown", restartAt: Date.now() + delayMs },
     );
@@ -210,6 +222,10 @@ export function waitForUpdateRestart(delayMs: number): Promise<boolean> {
 
 export function postponeUpdateRestart(): void {
   decideRestart?.(false);
+}
+
+export function restartForUpdateNow(): void {
+  decideRestart?.(true);
 }
 
 const SAVED_RESULT_KEY = "dume:update-everything-result:v1";
@@ -491,9 +507,12 @@ export function startDesktopUpdateLaunchNotice(m: M = mSource): () => void {
         stackedThreadToast({
           type: "error",
           title: m(msg("Update did not apply")),
-          description: m(
-            msg`Dum-E is still on ${{ current: state.currentVersion }}. Install ${{ version: notAppliedVersion }} again from the update button.`,
-          ),
+          description:
+            state.notAppliedReason === undefined
+              ? m(
+                  msg`Dum-E is still on ${{ current: state.currentVersion }}. Install ${{ version: notAppliedVersion }} again from the update button.`,
+                )
+              : `${m(msg`Dum-E is still on ${{ current: state.currentVersion }}.`)} ${m(macSwapFailureText[state.notAppliedReason])}`,
         }),
       );
     },

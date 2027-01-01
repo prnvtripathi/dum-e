@@ -29,7 +29,7 @@ import {
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
-  manualUpdateGuidance,
+  manualUpdateText,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
 } from "../desktopUpdate.logic";
@@ -239,7 +239,7 @@ export async function confirmAndInstallLocalUpdate(
   await installLocalUpdate(bridge, version);
 }
 
-function ManualUpdateNotice({ version }: { version: string }) {
+function ManualUpdateNotice({ version, state }: { version: string; state: DesktopUpdateState }) {
   const gt = useGT();
   const messages = useMessages();
   const [dismissed, dismiss] = useLocalStorage("dume:dismissed-manual-update", "", Schema.String);
@@ -261,7 +261,7 @@ function ManualUpdateNotice({ version }: { version: string }) {
         </PopoverTrigger>
         <PopoverPopup side="top" align="end" width="md">
           <PopoverTitle>{title}</PopoverTitle>
-          <p className="mt-2 text-sm text-muted-foreground">{messages(manualUpdateGuidance)}</p>
+          <p className="mt-2 text-sm text-muted-foreground">{manualUpdateText(state, messages)}</p>
           <div className="mt-3 flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => dismiss(version)}>
               <T>Dismiss</T>
@@ -338,7 +338,8 @@ function SidebarUpdateControl() {
     runsEverything ||
     (localUpdateVersion !== null &&
       !isDownloading &&
-      everything.rows.some((row) => row.skipped !== null));
+      // An unsigned Mac always gets the countdown, which waits for running agents.
+      (state?.unsignedMac === true || everything.rows.some((row) => row.skipped !== null)));
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
@@ -720,7 +721,9 @@ function SidebarUpdateControl() {
 
   return (
     <>
-      {manualVersion && state && !run ? <ManualUpdateNotice version={manualVersion} /> : null}
+      {manualVersion && state && !run ? (
+        <ManualUpdateNotice version={manualVersion} state={state} />
+      ) : null}
       {control}
       {confirmDialog}
     </>

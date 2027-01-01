@@ -2,6 +2,17 @@
 
 What changed in each Dum-E release, newest first. Numbers link to pull requests.
 
+## 1.1.1 (unreleased)
+
+### Before you update
+
+- On a Mac, install this version by hand one last time: download the new `.dmg`. Later versions install from the **Update** button.
+
+### Updates
+
+- **[Update button on a Mac](docs/user/updating.md#update-the-mac-app):** downloads the new version, checks it, replaces the app and reopens it. If the new version does not start, the old one comes back. The database is copied first.
+- **No surprise restarts on a Mac:** while agents or a workflow are running, the restart waits for your click.
+
 ## 1.1.0 (2027-01-01)
 
 Agents you can limit, stop and leave alone overnight, and a way to follow them from your phone.

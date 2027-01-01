@@ -528,7 +528,8 @@ export interface UpdateEverythingRun {
   /** Track switches retry through their planner, which re-checks each database. */
   readonly trackSwitch?: boolean;
   readonly localVersion: string | null;
-  readonly phase: "updating" | "countdown" | "installing";
+  /** "held": ready to restart, but agents work, so only a click restarts the app. */
+  readonly phase: "updating" | "countdown" | "held" | "installing";
   readonly restartAt: number | null;
   readonly machines: ReadonlyArray<UpdateRunMachine>;
 }
@@ -633,7 +634,7 @@ export interface UpdateCapsuleView {
   readonly tone: "default" | "slow" | "failed";
   readonly label: string;
   readonly slow?: { readonly status: string; readonly elapsed: string };
-  readonly action: "later" | "retry" | "dismiss" | null;
+  readonly action: "later" | "restart" | "retry" | "dismiss" | null;
 }
 
 const isActive = (status: UpdateRunMachineStatus) => status !== "done" && status !== "failed";
@@ -651,6 +652,13 @@ export function describeUpdateCapsule(
       tone: "default",
       label: resolve(msg`Restart in ${{ seconds }}s`),
       action: "later",
+    };
+  }
+  if (run.phase === "held") {
+    return {
+      tone: "default",
+      label: resolve(msg("On hold")),
+      action: "restart",
     };
   }
   if (run.phase === "installing") {

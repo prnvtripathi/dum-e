@@ -9,9 +9,12 @@ import { toastManager } from "../ui/toast";
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 import type { UpdateEverythingRun } from "./updateEverything.logic";
 import {
+  postponeUpdateRestart,
+  restartForUpdateNow,
   retryFailedUpdateRunServers,
   setUpdateEverythingRun,
   startDesktopUpdateLaunchNotice,
+  waitForUpdateRestart,
 } from "./updateEverythingRun";
 
 function relaunchWhileRestarting(environmentId: EnvironmentId, updateId?: string) {
@@ -188,5 +191,63 @@ describe("retryFailedUpdateRunServers", () => {
       { environmentId: "already-updated", result: "done", retryable: false },
       { environmentId: "behind", result: null, retryable: true },
     ]);
+  });
+});
+
+describe("waitForUpdateRestart", () => {
+  const readyToRestart: UpdateEverythingRun = {
+    localVersion: "9.9.9",
+    phase: "updating",
+    restartAt: null,
+    machines: [],
+  };
+  /** Starts the countdown and reports the phase and the decision, if one was made. */
+  function startRestart(hasRunningWork?: () => boolean) {
+    vi.useFakeTimers();
+    let phase: string | undefined;
+    let decision: boolean | undefined;
+    setUpdateEverythingRun(() => readyToRestart);
+    void waitForUpdateRestart(5_000, hasRunningWork).then((restart) => {
+      decision = restart;
+    });
+    return async (afterMs = 0) => {
+      await vi.advanceTimersByTimeAsync(afterMs);
+      setUpdateEverythingRun((run) => {
+        phase = run?.phase;
+        return run;
+      });
+      return { phase, decision };
+    };
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+    setUpdateEverythingRun(() => null);
+  });
+
+  it("restarts after the countdown when nothing runs", async () => {
+    const after = startRestart(() => false);
+    expect(await after(4_999)).toEqual({ phase: "countdown", decision: undefined });
+    expect(await after(1)).toMatchObject({ decision: true });
+  });
+
+  it.each([
+    { when: "already works", quietMs: 0 },
+    { when: "starts during the countdown", quietMs: 1_000 },
+  ])("holds for a click when an agent $when", async ({ quietMs }) => {
+    let working = quietMs === 0;
+    const after = startRestart(() => working);
+    await after(quietMs);
+    working = true;
+    expect(await after(60_000)).toEqual({ phase: "held", decision: undefined });
+    working = false;
+    expect(await after(60_000)).toEqual({ phase: "held", decision: undefined });
+    restartForUpdateNow();
+    expect(await after()).toMatchObject({ decision: true });
+  });
+
+  it("stays on this version when a held restart is postponed", async () => {
+    const after = startRestart(() => true);
+    postponeUpdateRestart();
+    expect(await after(60_000)).toMatchObject({ decision: false });
   });
 });

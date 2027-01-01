@@ -32,4 +32,19 @@ Windows packages the bundled server in `resources/server.asar`, with native modu
 
 ## Signing
 
-Builds are unsigned. macOS can't install in-app updates for an unsigned app, so update it there by downloading the new `.dmg`. To sign, give the packager `--signed` and the credentials [`build-desktop-artifact.ts`](../../scripts/build-desktop-artifact.ts) reads.
+Mac builds have only an ad hoc signature. Squirrel.Mac refuses to update those, so [`MacAppReplacement.ts`](../../apps/desktop/src/updates/MacAppReplacement.ts) replaces the app itself. To sign, give the packager `--signed` and the credentials [`build-desktop-artifact.ts`](../../scripts/build-desktop-artifact.ts) reads. A signed build goes back to Squirrel.Mac.
+
+The updater needs `latest-mac.yml` and the `.zip` it names from the same build. If you upload Mac files by hand, upload both with the `.dmg`. Keep the product name and bundle ID, or installed apps refuse the update.
+
+The updater checks the `.zip` against the sha512 in `latest-mac.yml`, then the app's bundle ID, version, processor and signature. The checksum comes from the same release as the file. It catches a damaged download, not a compromised GitHub account.
+
+## Check a Mac update after publishing
+
+Do this on the first release after 1.1.1, and after any change to the updater. CI has no Mac, so nothing else covers it.
+
+1. Copy `~/.dume/userdata` somewhere safe, and let every agent finish.
+2. Click **Update** in the sidebar, then **Update** in the dialog.
+3. When Dum-E reopens, check the version in **Settings → About** and open a few threads.
+4. Check that `/Applications/.dume-update/previous` exists, and that `~/.dume/runtime/db-backup` has a new `app-<old version>-…` folder.
+
+If it fails, read `~/.dume/runtime/mac-update/log`.

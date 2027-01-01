@@ -1,11 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId } from "@dume/contracts/baseSchemas";
-import * as Atom from "effect/reactivity/Atom";
+import type { EnvironmentId } from "@dume/contracts/baseSchemas";
 import { ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, Var } from "gt-react";
 import { Fragment, type ReactNode, type RefObject, useRef } from "react";
 
-import { environmentThreadShells } from "~/state/threads";
+import { environmentIdsKey } from "~/state/environmentAtomList";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -20,26 +19,8 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ScrollArea } from "../ui/scroll-area";
+import { activeWorkflowRunCountAtom, runningThreadCountAtom } from "./runningWork";
 import type { RestartingMachine, UpdateEverythingRow } from "./updateEverything.logic";
-
-const isRunning = (status: string) =>
-  status === "preparing" || status === "starting" || status === "running";
-
-const runningThreadCountAtom = Atom.family((environmentIds: string) =>
-  Atom.make((get) =>
-    environmentIds
-      .split("\n")
-      .filter((id) => id !== "")
-      .reduce(
-        (count, id) =>
-          count +
-          get(environmentThreadShells.environmentThreadsAtom(EnvironmentId.make(id))).filter(
-            (thread) => isRunning(thread.status),
-          ).length,
-        0,
-      ),
-  ).pipe(Atom.withLabel(`update-everything-running-threads:${environmentIds}`)),
-);
 
 interface UpdateEverythingDialogProps {
   readonly open: boolean;
@@ -132,6 +113,9 @@ function UpdateEverythingDialogContent({
     ),
   );
   const running = stopped + continuing;
+  const workflowRuns = useAtomValue(
+    activeWorkflowRunCountAtom(environmentIdsKey(restarts.map((machine) => machine.environmentId))),
+  );
   const restarting = new Set(restarts.map((machine) => machine.environmentId));
   const updating = rows.filter((row) => row.app !== null || row.providers.length > 0);
   const skipped = rows.filter((row) => row.skipped !== null);
@@ -297,37 +281,49 @@ function UpdateEverythingDialogContent({
           <p className="self-center text-sm max-sm:order-1 max-sm:text-center sm:flex-1">
             {disabledReason}
           </p>
-        ) : running > 0 ? (
+        ) : running > 0 || workflowRuns > 0 ? (
           <p className="self-center text-muted-foreground text-sm max-sm:order-1 max-sm:text-center sm:flex-1">
-            {stopped === 0
-              ? gt`${plural(
-                  { count: running },
-                  {
-                    one: part`${{ count: running }} running thread will be interrupted and can resume after the restart.`,
-                    other: part`${{ count: running }} running threads will be interrupted and can resume after the restart.`,
-                  },
-                )}`
-              : continuing === 0
+            {running === 0
+              ? null
+              : stopped === 0
                 ? gt`${plural(
                     { count: running },
                     {
-                      one: part`${{ count: running }} running thread will be interrupted.`,
-                      other: part`${{ count: running }} running threads will be interrupted.`,
+                      one: part`${{ count: running }} running thread will be interrupted and can resume after the restart.`,
+                      other: part`${{ count: running }} running threads will be interrupted and can resume after the restart.`,
                     },
                   )}`
-                : `${gt`${plural(
-                    { count: running },
-                    {
-                      one: part`${{ count: running }} running thread will be interrupted.`,
-                      other: part`${{ count: running }} running threads will be interrupted.`,
-                    },
-                  )}`} ${gt`${plural(
-                    { count: continuing },
-                    {
-                      one: part`${{ count: continuing }} can resume after the restart.`,
-                      other: part`${{ count: continuing }} can resume after the restart.`,
-                    },
-                  )}`}`}
+                : continuing === 0
+                  ? gt`${plural(
+                      { count: running },
+                      {
+                        one: part`${{ count: running }} running thread will be interrupted.`,
+                        other: part`${{ count: running }} running threads will be interrupted.`,
+                      },
+                    )}`
+                  : `${gt`${plural(
+                      { count: running },
+                      {
+                        one: part`${{ count: running }} running thread will be interrupted.`,
+                        other: part`${{ count: running }} running threads will be interrupted.`,
+                      },
+                    )}`} ${gt`${plural(
+                      { count: continuing },
+                      {
+                        one: part`${{ count: continuing }} can resume after the restart.`,
+                        other: part`${{ count: continuing }} can resume after the restart.`,
+                      },
+                    )}`}`}
+            {running > 0 && workflowRuns > 0 ? " " : null}
+            {workflowRuns > 0
+              ? gt`${plural(
+                  { count: workflowRuns },
+                  {
+                    one: part`${{ count: workflowRuns }} workflow run is active.`,
+                    other: part`${{ count: workflowRuns }} workflow runs are active.`,
+                  },
+                )}`
+              : null}
           </p>
         ) : null}
         <AlertDialogClose ref={cancelRef} render={<Button variant="outline" disabled={busy} />}>

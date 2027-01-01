@@ -665,6 +665,29 @@ describe("DesktopRemoteUpdates", () => {
     );
   });
 
+  it.effect("tells a retried commit why the restarted Mac is still on the old version", () => {
+    const harness = makeHarness({
+      installRecord: '{"fromVersion":"1.2.3","targetVersion":"1.2.4"}',
+      macReplacement: {
+        support: () => Effect.succeed({ _tag: "Supported" }),
+        takeResult: Effect.succeedSome("did-not-start"),
+      },
+    });
+    return runRemoteUpdatesTest(harness, ({ commits, takeTerminalReport }) =>
+      Effect.gen(function* () {
+        yield* Queue.offer(commits, {
+          version: 1,
+          type: "commitDesktopUpdate",
+          requestId: "from-before-the-restart",
+        });
+        const report = yield* takeTerminalReport;
+        assert.equal(report.outcome, "failed");
+        assert.include(report.reason, "The new version did not start");
+        assert.notInclude(harness.installSteps, "beginSwap");
+      }),
+    );
+  });
+
   it.effect("reports up-to-date without installing when there is no update", () => {
     const harness = makeHarness();
 

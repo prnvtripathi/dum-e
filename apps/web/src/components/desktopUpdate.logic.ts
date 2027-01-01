@@ -1,3 +1,4 @@
+import { macReplaceBlockText } from "@dume/client-runtime/mac-app-update";
 import { desktopTrackMismatchText } from "@dume/client-runtime/state/server";
 import type {
   DesktopBridge,
@@ -110,9 +111,18 @@ export function getArm64IntelBuildWarningDescription(
   );
 }
 
-export const manualUpdateGuidance = msg(
-  "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
-);
+export function manualUpdateText(
+  state: Pick<DesktopUpdateState, "manualReason">,
+  resolve: MessageResolver = mSource,
+): string {
+  return resolve(
+    state.manualReason === undefined
+      ? msg(
+          "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+        )
+      : macReplaceBlockText[state.manualReason],
+  );
+}
 
 export function getDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,

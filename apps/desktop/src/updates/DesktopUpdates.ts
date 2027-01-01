@@ -3,6 +3,7 @@ import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
 } from "@dume/contracts/desktopBootstrap";
+import { macSwapFailureText } from "@dume/client-runtime/mac-app-update";
 import {
   DesktopUpdateChannelSchema,
   type DesktopRuntimeInfo,
@@ -10,6 +11,7 @@ import {
   type DesktopUpdateChannel,
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
+  type MacSwapFailure,
 } from "@dume/contracts/ipc";
 import { errorTag } from "@dume/shared/observability";
 import * as Cause from "effect/Cause";
@@ -42,6 +44,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopNetworkCost from "../app/DesktopNetworkCost.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -50,6 +53,7 @@ import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import * as MacAppReplacement from "./MacAppReplacement.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -82,6 +86,8 @@ const UPDATE_CHECK_WAIT = Duration.seconds(90);
 // The Windows installer can take over a minute to replace the app (Defender scans the payload), and
 // an old-version launch in that window is not a failed install.
 const INSTALL_APPLY_GRACE_MS = 5 * 60_000;
+// Longer than the Mac swap script waits for this app to quit, so it has given up by then.
+const MAC_QUIT_STUCK_AFTER = "90 seconds";
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
 
@@ -99,6 +105,9 @@ const UpdateInfo = Schema.Struct({
   releaseName: Schema.optional(Schema.NullOr(Schema.String)),
   releaseDate: Schema.optional(Schema.String),
   downloadedFile: Schema.optional(Schema.String),
+  files: Schema.optional(
+    Schema.Array(Schema.Struct({ url: Schema.String, sha512: Schema.optional(Schema.String) })),
+  ),
 });
 
 const DownloadProgressInfo = Schema.Struct({
@@ -472,6 +481,8 @@ export const make = Effect.gen(function* () {
   const alwaysOn = yield* DesktopAlwaysOn.DesktopAlwaysOn;
   const networkCost = yield* DesktopNetworkCost.DesktopNetworkCost;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const electronApp = yield* ElectronApp.ElectronApp;
+  const macReplacement = yield* MacAppReplacement.MacAppReplacement;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -487,9 +498,14 @@ export const make = Effect.gen(function* () {
   const updaterConfiguredRef = yield* Ref.make(false);
   const lastCheckFailedRef = yield* Ref.make(false);
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
-  const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
+  const notAppliedInstallRef = yield* Ref.make<
+    Pick<DesktopUpdateState, "notAppliedVersion" | "notAppliedReason">
+  >({});
   let previousInstallTarget: string | undefined;
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
+  const macDownloadRef = yield* Ref.make(
+    Option.none<Parameters<MacAppReplacement.MacAppReplacement["Service"]["prepare"]>[0]>(),
+  );
   // The release a track switch's database check cleared. A build crosses to another track only
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
@@ -559,7 +575,11 @@ export const make = Effect.gen(function* () {
   );
   // AUR also unpacks AppImages. Leave system-owned copies to their package manager.
   const userId = yield* HostProcess.UserId;
-  const manualInstall =
+  const macSupport = yield* macReplacement.support({
+    officialFeed: mockUpdates || (officialFeed && policy.feedUrl === undefined),
+  });
+  const unsignedMac = macSupport._tag === "Supported";
+  const extractedAppImage =
     (mockUpdates || officialFeed) &&
     environment.platform === "linux" &&
     environment.isPackaged &&
@@ -573,6 +593,7 @@ export const make = Effect.gen(function* () {
       Effect.map((info) => info.type === "File" && Option.contains(info.uid, userId)),
       Effect.orElseSucceed(() => false),
     ));
+  const manualInstall = macSupport._tag === "Blocked" || extractedAppImage;
 
   const resolveDisabledReason = Effect.sync(() => {
     return Option.fromNullishOr(
@@ -911,7 +932,15 @@ export const make = Effect.gen(function* () {
         isArm64HostRunningIntelBuild(environment.runtimeInfo),
       );
       yield* logUpdaterInfo("downloading update");
+      yield* Ref.set(macDownloadRef, Option.none());
       yield* electronUpdater.downloadUpdate;
+      const macDownload = yield* Ref.get(macDownloadRef);
+      if (Option.isSome(macDownload)) {
+        yield* macReplacement.prepare(macDownload.value);
+        yield* updateState((current) =>
+          reduceDesktopUpdateStateOnDownloadComplete(current, macDownload.value.version),
+        );
+      }
       // A later launch can let electron-updater validate and reuse its completed cache entry.
       yield* updateDownloadAttempts(attemptPath, state.availableVersion, "complete");
       return { accepted: true, completed: true };
@@ -920,8 +949,12 @@ export const make = Effect.gen(function* () {
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
             const cause = describeUpdateErrorCause(error.cause);
-            yield* updateState((current) =>
-              reduceDesktopUpdateStateOnDownloadFailure(current, `${error.message} ${cause}`),
+            const damaged =
+              macSupport._tag === "Supported" && cause.includes("ERR_CHECKSUM_MISMATCH");
+            yield* failDownload(
+              damaged
+                ? new MacAppReplacement.MacReplaceError({ reason: "checksum" }).message
+                : `${error.message} ${cause}`,
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
@@ -931,6 +964,14 @@ export const make = Effect.gen(function* () {
             return { accepted: true, completed: false };
           },
         ),
+        MacReplaceError: Effect.fn("desktop.updates.handlePrepareFailure")(function* (error) {
+          yield* failDownload(error.message);
+          yield* logUpdaterError("could not prepare the Mac app", {
+            reason: error.reason,
+            cause: describeUpdateErrorCause(error.cause),
+          });
+          return { accepted: true, completed: false };
+        }),
       }),
       Effect.onInterrupt(() =>
         updateState((current) => (current.status === "downloading" ? state : current)).pipe(
@@ -1070,29 +1111,35 @@ export const make = Effect.gen(function* () {
         : Math.min(INSTALL_APPLY_GRACE_MS, Math.max(0, startedAt + INSTALL_APPLY_GRACE_MS - now));
     return { version, pendingMs };
   });
-  const flagNotAppliedInstall = (version: string) =>
-    Ref.set(notAppliedVersionRef, Option.some(version)).pipe(
+  const flagNotAppliedInstall = (version: string, reason: Option.Option<MacSwapFailure>) => {
+    const notApplied = {
+      notAppliedVersion: version,
+      ...(Option.isSome(reason) ? { notAppliedReason: reason.value } : {}),
+    };
+    return Ref.set(notAppliedInstallRef, notApplied).pipe(
       Effect.andThen(
         logUpdaterWarning("the last update install did not apply", {
           version: environment.appVersion,
           targetVersion: version,
+          reason: Option.getOrNull(reason),
         }),
       ),
+      Effect.as(notApplied),
     );
+  };
 
   const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
-    Ref.get(notAppliedVersionRef).pipe(
-      Effect.map((notAppliedVersion) => ({
+    Ref.get(notAppliedInstallRef).pipe(
+      Effect.map((notAppliedInstall) => ({
         ...createBaseUpdateState(channel, disabledReason, manualInstall, environment),
         // Callers fall back to the channel's reason only when nothing else turns updates off.
         ...(Option.isSome(disabledReason) &&
         disabledReason.value === Option.getOrUndefined(channelBlockedReason(channel))
           ? { channelBlockedByPolicy: true as const }
           : {}),
-        ...Option.match(notAppliedVersion, {
-          onNone: () => ({}),
-          onSome: (version) => ({ notAppliedVersion: version }),
-        }),
+        ...(unsignedMac ? { unsignedMac } : {}),
+        ...(macSupport._tag === "Blocked" ? { manualReason: macSupport.reason } : {}),
+        ...notAppliedInstall,
       })),
     );
 
@@ -1208,7 +1255,8 @@ export const make = Effect.gen(function* () {
           preparingInstall = preparation;
           const [prepared] = yield* Effect.all(
             [
-              Effect.exit(electronUpdater.prepareInstall),
+              // Squirrel.Mac would refuse an ad hoc signed app here.
+              Effect.exit(unsignedMac ? Effect.void : electronUpdater.prepareInstall),
               Effect.forEach(
                 instances,
                 (instance) =>
@@ -1230,6 +1278,17 @@ export const make = Effect.gen(function* () {
             yield* handleUpdaterError(preparation.error.value);
             return { accepted: true, completed: false, failed: true };
           }
+          if (unsignedMac && state.downloadedVersion !== null) {
+            yield* macReplacement.backupDatabase;
+            yield* macReplacement.beginSwap(state.downloadedVersion);
+            yield* electronApp.quit;
+            yield* Effect.sleep(MAC_QUIT_STUCK_AFTER).pipe(
+              Effect.andThen(macReplacement.takeResult),
+              Effect.andThen(recoverFailedInstall(m(macSwapFailureText["still-running"]))),
+              Effect.forkDetach,
+            );
+            return { accepted: true, completed: false, failed: false };
+          }
           if (environment.platform === "darwin") yield* keepMacAppName;
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
@@ -1248,6 +1307,16 @@ export const make = Effect.gen(function* () {
                   channel: error.channel,
                   isSilent: error.isSilent,
                   isForceRunAfter: error.isForceRunAfter,
+                });
+                return { accepted: true, completed: false, failed: true };
+              },
+            ),
+            MacReplaceError: Effect.fn("desktop.updates.handleMacInstallFailure")(
+              function* (error) {
+                yield* recoverFailedInstall(error.message);
+                yield* logUpdaterError("could not install the Mac app", {
+                  reason: error.reason,
+                  cause: describeUpdateErrorCause(error.cause),
                 });
                 return { accepted: true, completed: false, failed: true };
               },
@@ -1285,6 +1354,14 @@ export const make = Effect.gen(function* () {
       }),
     ),
   );
+  /** The prepared Mac app can wait for days, so it is checked again. A lost one is prepared anew. */
+  const downloadLost = (version: string) =>
+    unsignedMac
+      ? macReplacement.recheck(version).pipe(
+          Effect.as(false),
+          Effect.orElseSucceed(() => true),
+        )
+      : downloadedFileMissing;
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
@@ -1303,7 +1380,7 @@ export const make = Effect.gen(function* () {
       retainedVersion !== null &&
       (expectedVersion === undefined || retainedVersion === expectedVersion);
     // A cache cleaner can delete the archive; Squirrel.Mac would then fail every install attempt.
-    if (retainsExpectedDownload && (yield* downloadedFileMissing)) {
+    if (retainsExpectedDownload && (yield* downloadLost(retainedVersion))) {
       const admission = yield* Effect.scoped(
         admitAfterCheck(
           Effect.gen(function* () {
@@ -1332,7 +1409,7 @@ export const make = Effect.gen(function* () {
         };
       }
       yield* emitState;
-      yield* logUpdaterWarning("the downloaded update file is gone; downloading it again", {
+      yield* logUpdaterWarning("the downloaded update is gone or changed; downloading it again", {
         version: retainedVersion,
       });
       const download = yield* downloadAvailableUpdate("explicit", retainedVersion);
@@ -1620,6 +1697,20 @@ export const make = Effect.gen(function* () {
             return;
           }
           yield* Ref.set(downloadedFileRef, Option.fromNullishOr(info.downloadedFile));
+          if (unsignedMac && info.downloadedFile !== undefined) {
+            // The download action still has to unpack and check it before it can be offered.
+            yield* Ref.set(
+              macDownloadRef,
+              Option.some({
+                version: info.version,
+                zipPath: info.downloadedFile,
+                sha512s: (info.files ?? []).flatMap(({ url, sha512 }) =>
+                  sha512 !== undefined && url.endsWith(".zip") ? [sha512] : [],
+                ),
+              }),
+            );
+            return;
+          }
           yield* setState(reduceDesktopUpdateStateOnDownloadComplete(state, info.version));
           yield* logUpdaterInfo("update downloaded", { version: info.version });
         }),
@@ -1676,12 +1767,15 @@ export const make = Effect.gen(function* () {
         void Effect.runPromiseWith(context)(effect);
       };
 
+      // The server starts after this, so an unconfirmed version has not touched the database.
+      yield* macReplacement.confirmStarted;
+      const macSwapFailure = yield* macReplacement.takeResult;
       const notAppliedInstall = yield* readNotAppliedInstall;
       // During the install grace period the old app may still be running.
       previousInstallTarget = Option.getOrUndefined(notAppliedInstall.version);
       if (Option.isSome(notAppliedInstall.version)) {
-        if (notAppliedInstall.pendingMs === 0) {
-          yield* flagNotAppliedInstall(notAppliedInstall.version.value);
+        if (notAppliedInstall.pendingMs === 0 || Option.isSome(macSwapFailure)) {
+          yield* flagNotAppliedInstall(notAppliedInstall.version.value, macSwapFailure);
         } else {
           // Decide once the installer has had time to finish; it usually ends this process first.
           yield* Effect.sleep(Duration.millis(notAppliedInstall.pendingMs)).pipe(
@@ -1689,9 +1783,10 @@ export const make = Effect.gen(function* () {
             Effect.flatMap(({ version, pendingMs }) =>
               Option.isNone(version) || pendingMs > 0
                 ? Effect.void
-                : flagNotAppliedInstall(version.value).pipe(
-                    Effect.andThen(
-                      updateState((state) => ({ ...state, notAppliedVersion: version.value })),
+                : macReplacement.takeResult.pipe(
+                    Effect.flatMap((reason) => flagNotAppliedInstall(version.value, reason)),
+                    Effect.flatMap((notApplied) =>
+                      updateState((state) => ({ ...state, ...notApplied })),
                     ),
                   ),
             ),
