@@ -22,7 +22,7 @@ import * as Workflows from "./Workflows.ts";
 const KEPT_MS = Duration.toMillis(Duration.days(3));
 const TITLE_LENGTH = 200;
 const DETAIL_LENGTH = 500;
-/** A night has up to five tasks; a workflow of your own may have more. */
+/** A night has up to twelve tasks; a workflow of your own may have more. */
 const LISTED = 20;
 const NOTES_PER_TASK = 2;
 const NOTE_LENGTH = 200;
