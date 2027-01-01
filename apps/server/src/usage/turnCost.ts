@@ -1,6 +1,6 @@
 // What stored turns used, and what that would cost at public API prices. The night report, and the
 // price of a thread, count with this. A price or a count that is not known is said, never taken as 0.
-import { TurnTokenUsage } from "@dume/contracts/providerRuntime";
+import { type ModelTokenUsage, TurnTokenUsage } from "@dume/contracts/providerRuntime";
 import type { TurnCost, TurnCostReason } from "@dume/contracts/usage";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -52,15 +52,53 @@ export interface ModelTokens {
   readonly otherOutputTokens: number;
   /** Turns priced from their tokens alone. */
   readonly plainTurns: number;
-  /** The main agent's tokens in turns that also carry Claude's figure, and that figure. */
+  /**
+   * The tokens in turns that also carry Claude's figure, and that figure: the main agent's alone,
+   * or all of the model's where the turn is told apart by model.
+   */
   readonly claudeInput: number;
   readonly claudeCached: number;
   readonly claudeWritten: number;
   readonly claudeOutput: number;
-  readonly claudeCost: ReadonlyArray<{ model: string; usd: number; main: boolean }>;
+  readonly claudeCost: ReadonlyArray<{
+    model: string;
+    usd: number;
+    main: boolean;
+    /** The figure is for exactly the tokens counted here, so either can replace the other. */
+    whole?: true;
+  }>;
 }
 
 const claudeName = (model: string) => model.toLowerCase().replace(/\[1m\]$/, "");
+
+/** Adds one model's part of a turn, with Claude's figure for it if there is one. */
+const addPart = (
+  models: Map<string | null, ModelTokens>,
+  model: string,
+  part: ModelTokenUsage & { readonly usd: number | undefined },
+) => {
+  const sum = models.get(model);
+  const { usd } = part;
+  const claude = (count: number) => (usd === undefined ? 0 : count);
+  models.set(model, {
+    model,
+    inputTokens: (sum?.inputTokens ?? 0) + part.inputTokens,
+    cachedInputTokens: (sum?.cachedInputTokens ?? 0) + part.cachedInputTokens,
+    cacheWriteTokens: (sum?.cacheWriteTokens ?? 0) + part.cacheCreationTokens,
+    outputTokens: (sum?.outputTokens ?? 0) + part.outputTokens,
+    otherInputTokens: sum?.otherInputTokens ?? 0,
+    otherOutputTokens: sum?.otherOutputTokens ?? 0,
+    plainTurns: (sum?.plainTurns ?? 0) + (usd === undefined ? 1 : 0),
+    claudeInput: (sum?.claudeInput ?? 0) + claude(part.inputTokens),
+    claudeCached: (sum?.claudeCached ?? 0) + claude(part.cachedInputTokens),
+    claudeWritten: (sum?.claudeWritten ?? 0) + claude(part.cacheCreationTokens),
+    claudeOutput: (sum?.claudeOutput ?? 0) + claude(part.outputTokens),
+    claudeCost: [
+      ...(sum?.claudeCost ?? []),
+      ...(usd === undefined ? [] : [{ model, usd, main: true, whole: true as const }]),
+    ],
+  });
+};
 
 /** The sum by model of what these turns reported. A missing number is not counted as zero use. */
 export const sumTurns = (payloads: ReadonlyArray<string>) => {
@@ -69,6 +107,7 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
   let stillRunning = false;
   let uncountedSubagents = false;
   let subagentTokens = false;
+  let severalModels = false;
   for (const payload of payloads) {
     const turn = Option.getOrUndefined(decodeTurn(payload));
     const usage = turn?.turnTokenUsage ?? undefined;
@@ -80,6 +119,18 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
     if (usage?.hasSubagents && usage.otherUsage === undefined) uncountedSubagents = true;
     if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) continue;
     const model = turn?.model ?? usage.models?.[0] ?? null;
+    if (usage.byModel !== undefined) {
+      for (const part of usage.byModel) {
+        // The turn's own name for its model, so that it stays one row with its other turns.
+        const same = model !== null && claudeName(model) === claudeName(part.model);
+        addPart(models, same ? model : part.model, {
+          ...part,
+          usd: usage.claudeCost?.find((entry) => entry.model === part.model)?.usd,
+        });
+      }
+      continue;
+    }
+    severalModels ||= (usage.models?.length ?? 0) > 1;
     const sum = models.get(model);
     const otherInput = usage.otherUsage?.inputTokens ?? 0;
     const otherOutput = usage.otherUsage?.outputTokens ?? 0;
@@ -114,6 +165,7 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
     stillRunning,
     uncountedSubagents,
     subagentTokens,
+    severalModels,
     models: [...models.values()].toSorted((left, right) => right.inputTokens - left.inputTokens),
   };
 };
@@ -198,6 +250,7 @@ export const priceTurns = (
   if (sum.missingUsage) reasons.add("missingUsage");
   if (sum.stillRunning) reasons.add("stillRunning");
   if (sum.uncountedSubagents || sum.subagentTokens) reasons.add("subagents");
+  if (sum.severalModels) reasons.add("severalModels");
   let usd: number | null = null;
   const models = sum.models.map((tokens) => {
     const shown = {
@@ -215,9 +268,13 @@ export const priceTurns = (
     // With the user's own price or "Map to" for the main model, its tokens are priced that way and
     // Claude's figure for it is dropped. Its own subagents then stay unpriced, as before.
     const mainChosen = namesOf(model, prices).chosen;
-    if (mainChosen && tokens.claudeCost.length > 0) reasons.add("subagents");
     let claudeUsd: number | null = null;
     for (const entry of tokens.claudeCost) {
+      if (entry.whole) {
+        if (!mainChosen) claudeUsd = (claudeUsd ?? 0) + entry.usd;
+        continue;
+      }
+      if (mainChosen) reasons.add("subagents");
       if (namesOf(entry.model, prices).chosen) {
         if (!entry.main) reasons.add("subagents");
       } else if (!mainChosen || !entry.main) {

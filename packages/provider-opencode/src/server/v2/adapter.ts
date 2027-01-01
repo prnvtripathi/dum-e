@@ -29,6 +29,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ChatAttachment,
 } from "@dume/contracts/chatAttachment";
+import type { ModelTokenUsage } from "@dume/contracts/providerRuntime";
 import type { ModelSelection } from "@dume/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
@@ -203,7 +204,10 @@ interface ActiveTurn {
   // A reconnect dropped events, so steps may have ended unseen.
   missedEvents: boolean;
   steps: number;
-  readonly models: Set<string>;
+  /** What each model that started a step used. */
+  readonly models: Map<string, ModelTokenUsage>;
+  /** The model of the step that started last. */
+  stepModel: string | undefined;
   lastStep: Tokens | undefined;
   before: string | null | undefined;
   compaction: { readonly nativeId: string; readonly startedAt: DateTime.Utc } | undefined;
@@ -898,7 +902,10 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
   const models =
     turn.models.size === 0 || turn.missedEvents || turn.steps > turn.startedSteps
       ? {}
-      : { models: [...turn.models] };
+      : {
+          models: [...turn.models.keys()],
+          ...(turn.models.size > 1 ? { byModel: [...turn.models.values()] } : {}),
+        };
   return turn.steps === 0
     ? {
         usageScope: "main_agent" as const,
@@ -2078,7 +2085,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       startedSteps: 0,
       missedEvents: false,
       steps: 0,
-      models: new Set(),
+      models: new Map(),
+      stepModel: undefined,
       lastStep: undefined,
       before: undefined,
       compaction: undefined,
@@ -3890,7 +3898,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* emitCompaction(state, turn, "failed");
         case "session.step.started":
           turn.startedSteps += 1;
-          turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          turn.stepModel = `${event.data.model.providerID}/${event.data.model.id}`;
+          if (!turn.models.has(turn.stepModel)) {
+            turn.models.set(turn.stepModel, {
+              model: turn.stepModel,
+              inputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+            });
+          }
           return;
         case "session.step.ended":
         case "session.step.failed": {
@@ -3906,6 +3923,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.usage.cacheWrite += tokens.cache.write;
           turn.usage.output += tokens.output + tokens.reasoning;
           turn.usage.reasoning += tokens.reasoning;
+          const used = turn.stepModel === undefined ? undefined : turn.models.get(turn.stepModel);
+          if (used !== undefined) {
+            turn.models.set(used.model, {
+              model: used.model,
+              inputTokens: used.inputTokens + tokens.input + tokens.cache.read + tokens.cache.write,
+              cachedInputTokens: used.cachedInputTokens + tokens.cache.read,
+              cacheCreationTokens: used.cacheCreationTokens + tokens.cache.write,
+              outputTokens: used.outputTokens + tokens.output + tokens.reasoning,
+            });
+          }
           const stepWindow = windowOf(
             turn.input.runtimePolicy.cwd,
             turn.input.modelSelection.model,

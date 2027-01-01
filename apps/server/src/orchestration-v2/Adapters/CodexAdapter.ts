@@ -28,6 +28,7 @@ import {
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
   completeCodexTurnTokenUsage,
+  noteCodexReroute,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@dume/provider-core/server/snapshot";
@@ -6735,6 +6736,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         );
         yield* client.handleServerNotification("model/rerouted", (payload) =>
           Effect.sync(() => {
+            noteCodexReroute(
+              usageStateForThread(payload.threadId),
+              payload.turnId,
+              payload.fromModel,
+            );
             reroutedTurnModels.set(payload.turnId, payload.toModel);
             reroutedThreads.add(payload.threadId);
           }).pipe(Effect.andThen(updateSubagentSelection(payload.threadId, payload.toModel))),

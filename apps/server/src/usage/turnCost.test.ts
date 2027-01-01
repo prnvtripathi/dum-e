@@ -178,6 +178,90 @@ describe("what turns would cost", () => {
     expect(other.reasons).toEqual(["subagents"]);
   });
 
+  const part = (model: string, inputTokens: number, more: object = {}) => ({
+    model,
+    inputTokens,
+    cachedInputTokens: 0,
+    cacheCreationTokens: 0,
+    outputTokens: 0,
+    ...more,
+  });
+
+  it("prices each model a turn used at its own price", () => {
+    const two = {
+      ...prices,
+      rates: parseRateTable({
+        "model-a": { input_cost_per_token: 1e-6, output_cost_per_token: 1e-6 },
+        "model-b": { input_cost_per_token: 10e-6, output_cost_per_token: 10e-6 },
+      }),
+    };
+    const split = turn({
+      inputTokens: 2_000_000,
+      outputTokens: 0,
+      models: ["model-a", "model-b"],
+      byModel: [part("model-a", 1_000_000), part("model-b", 1_000_000)],
+    });
+    const cost = priceTurns([split, turn({ inputTokens: 10, outputTokens: 0 })], two);
+    expect(cost).toMatchObject({ atLeast: false, reasons: [] });
+    expect(cost.usd).toBeCloseTo(11 + 10e-6, 12);
+    expect(cost.models.map(({ model, inputTokens }) => [model, inputTokens])).toEqual([
+      ["model-a", 1_000_010],
+      ["model-b", 1_000_000],
+    ]);
+    // One of them has no price: the other's is the least it can be.
+    const half = priceTurns([split], {
+      ...prices,
+      rates: parseRateTable({
+        "model-a": { input_cost_per_token: 1e-6, output_cost_per_token: 1e-6 },
+      }),
+    });
+    expect(half).toMatchObject({ usd: 1, atLeast: true, reasons: ["unpriced"] });
+  });
+
+  it("says at least for several models that were not told apart", () => {
+    const cost = priceTurns([turn({ ...full, models: ["model-a", "model-b"] })], prices);
+    expect(cost).toMatchObject({ atLeast: true, reasons: ["severalModels"] });
+    expect(cost.usd).toBeCloseTo(FULL_USD, 12);
+  });
+
+  it("prices a model's subagents at your own price, and the rest at Claude's figure", () => {
+    const split = turn(
+      {
+        ...full,
+        hasSubagents: true,
+        otherUsage: { inputTokens: 1_000_000, outputTokens: 0 },
+        models: ["claude-a"],
+        claudeCost: [
+          { model: "claude-a", usd: 0.5 },
+          { model: "helper", usd: 0.25 },
+        ],
+        byModel: [
+          part("claude-a", 901_000, {
+            cachedInputTokens: 600,
+            cacheCreationTokens: 100,
+            outputTokens: 50,
+          }),
+          part("helper", 100_000),
+        ],
+      },
+      "claude-a[1m]",
+    );
+    expect(priceTurns([split], prices)).toMatchObject({ usd: 0.75, atLeast: false });
+    const mine = priceTurns([split], {
+      ...prices,
+      overrides: createOverrideRateTable({ "claude-a": own }),
+    });
+    expect(mine).toMatchObject({ atLeast: false, reasons: [] });
+    expect(mine.usd).toBeCloseTo(901_050e-6 + 0.25, 12);
+    expect(mine.models.map(({ model }) => model)).toEqual(["claude-a[1m]", "helper"]);
+    const helper = priceTurns([split], {
+      ...prices,
+      overrides: createOverrideRateTable({ helper: own }),
+    });
+    expect(helper).toMatchObject({ atLeast: false, reasons: [] });
+    expect(helper.usd).toBeCloseTo(0.5 + 0.1, 12);
+  });
+
   it("lets your own price win for the model it covers", () => {
     const main = priceTurns([claude], {
       ...prices,

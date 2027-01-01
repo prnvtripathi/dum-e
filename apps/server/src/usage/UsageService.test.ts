@@ -3487,6 +3487,23 @@ describe("the price of each project's last 30 days", () => {
             claudeCost: [{ model: "claude-fable-5", usd: 0.5 }],
           });
         }
+        // So do turns told apart by model: each part at its own price.
+        const part = {
+          ...usage,
+          inputTokens: 500,
+          cachedInputTokens: 300,
+          cacheCreationTokens: 50,
+        };
+        for (const _ of [1, 2]) {
+          yield* turn("a", {
+            ...usage,
+            models: ["claude-fable-5", "nobody-knows"],
+            byModel: [
+              { ...part, outputTokens: 25, model: "claude-fable-5" },
+              { ...part, outputTokens: 25, model: "nobody-knows" },
+            ],
+          });
+        }
         yield* turn("a", { ...usage, localCommand: true });
         yield* turn("a", usage, { completedAt: "2026-07-01T00:00:00.000Z" });
         yield* turn("b", usage);
@@ -3518,7 +3535,12 @@ describe("the price of each project's last 30 days", () => {
         );
         // The old turn aside, thread `a` and `b` hold four turns of the same priced tokens.
         const oneTurn = 300 * 1e-5 + 600 * 1e-6 + 100 * 1.25e-5 + 50 * 5e-5;
-        assert.closeTo(projects[0]!.usd!, 4 * oneTurn + 1, 1e-12);
+        assert.closeTo(projects[0]!.usd!, 5 * oneTurn + 1, 1e-12);
+        // And a project is the sum of its threads, which also count the old turn.
+        const [a, b] = yield* Effect.forEach(["a", "b"], (id) =>
+          service.readThreadCost({ threadId: ThreadId.make(id) }),
+        );
+        assert.closeTo(projects[0]!.usd! + oneTurn, a!.usd! + b!.usd!, 1e-12);
         assert.isNull(projects[1]!.usd);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),

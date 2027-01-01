@@ -3311,6 +3311,53 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("counts each model of a turn that changed model on its own", () =>
+    Effect.gen(function* () {
+      const other = { ...defaultModel, id: "other-model" };
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq(),
+        execStart(),
+        stepStarted("msg_one"),
+        stepEnded(
+          { input: 100, output: 10, reasoning: 2, cache: { read: 5, write: 1 } },
+          "tool-calls",
+          "msg_one",
+        ),
+        ev("session.step.started", {
+          sessionID: SESSION,
+          assistantMessageID: "msg_two",
+          agent: "build",
+          model: other,
+          started: 1,
+        }),
+        stepEnded(
+          { input: 30, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+          "stop",
+          "msg_two",
+        ),
+        execOk(),
+      ]);
+      yield* thread.turn("hi");
+      const usage = harness.providerTurns().findLast((t) => t.completedAt !== null)?.turnTokenUsage;
+      assert.deepEqual(usage?.byModel, [
+        {
+          model: `${defaultModel.providerID}/${defaultModel.id}`,
+          inputTokens: 106,
+          cachedInputTokens: 5,
+          cacheCreationTokens: 1,
+          outputTokens: 12,
+        },
+        {
+          model: `${defaultModel.providerID}/other-model`,
+          inputTokens: 30,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 3,
+        },
+      ]);
+    }),
+  );
+
   it.effect(
     "ends a turn finished during disconnect with the server's outcome and partial usage",
     () =>
