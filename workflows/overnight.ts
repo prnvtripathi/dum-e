@@ -190,7 +190,7 @@ const Outcome = Schema.Struct({
   /** The merge commit on the night's branch. */
   merge: Schema.optional(Schema.String),
   /** The builder could not go on without an answer: `reason` holds its question. */
-  asked: Schema.optional(Schema.Boolean),
+  asked: Schema.optional(Schema.Literals(["blocked", "tests_look_wrong"])),
   /** What the task's own branch changes, not the merge. */
   size: Schema.optional(
     Schema.Struct({ files: Schema.Number, added: Schema.Number, removed: Schema.Number }),
@@ -661,6 +661,8 @@ const judgeReview = (
 const roomFor = Effect.fnUntraced(function* (
   night: typeof Night.Type,
   who: Role,
+  /** Said by the step, which is how the morning report knows the task it is on. */
+  task: number,
   /** Names the steps, apart for each turn asked for. */
   name: string,
   nightEnd: number,
@@ -671,6 +673,7 @@ const roomFor = Effect.fnUntraced(function* (
       `${name}-${tries}`,
       {
         returns: Schema.Struct({
+          task: Schema.optionalKey(Schema.Number),
           now: Schema.Number,
           ok: Schema.Boolean,
           reason: Schema.optional(Schema.String),
@@ -682,19 +685,20 @@ const roomFor = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const room = yield* quotaCheck(night, who);
         if (!room.ok) {
-          return { now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
+          return { task, now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
         }
-        if (and === undefined) return { now: Date.now(), ok: true };
+        if (and === undefined) return { task, now: Date.now(), ok: true };
         // A reviewer has had no turn here yet when Codex cannot say what it enforces.
         const allowed = yield* agentCheck(night, who, night.project);
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
-          return { now: Date.now(), ok: false, reason: allowed.reason };
+          return { task, now: Date.now(), ok: false, reason: allowed.reason };
         }
         // Unreadable files park this task: failing the step would pause the whole night.
         return yield* and.pipe(
           Effect.match({
-            onSuccess: (dirt) => ({ now: Date.now(), ok: true, dirt }),
+            onSuccess: (dirt) => ({ task, now: Date.now(), ok: true, dirt }),
             onFailure: (error) => ({
+              task,
               now: Date.now(),
               ok: false,
               reason: cut(error.message, 2_000),
@@ -862,7 +866,14 @@ const runTask = Effect.fnUntraced(function* (
 
   for (;;) {
     const suffix = rounds === 0 ? `${number}` : `${number}-${rounds}`;
-    const room = yield* roomFor(night, night.builder, `gate-${suffix}`, nightEnd, undefined);
+    const room = yield* roomFor(
+      night,
+      night.builder,
+      number,
+      `gate-${suffix}`,
+      nightEnd,
+      undefined,
+    );
     if (room.over !== undefined) {
       return thread === undefined
         ? {
@@ -905,8 +916,8 @@ const runTask = Effect.fnUntraced(function* (
     if (moved !== undefined) return stopped();
     if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
     if (built.value.status !== "done") {
-      const done = parked(`${built.value.status}: ${cut(built.value.note ?? "no note", 2_000)}`);
-      return { ...done, outcome: { ...done.outcome, asked: true } };
+      const done = parked(cut(built.value.note ?? "no note", 2_000));
+      return { ...done, outcome: { ...done.outcome, asked: built.value.status } };
     }
 
     const checking = yield* step.try(
@@ -945,6 +956,7 @@ const runTask = Effect.fnUntraced(function* (
     const reviewing = yield* roomFor(
       night,
       night.reviewer,
+      number,
       `review-gate-${turn}`,
       nightEnd,
       uncommitted(project, branch),
