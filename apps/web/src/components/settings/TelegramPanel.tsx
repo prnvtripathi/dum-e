@@ -266,7 +266,8 @@ function Alerts(props: {
                 key={edge}
                 type="time"
                 className="w-32"
-                disabled={busy}
+                // Not disabled, which would drop the focus of someone who tabbed here.
+                readOnly={busy}
                 aria-label={edge === "start" ? gt`Quiet from` : gt`Quiet until`}
                 value={quiet[edge]}
                 onCommit={(time) => {
