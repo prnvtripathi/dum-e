@@ -17,6 +17,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { runStopEnvironment } from "../../state/runStop";
+import { stopDeniedAtom } from "./useStopEverythingSupported";
 
 type RunStopDialog =
   | {
@@ -47,6 +48,7 @@ function readServers(): ReadonlyArray<StopServer> {
       connected: connection.phase === "connected",
       supportsStop:
         serverConfig === null ? null : serverConfig.environment.capabilities.runStop === true,
+      denied: appAtomRegistry.get(stopDeniedAtom(environmentId)),
     })),
   );
 }

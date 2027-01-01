@@ -33,6 +33,7 @@ function useOutcomeLabel() {
   return (outcome: StopOutcome | undefined, server: StopServer): string => {
     if (outcome === undefined) {
       if (server.reach === "unreachable") return gt`Unreachable`;
+      if (server.reach === "forbidden") return gt`No permission`;
       return server.reach === "outdated" ? gt`Needs an update` : "";
     }
     switch (outcome.state) {
@@ -46,6 +47,8 @@ function useOutcomeLabel() {
         return gt`Unreachable, not stopped`;
       case "outdated":
         return gt`Needs an update, not stopped`;
+      case "forbidden":
+        return gt`No permission, not stopped`;
       case "timedOut":
         return gt`No answer yet`;
       case "partial":

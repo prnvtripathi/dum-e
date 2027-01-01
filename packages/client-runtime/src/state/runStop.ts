@@ -35,7 +35,7 @@ export interface StopServer {
   readonly label: string;
   readonly isPrimary: boolean;
   /** Whether it can be asked to stop, and if not, why. */
-  readonly reach: "ready" | "unreachable" | "outdated";
+  readonly reach: "ready" | "unreachable" | "outdated" | "forbidden";
 }
 
 /** Every saved server, this machine first. One that cannot be asked is listed, never dropped. */
@@ -47,26 +47,37 @@ export function stopServerList(
     readonly connected: boolean;
     /** From the server's last known capabilities; null before it has reported any. */
     readonly supportsStop: boolean | null;
+    /** The server has said this connection may not stop it. */
+    readonly denied: boolean;
   }>,
 ): ReadonlyArray<StopServer> {
   return environments
-    .map(({ environmentId, label, isPrimary, connected, supportsStop }): StopServer => ({
+    .map(({ environmentId, label, isPrimary, connected, supportsStop, denied }): StopServer => ({
       environmentId,
       label,
       isPrimary,
       reach:
         supportsStop === false
           ? "outdated"
-          : connected && supportsStop === true
-            ? "ready"
-            : "unreachable",
+          : denied
+            ? "forbidden"
+            : connected && supportsStop === true
+              ? "ready"
+              : "unreachable",
     }))
     .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
 }
 
 export type StopOutcome =
   | {
-      readonly state: "stopping" | "stopped" | "notAsked" | "unreachable" | "outdated" | "timedOut";
+      readonly state:
+        | "stopping"
+        | "stopped"
+        | "notAsked"
+        | "unreachable"
+        | "outdated"
+        | "forbidden"
+        | "timedOut";
     }
   /** New work is refused there, but something that was running did not stop. */
   | { readonly state: "partial"; readonly failures: number }
