@@ -49,7 +49,8 @@ import {
   type AtomCommandResult,
 } from "@dume/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
-import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
+import type { ChatMessage } from "../../types";
+import type { PlanFirstSender } from "./usePlanFirst";
 import { AlarmClockIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
@@ -153,6 +154,7 @@ interface ThreadLifecycleInput {
   readonly beginLocalDispatch: LocalDispatchState["beginLocalDispatch"];
   readonly resetLocalDispatch: LocalDispatchState["resetLocalDispatch"];
   readonly scrollToEnd: (animated?: boolean) => void;
+  readonly planFirst: PlanFirstSender;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
     createdAt: string;
@@ -204,6 +206,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     resetLocalDispatch,
     scrollToEnd,
     persistThreadSettingsForNextTurn,
+    planFirst,
   } = input;
   const gt = useGT();
   const messages = useMessages();
@@ -608,6 +611,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     if (!context?.providerAvailable) return;
 
     const threadId = activeThread.id;
+    const planBlock = planFirst.blockReason([context.selectedModelSelection.instanceId]);
+    if (planBlock !== null) {
+      setThreadError(threadId, planBlock);
+      return;
+    }
     const messageId = newMessageId();
     const createdAt = new Date().toISOString();
     sendInFlightRef.current = true;
@@ -632,7 +640,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       createdAt,
       ...(localCheckoutBranchMismatch ? { branch: localCheckoutBranchMismatch.currentBranch } : {}),
       runtimeMode,
-      interactionMode: DEFAULT_INTERACTION_MODE,
+      interactionMode: planFirst.interactionMode,
     });
     const result =
       settingsResult._tag === "Failure"
@@ -644,7 +652,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
               message: { messageId, role: "user", text, attachments: [] },
               modelSelection: context.selectedModelSelection,
               runtimeMode,
-              interactionMode: DEFAULT_INTERACTION_MODE,
+              interactionMode: planFirst.interactionMode,
               createdAt,
             },
           });

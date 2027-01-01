@@ -62,7 +62,8 @@ import {
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
-import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
+import type { ChatMessage } from "../../types";
+import type { PlanFirstSender } from "./usePlanFirst";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
@@ -315,6 +316,7 @@ interface ComposerSendInput {
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
   readonly handleNewThreadInActiveProject: () => void;
+  readonly planFirst: PlanFirstSender;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
     createdAt: string;
@@ -410,6 +412,7 @@ export function useComposerSend(input: ComposerSendInput) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    planFirst,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -438,6 +441,7 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    interactionMode: planFirst.interactionMode,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -583,6 +587,19 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       }
+      return;
+    }
+    // Saving a queued edit counts: the message runs in the thread's mode.
+    const planBlock = sendCtx
+      ? planFirst.blockReason(
+          sendCtx.multipleModelSelections?.map((selection) => selection.instanceId) ?? [
+            sendCtx.selectedModelSelection.instanceId,
+          ],
+        )
+      : null;
+    if (planBlock !== null) {
+      notifyDirectAnnotationAttached();
+      toastManager.add(stackedThreadToast({ type: "warning", title: planBlock }));
       return;
     }
     if (needsLoadBalancing) {
@@ -1624,7 +1641,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: planFirst.interactionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
@@ -1663,7 +1680,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: planFirst.interactionMode,
           waitForSession: true,
         },
       });
@@ -1686,7 +1703,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode: planFirst.interactionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
@@ -1748,7 +1765,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: planFirst.interactionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),

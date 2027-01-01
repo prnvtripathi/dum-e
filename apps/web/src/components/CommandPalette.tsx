@@ -92,6 +92,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   WorkflowIcon,
+  ClipboardListIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
@@ -296,6 +297,7 @@ import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
+import type { PlanFirstControl } from "./chat/usePlanFirst";
 import { pickableProjectGroups } from "@dume/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@dume/client-runtime/state/new-thread-project";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
@@ -432,6 +434,13 @@ function OpenCommandPaletteDialog(props: {
   const { environments } = useEnvironments();
   const canStopEverything = useStopEverythingSupported();
   const setEnvironmentPinned = useSetEnvironmentPinned();
+  const composerHandleRef = useComposerHandleContext();
+  // The composer's switch as it was when the palette opened; the dialog blocks it from changing.
+  const [planFirst, setPlanFirst] = useState<PlanFirstControl | null>(null);
+  // oxlint-disable-next-line dume/no-unreasoned-state-sync -- reads the composer's imperative handle, which cannot be read during render
+  useEffect(() => {
+    setPlanFirst(composerHandleRef?.current?.readPlanFirst() ?? null);
+  }, [composerHandleRef]);
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
   );
@@ -1641,6 +1650,20 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (portForwardItem) actionItems.push(portForwardItem);
+
+  if (planFirst && !planFirst.disabled) {
+    actionItems.push({
+      kind: "action",
+      value: "action:plan-first",
+      title: planFirst.on ? gt`Turn off Plan first` : gt`Turn on Plan first`,
+      searchTerms: ["plan first", "plan mode", "planning", "read only"],
+      icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "composer.planFirst",
+      run: async () => {
+        planFirst.toggle();
+      },
+    });
+  }
 
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"

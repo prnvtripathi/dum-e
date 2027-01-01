@@ -224,7 +224,7 @@ import {
 } from "../session-logic";
 import { type LegendListRef } from "@legendapp/list/react";
 import { useThreadChatGitStatus, useWorkspaceVisit } from "../hooks/useWorkspaceRevision";
-import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
+import type { ChatMessage } from "../types";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { useTheme } from "../hooks/useTheme";
 import { copyActiveReference } from "../lib/copyThreadReference";
@@ -262,6 +262,8 @@ import {
   useThreadHandoffBannerItem,
 } from "./chat/ThreadHandoffBanner";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
+import { PlanFirstChip } from "./chat/PlanFirstChip";
+import { usePlanFirst } from "./chat/usePlanFirst";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
@@ -1688,6 +1690,22 @@ export default function ChatView(props: ChatViewProps) {
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
   const phase = derivePhase(activeRuntime);
+  const planFirst = usePlanFirst({
+    environmentId,
+    routeThreadKey,
+    serverThread,
+    draftTarget: composerDraftTarget,
+    isLocalDraftThread,
+    draftThreadMode: draftThread?.interactionMode,
+    providerEntries: providerInstanceEntries,
+    providersKnown: serverConfig !== null,
+    selectedInstanceIds: multipleModelSelections?.map((selection) => selection.instanceId) ?? [
+      activeProviderInstanceId,
+    ],
+    turnRunning: phase === "running",
+    canOperateThread,
+    setThreadInteractionMode,
+  });
   const serverThreadId = serverThread?.id;
   const serverThreadEnvironmentId = serverThread?.environmentId;
   const setThreadError = makeThreadErrorSetter({
@@ -2286,13 +2304,15 @@ export default function ChatView(props: ChatViewProps) {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
+    const planBlock = planFirst.blockReason([activeThread?.modelSelection.instanceId]);
+    if (planBlock !== null) throw new Error(planBlock);
     const result = await startThreadTurn({
       environmentId,
       input: {
         threadId: activeThreadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: planFirst.interactionMode,
         dispatchMode: "queue",
       },
     });
@@ -2991,6 +3011,7 @@ export default function ChatView(props: ChatViewProps) {
     resetLocalDispatch,
     scrollToEnd,
     persistThreadSettingsForNextTurn,
+    planFirst,
   });
   const originLink = (() => {
     if (origin === null) return null;
@@ -3510,6 +3531,8 @@ export default function ChatView(props: ChatViewProps) {
     threadRef: sideChatsOffered && isServerThread ? activeThreadRef : null,
     readSettings: () => ({
       runtimeMode,
+      interactionMode: planFirst.interactionMode,
+      planBlockReason: planFirst.blockReason,
       modelSelection: composerRef.current?.getSendContext().selectedModelSelection,
     }),
     onError: (message) => {
@@ -3644,6 +3667,7 @@ export default function ChatView(props: ChatViewProps) {
     clearUsageLimitsFor,
     scrollToEnd,
     setThreadError,
+    planFirst,
   });
   const { onSend } = useComposerSend({
     environmentId,
@@ -3665,6 +3689,7 @@ export default function ChatView(props: ChatViewProps) {
     knownIsGitRepo,
     phase,
     runtimeMode,
+    planFirst,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -4603,6 +4628,7 @@ export default function ChatView(props: ChatViewProps) {
                                 permissionsShownInStrip={
                                   showComposerContextStrip && !isServerThread
                                 }
+                                planFirst={planFirst.control}
                                 promptRef={promptRef}
                                 composerImagesRef={composerImagesRef}
                                 composerFilesRef={composerFilesRef}
@@ -4708,21 +4734,30 @@ export default function ChatView(props: ChatViewProps) {
                                     ? {}
                                     : {
                                         trailing: (
-                                          <ComposerContextPermissions
-                                            environmentId={environmentId}
-                                            runtimeMode={runtimeMode}
-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
-                                              activeProviderStatus?.supportedRuntimeModes,
-                                              multipleModelSelections,
-                                              providerStatuses,
-                                            )}
-                                            instanceId={draftRuntimeModeLimitsInstance(
-                                              activeProviderStatus?.instanceId,
-                                              multipleModelSelections,
-                                            )}
-                                            cwd={gitCwd}
-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                          />
+                                          <div className="ms-auto flex min-w-0 shrink-0 items-center gap-1">
+                                            {planFirst.control ? (
+                                              <PlanFirstChip
+                                                control={planFirst.control}
+                                                size="xs"
+                                                inStrip
+                                              />
+                                            ) : null}
+                                            <ComposerContextPermissions
+                                              environmentId={environmentId}
+                                              runtimeMode={runtimeMode}
+                                              supportedRuntimeModes={draftSupportedRuntimeModes(
+                                                activeProviderStatus?.supportedRuntimeModes,
+                                                multipleModelSelections,
+                                                providerStatuses,
+                                              )}
+                                              instanceId={draftRuntimeModeLimitsInstance(
+                                                activeProviderStatus?.instanceId,
+                                                multipleModelSelections,
+                                              )}
+                                              cwd={gitCwd}
+                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                            />
+                                          </div>
                                         ),
                                       })}
                                 />
