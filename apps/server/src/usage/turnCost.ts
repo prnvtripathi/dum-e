@@ -10,7 +10,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { antigravityRateModel } from "../provider/Drivers/antigravityUsageReader.ts";
 import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "./usagePricing.ts";
 
-const decodeTurn = Schema.decodeUnknownOption(
+/** A stored turn's model, state and usage; none where the row does not read as one. */
+export const decodeTurn = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       model: Schema.optional(Schema.NullOr(Schema.String)),
@@ -69,17 +70,24 @@ export interface ModelTokens {
   }>;
 }
 
+interface ModelSum extends ModelTokens {
+  /** Added to in place: a copy for each turn would take a time that grows with the square. */
+  readonly claudeCost: Array<ModelTokens["claudeCost"][number]>;
+}
+
 const claudeName = (model: string) => model.toLowerCase().replace(/\[1m\]$/, "");
 
 /** Adds one model's part of a turn, with Claude's figure for it if there is one. */
 const addPart = (
-  models: Map<string | null, ModelTokens>,
+  models: Map<string | null, ModelSum>,
   model: string,
   part: ModelTokenUsage & { readonly usd: number | undefined },
 ) => {
   const sum = models.get(model);
   const { usd } = part;
   const claude = (count: number) => (usd === undefined ? 0 : count);
+  const claudeCost = sum?.claudeCost ?? [];
+  if (usd !== undefined) claudeCost.push({ model, usd, main: true, whole: true });
   models.set(model, {
     model,
     inputTokens: (sum?.inputTokens ?? 0) + part.inputTokens,
@@ -93,31 +101,31 @@ const addPart = (
     claudeCached: (sum?.claudeCached ?? 0) + claude(part.cachedInputTokens),
     claudeWritten: (sum?.claudeWritten ?? 0) + claude(part.cacheCreationTokens),
     claudeOutput: (sum?.claudeOutput ?? 0) + claude(part.outputTokens),
-    claudeCost: [
-      ...(sum?.claudeCost ?? []),
-      ...(usd === undefined ? [] : [{ model, usd, main: true, whole: true as const }]),
-    ],
+    claudeCost,
   });
 };
 
-/** The sum by model of what these turns reported. A missing number is not counted as zero use. */
-export const sumTurns = (payloads: ReadonlyArray<string>) => {
-  const models = new Map<string | null, ModelTokens>();
+/**
+ * Adds turns up by model, one at a time, so that a long sum can stop for other work. A missing
+ * number is not counted as zero use.
+ */
+export const startSum = () => {
+  const models = new Map<string | null, ModelSum>();
   let missingUsage = false;
   let stillRunning = false;
   let uncountedSubagents = false;
   let subagentTokens = false;
   let severalModels = false;
-  for (const payload of payloads) {
-    const turn = Option.getOrUndefined(decodeTurn(payload));
+  const add = (stored: ReturnType<typeof decodeTurn>) => {
+    const turn = Option.getOrUndefined(stored);
     const usage = turn?.turnTokenUsage ?? undefined;
-    if (usage?.localCommand === true) continue;
+    if (usage?.localCommand === true) return;
     if (usage?.usageStatus !== "complete") {
       if (turn?.status === "running" || turn?.status === "pending") stillRunning = true;
       else missingUsage = true;
     }
     if (usage?.hasSubagents && usage.otherUsage === undefined) uncountedSubagents = true;
-    if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) continue;
+    if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) return;
     const model = turn?.model ?? usage.models?.[0] ?? null;
     if (usage.byModel !== undefined) {
       for (const part of usage.byModel) {
@@ -128,7 +136,7 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
           usd: usage.claudeCost?.find((entry) => entry.model === part.model)?.usd,
         });
       }
-      continue;
+      return;
     }
     severalModels ||= (usage.models?.length ?? 0) > 1;
     const sum = models.get(model);
@@ -144,6 +152,8 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
       : undefined;
     subagentTokens ||= claude === undefined && (otherInput > 0 || otherOutput > 0);
     const claudeMain = (count: number | undefined) => (claude === undefined ? 0 : (count ?? 0));
+    const claudeCost = sum?.claudeCost ?? [];
+    if (claude !== undefined) claudeCost.push(...claude);
     models.set(model, {
       model,
       inputTokens: (sum?.inputTokens ?? 0) + (usage.inputTokens ?? 0) + otherInput,
@@ -157,17 +167,26 @@ export const sumTurns = (payloads: ReadonlyArray<string>) => {
       claudeCached: (sum?.claudeCached ?? 0) + claudeMain(usage.cachedInputTokens),
       claudeWritten: (sum?.claudeWritten ?? 0) + claudeMain(usage.cacheCreationTokens),
       claudeOutput: (sum?.claudeOutput ?? 0) + claudeMain(usage.outputTokens),
-      claudeCost: [...(sum?.claudeCost ?? []), ...(claude ?? [])],
+      claudeCost,
     });
-  }
-  return {
+  };
+  const total = () => ({
     missingUsage,
     stillRunning,
     uncountedSubagents,
     subagentTokens,
     severalModels,
     models: [...models.values()].toSorted((left, right) => right.inputTokens - left.inputTokens),
-  };
+  });
+  return { add, total };
+};
+
+export type TurnSum = ReturnType<ReturnType<typeof startSum>["total"]>;
+
+export const sumTurns = (payloads: ReadonlyArray<string>): TurnSum => {
+  const sum = startSum();
+  for (const payload of payloads) sum.add(decodeTurn(payload));
+  return sum.total();
 };
 
 export interface Prices {
@@ -241,11 +260,10 @@ const priceModel = (tokens: MainTokens, prices: Prices) => {
 };
 
 /** What these turns would cost at API prices, less where `reasons` says why. */
-export const priceTurns = (
-  payloads: ReadonlyArray<string>,
+export const priceSum = (
+  sum: TurnSum,
   prices: Prices,
 ): Pick<TurnCost, "atLeast" | "models" | "usd" | "reasons"> => {
-  const sum = sumTurns(payloads);
   const reasons = new Set<TurnCostReason>();
   if (sum.missingUsage) reasons.add("missingUsage");
   if (sum.stillRunning) reasons.add("stillRunning");
@@ -305,3 +323,6 @@ export const priceTurns = (
   });
   return { atLeast: reasons.size > 0, models, usd, reasons: [...reasons] };
 };
+
+export const priceTurns = (payloads: ReadonlyArray<string>, prices: Prices) =>
+  priceSum(sumTurns(payloads), prices);

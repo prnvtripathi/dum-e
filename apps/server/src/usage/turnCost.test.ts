@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import * as NightData from "../workflows/nightData.ts";
+import { priceProjects } from "./projectCost.ts";
 import { priceTurns } from "./turnCost.ts";
 import { resolveModelAliases } from "./usageAggregation.ts";
 import { createOverrideRateTable, parseRateTable } from "./usagePricing.ts";
@@ -275,4 +277,27 @@ describe("what turns would cost", () => {
     });
     expect(helper).toMatchObject({ usd: 0.5, reasons: ["subagents"] });
   });
+
+  it.live("lets the server do other work while it prices many turns", () =>
+    Effect.gen(function* () {
+      const rows = Array.from({ length: 5_000 }, (_, index) => ({
+        projectId: "p",
+        threadId: `t${index % 50}`,
+        title: "p",
+        deleted: 0,
+        payload: turn(full),
+      }));
+      let turnsOfTheLoop = 0;
+      const count = () => {
+        turnsOfTheLoop += 1;
+        next = setImmediate(count);
+      };
+      let next = setImmediate(count);
+      const [project] = yield* priceProjects(rows, prices);
+      clearImmediate(next);
+      expect(turnsOfTheLoop).toBeGreaterThan(5);
+      expect(project).toMatchObject({ threads: 50, uncountedThreads: 0, atLeast: false });
+      expect(project!.usd).toBeCloseTo(5_000 * FULL_USD, 9);
+    }),
+  );
 });
