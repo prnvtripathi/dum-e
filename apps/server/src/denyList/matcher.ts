@@ -170,12 +170,20 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
   }
 }
 
-/** The overnight workflow's installed files run inside the server. Other workflows are free. */
-const NIGHT_FILES = ["workflows/overnight.ts", "workflows/overnight"];
+/**
+ * The installed files of Dum-E's own workflows run inside the server, and act on a person's
+ * approval. Other workflows are free.
+ */
+const INSTALLED_FILES = [
+  "workflows/overnight.ts",
+  "workflows/overnight",
+  "workflows/rule.ts",
+  "workflows/tasks.ts",
+];
 
 function isDumeOwn(path: string, states: string[], night: string[]): boolean {
   // Also the folder that holds them, and another instance's, as with the settings above.
-  if (/\/\.dume\/workflows(\/overnight(\.ts|\/.*)?)?$/.test(path)) return true;
+  if (/\/\.dume\/workflows(\/(overnight(\.ts|\/.*)?|rule\.ts|tasks\.ts))?$/.test(path)) return true;
   if (night.some((file) => within(path, file) || within(file, path))) return true;
   // The settings, and the switches Codex's hook reads.
   if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
@@ -910,7 +918,7 @@ export async function checkDenyList(
     homes: forms(facts.homeDir, facts, undefined).map(lower),
     states: forms(facts.stateDir, facts, undefined).map(lower),
     // Each on its own, since the installed file may be a link to elsewhere.
-    night: NIGHT_FILES.flatMap((file) =>
+    night: INSTALLED_FILES.flatMap((file) =>
       forms(`${NodePath.dirname(facts.stateDir)}/${file}`, facts, undefined),
     ).map(lower),
   };

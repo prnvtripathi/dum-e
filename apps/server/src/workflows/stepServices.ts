@@ -14,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { Checks } from "./checks.ts";
 import { NightData } from "./nightData.ts";
+import { Projects } from "./projects.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { Quota } from "./quota.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
@@ -139,6 +140,7 @@ export type InStep =
   | Quota
   | Checks
   | NightData
+  | Projects
   | StepReferences;
 
 /**
@@ -240,6 +242,7 @@ export const forStep = (
   quota: Quota["Service"],
   checks: Checks["Service"],
   nightData: NightData["Service"],
+  projects: Projects["Service"],
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
@@ -250,6 +253,7 @@ export const forStep = (
     Context.add(Quota, quota),
     Context.add(Checks, checks),
     Context.add(NightData, nightData),
+    Context.add(Projects, projects),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,

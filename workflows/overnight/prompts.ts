@@ -33,7 +33,7 @@ const HIDDEN =
   /(?![\n\t])[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
 
 /** An agent wrote the text that a person approves, so each such character is named instead. */
-const visible = (text: string) =>
+export const visible = (text: string) =>
   text
     .replace(/\r\n/g, "\n")
     .replace(
@@ -60,7 +60,7 @@ const code = (text: string) => {
 };
 
 /** Text kept as written, line by line. */
-const block = (text: string) => {
+export const block = (text: string) => {
   const shown = visible(text);
   const fence = fenceFor(shown, 3);
   return `${fence}text\n${shown}\n${fence}`;

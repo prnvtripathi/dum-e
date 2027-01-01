@@ -168,7 +168,12 @@ export function denyTextRules(
     ...(anyGroup
       ? rules("edit", "deny", [
           ...["settings.json", "deny-list.json", "secrets/*"].flatMap(own),
-          ...["workflows/overnight.ts", "workflows/overnight/*"].flatMap(beside),
+          ...[
+            "workflows/overnight.ts",
+            "workflows/overnight/*",
+            "workflows/rule.ts",
+            "workflows/tasks.ts",
+          ].flatMap(beside),
         ])
       : []),
     ...(credentials

@@ -44,6 +44,7 @@ import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Checks from "./checks.ts";
 import * as NightData from "./nightData.ts";
+import * as Projects from "./projects.ts";
 import * as Quota from "./quota.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -1172,6 +1173,7 @@ export const layer = Layer.effectContext(
     const quota = Layer.succeed(Quota.Quota, yield* Quota.make);
     const checks = Layer.succeed(Checks.Checks, yield* Checks.make);
     const nightData = Layer.succeed(NightData.NightData, yield* NightData.make);
+    const projects = Layer.succeed(Projects.Projects, yield* Projects.make);
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
     const runGate = yield* RunGate.RunGate;
@@ -1190,6 +1192,7 @@ export const layer = Layer.effectContext(
                 Layer.provide(quota),
                 Layer.provide(checks),
                 Layer.provide(nightData),
+                Layer.provide(projects),
               ),
         ),
         where,
