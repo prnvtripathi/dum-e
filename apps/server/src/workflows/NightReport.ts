@@ -187,12 +187,14 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
       openFindings: list(outcome.findings)?.length,
       size: size(outcome.size),
     };
-    // Older nights say that a task has a question only at the start of its reason.
-    const question = reason?.match(/^(blocked|tests_look_wrong): /);
-    if (status === "parked" && (outcome.asked === true || question)) {
+    // 1.1.0 nights say `asked: true`, with what kind of question at the start of the reason.
+    const old = reason?.match(/^(blocked|tests_look_wrong): /);
+    const asked =
+      string(outcome.asked) ?? old?.[1] ?? (outcome.asked === true ? "blocked" : undefined);
+    if (status === "parked" && asked !== undefined) {
       decisions.push({
-        kind: question?.[1] === "tests_look_wrong" ? "wrong_test" : "task",
-        task: task({ ...about, detail: line(reason?.slice(question?.[0].length ?? 0)) }),
+        kind: asked === "tests_look_wrong" ? "wrong_test" : "task",
+        task: task({ ...about, detail: line(reason?.slice(old?.[0].length ?? 0)) }),
       });
       continue;
     }
@@ -205,25 +207,33 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
   return { decisions, ready: ready.toSorted(reviewFirst), failed, didNotRun, unknown };
 }
 
-const TASK_STEP =
-  /^(?:gate|build|built|main|main-review|fix|check|review-gate|review|reviewed|merge|move)-(\d+)(?:-|$)/;
-
-/** The task of the step started last. */
+/**
+ * The task of the step started last, and its first thread, which builds it. Steps say their task in
+ * their value: the names are the workflow file's own.
+ */
 function currentTask(steps: ReadonlyArray<WorkflowStep>, planned: ReadonlyArray<unknown>) {
   let number: number | undefined;
-  let started = "";
+  let latest = "";
+  const since = new Map<number, string>();
   for (const step of steps) {
-    const found = step.name.match(TASK_STEP)?.[1];
-    if (found !== undefined && step.startedAt >= started) {
-      started = step.startedAt;
-      number = Number(found);
+    const of = count(stepValue(step)?.task);
+    if (of === undefined) continue;
+    const first = since.get(of);
+    if (first === undefined || step.startedAt < first) since.set(of, step.startedAt);
+    if (step.startedAt >= latest) {
+      latest = step.startedAt;
+      number = of;
     }
   }
   if (number === undefined) return undefined;
+  const from = since.get(number)!;
+  const [build] = steps
+    .filter((step) => step.threadId !== undefined && step.startedAt >= from)
+    .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt));
   const about = task({
     number,
     title: fields(planned[number - 1])?.title,
-    threadId: steps.find((step) => step.name === `build-${number}`)?.threadId,
+    threadId: build?.threadId,
   });
   return { task: about, ...(planned.length === 0 ? {} : { total: planned.length }) };
 }
@@ -318,7 +328,10 @@ const read = Effect.fnUntraced(function* () {
   if (newest.endedAt !== null && now - Date.parse(newest.endedAt) > KEPT_MS) return null;
   const { run, steps, questions } = yield* workflows.get(newest.runId);
 
-  const prepared = stepValue(steps.find((step) => step.name === "prepare"));
+  // What was approved, or why it was refused.
+  const prepared = steps
+    .map(stepValue)
+    .find((value) => fields(value?.night) !== undefined || value?.ok === false);
   const night = fields(prepared?.night);
   const planned = list(night?.tasks) ?? [];
   const result = fields(run.result);
@@ -352,10 +365,7 @@ const read = Effect.fnUntraced(function* () {
   const moved =
     main?.unchanged === "moved"
       ? (line(main.detail) ?? "")
-      : steps
-          .filter((step) => /^(?:main|move)-/.test(step.name))
-          .map((step) => line(stepValue(step)?.moved))
-          .find((text) => text !== undefined);
+      : steps.map((step) => line(stepValue(step)?.moved)).find((text) => text !== undefined);
   if (moved !== undefined) add("main_moved", moved || undefined);
   for (const question of questions) {
     add(

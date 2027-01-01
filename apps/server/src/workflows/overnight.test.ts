@@ -363,7 +363,7 @@ it.live(
       );
       assert.include(breaks!.reason, "failed (exit 1)");
       assert.include(cheats!.reason, "tests/cart.txt (an existing test)");
-      assert.include(asks!.reason, "Which currency?");
+      assert.equal(asks!.reason, "Which currency?");
       assert.equal(git(root, "rev-parse", good!.branch!), good!.commit);
       // Task 4 starts from the work it needs; nothing else moved.
       git(root, "merge-base", "--is-ancestor", good!.commit!, follows!.commit!);
@@ -1168,7 +1168,7 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
       { status: "paused", endedAt: null, detail: "Stopped by you." },
       [
         { name: "prepare", result: { outcome: "done", value: { ok: true, night: {} } } },
-        { name: "gate-2-1", startedAt: "b", result: null },
+        { name: "gate-2-1", startedAt: "b", result: { task: 2 } },
         { name: "main-1", startedAt: "a", result: { moved: "main moved.", read: true } },
       ],
     ))!;
@@ -1177,6 +1177,40 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
       ["paused", "main_moved"],
     );
     assert.equal(paused.current?.task.number, 2);
+
+    // Step names are the workflow file's own: the task and the thread come from what steps say.
+    const renamed = (yield* reportOn(
+      {
+        status: "running",
+        endedAt: null,
+        result: {
+          tasks: [
+            {
+              task: 1,
+              title: "typed",
+              status: "parked",
+              reason: "Why?",
+              asked: "tests_look_wrong",
+            },
+          ],
+        },
+      },
+      [
+        { name: "a", startedAt: "a", result: { task: 2, now: 1, ok: true } },
+        { name: "b", startedAt: "b", threadId: "builder", result: null },
+        { name: "c", startedAt: "c", threadId: "reviewer", result: null },
+        { name: "d", startedAt: "d", result: { outcome: "done", value: { moved: "main moved." } } },
+      ],
+    ))!;
+    assert.equal(renamed.current?.task.number, 2);
+    assert.equal(renamed.current?.task.threadId, "builder");
+    assert.deepStrictEqual(
+      renamed.needsDecision.map((each) => [each.kind, each.task?.detail]),
+      [
+        ["main_moved", undefined],
+        ["wrong_test", "Why?"],
+      ],
+    );
 
     const refused = (yield* reportOn(
       { status: "stopped", detail: "The unchanged code does not pass." },
