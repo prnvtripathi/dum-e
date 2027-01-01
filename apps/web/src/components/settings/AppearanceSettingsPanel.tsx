@@ -31,6 +31,7 @@ import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
+import { NewThreadWallpaperRow } from "./NewThreadWallpaperRow";
 
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string | Msg> = {
   comfortable: msg("Comfortable"),
@@ -358,6 +359,7 @@ export function AppearanceSettingsPanel() {
             />
           }
         />
+        <NewThreadWallpaperRow />
         <AdvancedSettings
           targetIds={[
             searchableSetting("panel-animations").id,
