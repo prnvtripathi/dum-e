@@ -793,11 +793,12 @@ it.live("a key is never passed on to an agent", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.live("nothing is asked when the unchanged code fails, or the project is Dum-E", () =>
+it.live("nothing is asked when the unchanged code fails, also for Dum-E's own repository", () =>
   Effect.gen(function* () {
     const shop = makeRepo("shop");
     git(shop.root, "remote", "add", "origin", "../nowhere");
     const dume = makeRepo("@dume/monorepo");
+    git(dume.root, "remote", "add", "origin", "../nowhere");
     const taken = makeRepo("shop");
     git(taken.root, "remote", "add", "origin", "../nowhere");
     git(taken.root, "branch", "overnight");
@@ -816,7 +817,7 @@ it.live("nothing is asked when the unchanged code fails, or the project is Dum-E
       return ended.detail ?? "";
     });
     assert.include(yield* refused(shop.root, "failing"), "unchanged code does not pass");
-    assert.include(yield* refused(dume.root, "own"), "Dum-E's own repository");
+    assert.include(yield* refused(dume.root, "own"), "unchanged code does not pass");
     const nameless = makeRepo("nameless");
     git(nameless.root, "config", "user.name", "");
     assert.include(yield* refused(nameless.root, "nameless"), "no name and email");

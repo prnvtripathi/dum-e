@@ -400,13 +400,6 @@ const prepare = (input: typeof Input.Type, runId: string) =>
     if (!named) {
       return refuse("Git has no name and email for commits here. Set user.name and user.email.");
     }
-    const manifest = yield* promised(() =>
-      git(project, "show", `${base}:package.json`).catch(() => ""),
-    );
-    const remotes = yield* promised(() => git(project, "remote", "-v"));
-    if (/"name"\s*:\s*"@dume\/monorepo"/.test(manifest) || /[/:]dum-e(\.git)?\s/i.test(remotes)) {
-      return refuse("The night never works on Dum-E's own repository.");
-    }
     const own = yield* promised(() =>
       projectSettings(settings, project).then(
         (found) => ({ found }),

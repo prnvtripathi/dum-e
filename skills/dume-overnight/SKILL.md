@@ -7,11 +7,11 @@ description: Plan a night of unattended work with the user in this thread, then 
 
 Turn a conversation into the input of the `overnight` workflow and start it. **Only the user can press Start**, in the app. You prepare the run and wait with them; never answer its question with `dume workflow signal`.
 
-Needs: **Settings → Labs → Workflows** and every deny list group on, `overnight.ts` and `overnight/` in `~/.dume/workflows/`, and a project on macOS or Linux that is added to Dum-E, has a remote and a Git `user.name` and `user.email`, and is not Dum-E itself. The user sets up what is missing; you cannot edit the installed workflow files.
+Needs: **Settings → Labs → Workflows** and every deny list group on, and a project on macOS or Linux that is added to Dum-E and has a remote and a Git `user.name` and `user.email`. Dum-E writes `overnight.ts` and `overnight/` into `~/.dume/workflows/` while Workflows is on. The user sets up what is missing; you cannot edit the installed workflow files.
 
 ## Tasks from the user's sources
 
-When the user asks for tasks from their sources (GitHub issues with a label, or a folder of ideas), do this first. It needs `tasks.ts` in `~/.dume/workflows/`.
+When the user asks for tasks from their sources (GitHub issues with a label, or a folder of ideas), do this first. It uses the `tasks` workflow, which Dum-E installs the same way.
 
 If this thread is in Full access, say that picked text will reach you with those permissions, and stop.
 

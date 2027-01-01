@@ -511,7 +511,6 @@ stay fast over remote connections.
 - Freeze the approved text of each task, because an issue can change after it is approved.
 - Start with two hours per task, eight hours per night and two fix rounds.
 - Record why each task stopped, and keep parked work.
-- Do not run it on Dum-E itself at first.
 
 ### Later, when there is a need
 
