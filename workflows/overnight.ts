@@ -98,7 +98,7 @@ const Input = Schema.Struct({
       longer: Schema.optionalKey(Positive),
     }),
   ),
-  /** `false` pushes nothing and opens no pull requests. */
+  /** `false` pushes nothing and opens no pull requests, as in a trial left to itself. */
   pullRequests: Schema.optional(Schema.Boolean),
   /** `false` leaves the build thread's line off the merge commits. */
   threadLinks: Schema.optional(Schema.Boolean),
@@ -488,7 +488,8 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       askedAt: now.getTime(),
       branch: combined,
       threadLinks: input.threadLinks ?? true,
-      pullRequests: input.pullRequests ?? true,
+      // A trial is a rehearsal, so it publishes nothing unless asked to.
+      pullRequests: input.pullRequests ?? !guarded.trial,
       writtenSummary: input.writtenSummary ?? true,
       ...(protect?.length ? { protect } : {}),
       ...(never?.length ? { never } : {}),
