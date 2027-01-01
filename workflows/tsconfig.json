@@ -1,4 +1,4 @@
 {
   "extends": "../apps/server/tsconfig.json",
-  "include": ["overnight.ts", "overnight"]
+  "include": ["overnight.ts", "overnight", "rule.ts"]
 }
