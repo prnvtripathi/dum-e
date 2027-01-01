@@ -381,6 +381,13 @@ import {
 } from "./projectNotes.ts";
 import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
 import {
+  TelegramConfirmInput,
+  TelegramConnectInput,
+  TelegramError,
+  TelegramPairResult,
+  TelegramState,
+} from "./telegram.ts";
+import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
@@ -764,6 +771,14 @@ export const WS_METHODS = {
   projectNotesSave: "projectNotes.save",
   projectNotesDelete: "projectNotes.delete",
   decisionLogList: "decisionLog.list",
+  telegramConnect: "telegram.connect",
+  telegramDisconnect: "telegram.disconnect",
+  telegramPair: "telegram.pair",
+  telegramConfirm: "telegram.confirm",
+  telegramCancelPairing: "telegram.cancelPairing",
+  telegramReconnect: "telegram.reconnect",
+  subscribeTelegram: "subscribeTelegram",
+
   runStopStop: "runStop.stop",
   runStopRelease: "runStop.release",
   subscribeRunStop: "subscribeRunStop",
@@ -2407,6 +2422,49 @@ const WsDecisionLogListRpc = Rpc.make(WS_METHODS.decisionLogList, {
   error: Schema.Union([DecisionLogError, EnvironmentAuthorizationError]),
 });
 
+const WsTelegramConnectRpc = Rpc.make(WS_METHODS.telegramConnect, {
+  payload: TelegramConnectInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramDisconnectRpc = Rpc.make(WS_METHODS.telegramDisconnect, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramPairRpc = Rpc.make(WS_METHODS.telegramPair, {
+  payload: Schema.Struct({}),
+  success: TelegramPairResult,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramConfirmRpc = Rpc.make(WS_METHODS.telegramConfirm, {
+  payload: TelegramConfirmInput,
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramCancelPairingRpc = Rpc.make(WS_METHODS.telegramCancelPairing, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsTelegramReconnectRpc = Rpc.make(WS_METHODS.telegramReconnect, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeTelegramRpc = Rpc.make(WS_METHODS.subscribeTelegram, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
   payload: RunStopInput,
   success: RunStopResult,
@@ -2877,6 +2935,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsRunStopStopRpc,
   WsRunStopReleaseRpc,
   WsSubscribeRunStopRpc,
+  WsTelegramConnectRpc,
+  WsTelegramDisconnectRpc,
+  WsTelegramPairRpc,
+  WsTelegramConfirmRpc,
+  WsTelegramCancelPairingRpc,
+  WsTelegramReconnectRpc,
+  WsSubscribeTelegramRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,

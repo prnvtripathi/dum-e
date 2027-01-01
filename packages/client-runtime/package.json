@@ -151,6 +151,7 @@
     "./state/project-notes": "./src/state/projectNotes.ts",
     "./state/decision-log": "./src/state/decisionLog.ts",
     "./state/run-stop": "./src/state/runStop.ts",
+    "./state/telegram": "./src/state/telegram.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",
     "./state/peerLinks": "./src/state/peerLinks.ts",

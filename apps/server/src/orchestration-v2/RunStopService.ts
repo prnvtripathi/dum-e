@@ -25,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { DecisionActor } from "../decisionLog/DecisionActor.ts";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -298,13 +299,15 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           // Stopping again changes nothing, so only the first is a decision.
           const stopped = (yield* runGate.current) !== null;
+          // A named way in, such as Telegram, is the actor itself, not what a device said.
+          const named = (yield* DecisionActor).kind === "rule";
           const result = yield* stopAndSweep(from, true);
           if (!stopped) {
             yield* recordDecision({
               kind: "stop",
               outcome: "stopped",
               action: "Stop everything",
-              saidToBe: from,
+              ...(named ? {} : { saidToBe: from }),
             });
           }
           return result;

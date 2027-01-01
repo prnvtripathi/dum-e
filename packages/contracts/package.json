@@ -66,6 +66,7 @@
     "./projectNotes": "./src/projectNotes.ts",
     "./decisionLog": "./src/decisionLog.ts",
     "./runStop": "./src/runStop.ts",
+    "./telegram": "./src/telegram.ts",
     "./scheduledTask": "./src/scheduledTask.ts",
     "./secretReference": "./src/secretReference.ts",
     "./secretRequest": "./src/secretRequest.ts",

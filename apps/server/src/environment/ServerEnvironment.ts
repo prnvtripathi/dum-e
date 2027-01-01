@@ -253,6 +253,7 @@ export const make = Effect.gen(function* () {
       databaseStorage: true,
       denyList: true,
       runStop: true,
+      telegram: true,
       runLimits: true,
       denyListStatus: true,
       otlpEndpointCheck: true,

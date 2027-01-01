@@ -232,6 +232,10 @@ import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as RunStopHttp from "./orchestration-v2/RunStopHttp.ts";
+import * as TelegramActions from "./telegram/TelegramActions.ts";
+import * as TelegramApi from "./telegram/TelegramApi.ts";
+import * as TelegramHttp from "./telegram/TelegramHttp.ts";
+import * as TelegramService from "./telegram/TelegramService.ts";
 import * as NetService from "@dume/shared/Net";
 import { manageTailscaleServe } from "@dume/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
@@ -864,6 +868,11 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provide(NetService.layer),
 );
 
+const layerTelegram = TelegramService.layer().pipe(
+  Layer.provide(Layer.merge(TelegramActions.layer, TelegramApi.layer)),
+  Layer.provide(ServerSecretStore.layer),
+);
+
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
     Effect.flatMap(ServerRuntimeStartup.ServerRuntimeStartup, (startup) =>
@@ -883,6 +892,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PreviewHttp.layer.pipe(Layer.provide(ThreadBrowser.layer))),
       Layer.provide(ProjectHttp.layer),
       Layer.provide(RunStopHttp.layer),
+      Layer.provide(TelegramHttp.layer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -1095,6 +1105,8 @@ export const layerApplication = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      // Below the routes, which call it, and above the services its commands use.
+      Layer.provideMerge(layerTelegram),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
