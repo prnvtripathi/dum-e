@@ -95,11 +95,9 @@ export function ProjectNotesSection({
   return <Notes environmentId={environmentId} projectId={projectId} />;
 }
 
-/** The one open edit. Held above the rows, which a refetch can move or unmount. */
-interface NoteEdit {
-  readonly noteId: ProjectNote["noteId"];
-  readonly text: string;
-}
+/** What is typed in each open editor. Held above the rows, which a refetch can move or unmount. */
+type NoteEdits = ReadonlyMap<ProjectNote["noteId"], string>;
+type SetNoteEdit = (noteId: ProjectNote["noteId"], text: string | null) => void;
 
 function NotesFrame(props: {
   count?: number | undefined;
@@ -130,7 +128,14 @@ function Notes(scope: NotesScope) {
   const save = useAtomCommand(projectNotesEnvironment.save);
   const failureText = useFailureText();
   const changed = () => setVersion((current) => current + 1);
-  const [edit, setEdit] = useState<NoteEdit | null>(null);
+  const [edits, setEdits] = useState<NoteEdits>(new Map());
+  const setEdit: SetNoteEdit = (noteId, text) =>
+    setEdits((current) => {
+      const next = new Map(current);
+      if (text === null) next.delete(noteId);
+      else next.set(noteId, text);
+      return next;
+    });
 
   // oxlint-disable-next-line dume/no-unreasoned-state-sync -- agents add notes while the window is away
   useEffect(() => {
@@ -195,9 +200,8 @@ function Notes(scope: NotesScope) {
             version={version}
             changed={changed}
             canWrite={canWrite}
-            edit={edit}
+            edits={edits}
             setEdit={setEdit}
-            editFound={false}
             more={pages - 1}
             showMore={() => setPages((current) => current + 1)}
           />
@@ -212,36 +216,21 @@ interface PageProps {
   readonly version: number;
   readonly changed: () => void;
   readonly canWrite: boolean;
-  readonly edit: NoteEdit | null;
-  readonly setEdit: React.Dispatch<React.SetStateAction<NoteEdit | null>>;
-  /** Whether a newer page holds the note being edited. */
-  readonly editFound: boolean;
+  readonly edits: NoteEdits;
+  readonly setEdit: SetNoteEdit;
   /** How many older pages to show after this one. */
   readonly more: number;
   readonly showMore: () => void;
 }
 
 function NotesPage({ data, ...props }: PageProps & { data: ProjectNotesListResult }) {
-  const { edit, setEdit } = props;
-  const editFound = props.editFound || data.notes.some((note) => note.noteId === edit?.noteId);
-  // The whole list was read without it, so it was deleted elsewhere.
-  const editGone = edit !== null && data.nextCursor === null && !editFound;
-  // oxlint-disable-next-line dume/no-unreasoned-state-sync -- only the last page learns from the server that the edited note is gone
-  useEffect(() => {
-    if (editGone) setEdit(null);
-  }, [editGone, setEdit]);
   return (
     <>
       {data.notes.map((note) => (
         <NoteRow key={note.noteId} note={note} {...props} />
       ))}
       {data.nextCursor === null ? null : props.more > 0 ? (
-        <OlderNotes
-          {...props}
-          editFound={editFound}
-          more={props.more - 1}
-          cursor={data.nextCursor}
-        />
+        <OlderNotes {...props} more={props.more - 1} cursor={data.nextCursor} />
       ) : (
         <li className="pt-1">
           <Button variant="ghost" size="sm" onClick={props.showMore}>
@@ -268,20 +257,19 @@ function NoteRow({
   scope,
   changed,
   canWrite,
-  edit,
+  edits,
   setEdit,
 }: {
   note: ProjectNote;
   scope: NotesScope;
   changed: () => void;
   canWrite: boolean;
-  edit: NoteEdit | null;
-  setEdit: PageProps["setEdit"];
+  edits: NoteEdits;
+  setEdit: SetNoteEdit;
 }) {
   const gt = useGT();
-  const editing = edit?.noteId === note.noteId ? edit : null;
-  const stopEditing = () =>
-    setEdit((current) => (current?.noteId === note.noteId ? null : current));
+  const edit = edits.get(note.noteId);
+  const stopEditing = () => setEdit(note.noteId, null);
   const [failure, setFailure] = useState<string | null>(null);
   const save = useAtomCommand(projectNotesEnvironment.save);
   const remove = useAtomCommand(projectNotesEnvironment.remove);
@@ -306,11 +294,11 @@ function NoteRow({
   return (
     <li className="flex items-start gap-2 px-2 py-2.5">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {editing ? (
+        {edit !== undefined ? (
           <NoteEditor
-            initial={editing.text}
+            initial={edit}
             label={gt`Edit note`}
-            onText={(text) => setEdit({ noteId: note.noteId, text })}
+            onText={(text) => setEdit(note.noteId, text)}
             onCancel={stopEditing}
             onSave={async (text) => {
               const result = await save({
@@ -369,7 +357,7 @@ function NoteRow({
           </p>
         ) : null}
       </div>
-      {canWrite && !editing ? (
+      {canWrite && edit === undefined ? (
         <Menu>
           <MenuTrigger
             render={<Button variant="ghost" size="icon-sm" aria-label={gt`Note actions`} />}
@@ -377,7 +365,7 @@ function NoteRow({
             <MoreHorizontalIcon />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={() => setEdit({ noteId: note.noteId, text: note.text })}>
+            <MenuItem onClick={() => setEdit(note.noteId, note.text)}>
               <T>Edit</T>
             </MenuItem>
             <MenuItem variant="destructive" onClick={() => void deleteNote()}>
