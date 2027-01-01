@@ -10295,16 +10295,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const completeSourcePlan = (occurredAt: DateTime.Utc) =>
       sourcePlan === null
         ? Effect.void
-        : emit(
-            events,
-            command,
-          )({
-            type: "plan.updated",
-            threadId: sourcePlan.threadId,
-            ...(sourcePlan.runId === null ? {} : { runId: sourcePlan.runId }),
-            nodeId: sourcePlan.nodeId,
-            occurredAt,
-            payload: { ...sourcePlan, status: "completed" },
+        : Effect.gen(function* () {
+            // Only the newest plan is offered, so the ones it replaced stop waiting too.
+            const replaced = yield* projectionStore
+              .getEarlierActiveProposedPlans(sourcePlan.threadId, sourcePlan.id)
+              .pipe(mapDispatchError(command));
+            for (const plan of [
+              ...replaced.map((earlier) => ({ ...earlier, status: "superseded" as const })),
+              { ...sourcePlan, status: "completed" as const },
+            ]) {
+              yield* emit(
+                events,
+                command,
+              )({
+                type: "plan.updated",
+                threadId: plan.threadId,
+                ...(plan.runId === null ? {} : { runId: plan.runId }),
+                nodeId: plan.nodeId,
+                occurredAt,
+                payload: plan,
+              });
+            }
           });
 
     let steerWhenReadyRunId: RunId | undefined;

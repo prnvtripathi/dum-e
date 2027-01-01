@@ -228,6 +228,9 @@ const CLEARED_TABLES: ReadonlyArray<string> = [
   "peer_environment_links",
   // A stop belongs to the server it was pressed on.
   "run_stop",
+  // A copy that kept these would poll the same bot as the server it came from.
+  "telegram_connection",
+  "telegram_buttons",
 ];
 
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";

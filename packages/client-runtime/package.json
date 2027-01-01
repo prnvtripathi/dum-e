@@ -152,6 +152,7 @@
     "./state/decision-log": "./src/state/decisionLog.ts",
     "./state/thread-cost": "./src/state/threadCost.ts",
     "./state/run-stop": "./src/state/runStop.ts",
+    "./state/telegram": "./src/state/telegram.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",
     "./state/peerLinks": "./src/state/peerLinks.ts",

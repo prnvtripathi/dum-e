@@ -37,6 +37,7 @@ import type { traceCommand } from "./cli/trace.ts";
 import type { uninstallCommand } from "./cli/uninstall.ts";
 import type { statusCommand, upCommand } from "./cli/up.ts";
 import type { stopAllCommand } from "./cli/stopAll.ts";
+import type { telegramCommand } from "./cli/telegram.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
@@ -107,6 +108,7 @@ type LoadedCliSubcommand =
   | typeof threadCommand
   | typeof usageCommand
   | typeof stopAllCommand
+  | typeof telegramCommand
   | typeof workflowCommand
   | typeof noteCommand
   | typeof upCommand
@@ -207,6 +209,11 @@ function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDe
       name: "stop-all",
       description: "Stop every agent and refuse new work until a person releases it.",
       load: () => import("./cli/stopAll.ts").then((m) => m.stopAllCommand),
+    },
+    {
+      name: "telegram",
+      description: "Connect or disconnect Telegram remote control.",
+      load: () => import("./cli/telegram.ts").then((m) => m.telegramCommand),
     },
     {
       name: "usage",

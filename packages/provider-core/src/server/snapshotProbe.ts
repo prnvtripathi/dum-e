@@ -107,7 +107,7 @@ export interface ProviderProbeResult {
 export interface ServerProviderPresentation {
   readonly displayName: string;
   readonly badgeLabel?: string;
-  readonly showInteractionModeToggle?: boolean;
+  readonly planFirst?: ServerProvider["planFirst"];
   readonly reportsContextWindow?: boolean;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly supportsConversationRollback?: boolean;
@@ -260,9 +260,7 @@ export function buildServerProvider(input: {
       ? { supportsConversationRollback: input.presentation.supportsConversationRollback }
       : {}),
     ...(input.presentation.badgeLabel ? { badgeLabel: input.presentation.badgeLabel } : {}),
-    ...(typeof input.presentation.showInteractionModeToggle === "boolean"
-      ? { showInteractionModeToggle: input.presentation.showInteractionModeToggle }
-      : {}),
+    ...(input.presentation.planFirst ? { planFirst: input.presentation.planFirst } : {}),
     ...(typeof input.presentation.reportsContextWindow === "boolean"
       ? { reportsContextWindow: input.presentation.reportsContextWindow }
       : {}),

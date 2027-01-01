@@ -204,6 +204,39 @@ it.effect("refuses to release from a shell of one of the server's own threads", 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("keeps `dume telegram` out of an agent's shell, and disconnects with no server", () =>
+  Effect.gen(function* () {
+    const baseDir = yield* makeDumeHome;
+    yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        INSERT INTO orchestration_command_receipts
+          (command_id, command_type, aggregate_kind, aggregate_id, accepted_at, result_sequence, status)
+        VALUES ('c1', 'thread.create', 'thread', ${ThreadId.make("agent-thread")},
+          '2026-12-31T00:00:00.000Z', 1, 'accepted')
+      `,
+    ).pipe(
+      Effect.provide(
+        NodeSqliteClient.layer({
+          filename: NodePath.join(baseDir, "userdata", "statev2.sqlite"),
+        }),
+      ),
+    );
+    for (const args of [["connect", "--token-file", "/nonexistent"], ["disconnect"]]) {
+      const exit = yield* runCli(["telegram", ...args, "--base-dir", baseDir]).pipe(
+        Effect.provideService(HostProcess.Environment, { [AGENT_THREAD_ENV]: "agent-thread" }),
+        Effect.exit,
+      );
+      assert.include(
+        Cause.pretty(Exit.isFailure(exit) ? exit.cause : Cause.empty),
+        "AgentShellTelegramError",
+      );
+    }
+    yield* runCli(["telegram", "disconnect", "--base-dir", baseDir]);
+    assert.include(yield* printed, "Disconnected.");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("reports what a running server stopped, and fails when something did not stop", () =>
   Effect.gen(function* () {
     const baseDir = yield* makeDumeHome;

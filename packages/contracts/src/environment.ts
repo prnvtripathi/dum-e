@@ -138,6 +138,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   runLimits: Schema.optionalKey(Schema.Boolean),
   /** Serves Stop everything and its release. */
   runStop: Schema.optionalKey(Schema.Boolean),
+  /** Serves Telegram remote control and its settings. */
+  telegram: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeDenyListStatus`. */
   denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),

@@ -784,6 +784,13 @@ function providerRequestKindFromPermissions(
   return "command";
 }
 
+/** Codex is answered one request at a time, so only Dum-E remembers what the session allows. */
+function oneTimeDecision(
+  decision: ProviderApprovalDecision,
+): Exclude<ProviderApprovalDecision, "acceptForSession" | "acceptAlways"> {
+  return decision === "acceptForSession" || decision === "acceptAlways" ? "accept" : decision;
+}
+
 function permissionsResponseFromDecision(input: {
   readonly decision: ProviderApprovalDecision;
   readonly permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"];
@@ -792,10 +799,7 @@ function permissionsResponseFromDecision(input: {
     return { permissions: {}, scope: "turn" };
   }
 
-  return {
-    permissions: input.permissions,
-    scope: input.decision === "acceptForSession" ? "session" : "turn",
-  };
+  return { permissions: input.permissions, scope: "turn" };
 }
 
 function answerValueToStrings(value: unknown): ReadonlyArray<string> {
@@ -863,6 +867,7 @@ const decodeTurnApprovalPolicy = Schema.decodeUnknownEffect(
 const decodeTurnSandboxPolicy = Schema.decodeUnknownEffect(
   Schema.Union([CodexSchema.V2SandboxPolicy, Schema.Null]),
 );
+const encodePermissionGrant = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeTurnReasoningEffort = Schema.decodeUnknownEffect(
   Schema.Union([CodexSchema.V2ReasoningEffort, Schema.Null]),
 );
@@ -924,9 +929,24 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   }
 }
 
+/** Anything but a known normal turn counts as planning, so a new mode never opens the sandbox. */
+const isCodexPlanning = (runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy) =>
+  runtimePolicy.interactionMode !== "default";
+
 const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ) {
+  // Plan mode alone only asks Codex not to edit, so its sandbox holds it to that.
+  if (isCodexPlanning(runtimePolicy)) {
+    return {
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+      sandboxPolicy: { type: "readOnly", networkAccess: false },
+    } as const satisfies Pick<
+      CodexTurnStartParams,
+      "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy"
+    >;
+  }
   const runtimeModeDefaults = codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
   const approvalPolicy =
     runtimePolicy.approvalPolicy === undefined
@@ -3160,10 +3180,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             loadId: previous?.loadId ?? loadId,
           });
         };
-        /** Codex acceptForSession covers only the exact command or patch, not future commands. */
+        /** What "allow for this session" covers: kinds of request, and exact permission grants. */
+        interface SessionAllowance {
+          readonly kinds: Set<ProviderRequestKind>;
+          readonly grants: Set<string>;
+        }
         const sessionApprovals = new Map<
           string,
-          { readonly runtimeMode: RuntimeMode; readonly kinds: Set<ProviderRequestKind> }
+          SessionAllowance & { readonly runtimeMode: RuntimeMode }
         >();
         // `codex resume` and the Codex app list the native name. A failed rename, including on a
         // Codex without thread/name/set, is forgotten so the next turn sends it again.
@@ -3204,14 +3228,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const sessionAllowance = (
           nativeThreadId: string,
           context: ActiveCodexTurnContext,
-        ): Set<ProviderRequestKind> => {
+        ): SessionAllowance => {
+          const none = () => ({
+            kinds: new Set<ProviderRequestKind>(),
+            grants: new Set<string>(),
+          });
+          // A planning turn neither uses nor adds to what the session allows.
+          if (isCodexPlanning(context.input.runtimePolicy)) return none();
           const runtimeMode = context.input.runtimePolicy.runtimeMode;
           const allowed = sessionApprovals.get(nativeThreadId);
-          if (allowed?.runtimeMode === runtimeMode) return allowed.kinds;
-          if (allowed !== undefined) return new Set();
-          const kinds = new Set<ProviderRequestKind>();
-          sessionApprovals.set(nativeThreadId, { runtimeMode, kinds });
-          return kinds;
+          if (allowed?.runtimeMode === runtimeMode) return allowed;
+          if (allowed !== undefined) return none();
+          const created = { runtimeMode, ...none() };
+          sessionApprovals.set(nativeThreadId, created);
+          return created;
         };
         /** Retain settled contexts while background commands run so late item events still project. */
         const settledTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
@@ -7661,6 +7691,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
             if (
               context.input.runtimePolicy.runtimeMode === "full-access" &&
+              !isCodexPlanning(context.input.runtimePolicy) &&
               context.input.runtimePolicy.approvalPolicy === undefined &&
               context.input.runtimePolicy.sandboxPolicy === undefined &&
               payload.networkApprovalContext == null &&
@@ -7671,9 +7702,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
             }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("command")) {
+            if (allowance.kinds.has("command")) {
               return {
-                decision: "acceptForSession",
+                decision: "accept",
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
             }
 
@@ -7723,10 +7754,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("command");
+              allowance.kinds.add("command");
             }
             return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              decision: oneTimeDecision(resolved),
             } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -7741,9 +7772,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("file-change")) {
+            if (allowance.kinds.has("file-change")) {
               return {
-                decision: "acceptForSession",
+                decision: "accept",
               } satisfies CodexSchema.FileChangeRequestApprovalResponse;
             }
 
@@ -7796,10 +7827,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("file-change");
+              allowance.kinds.add("file-change");
             }
             return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              decision: oneTimeDecision(resolved),
             } satisfies CodexSchema.FileChangeRequestApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -7812,6 +7843,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+
+            const allowance = sessionAllowance(payload.threadId, context);
+            const grant = encodePermissionGrant([payload.cwd, payload.permissions]);
+            if (allowance.grants.has(grant)) {
+              return permissionsResponseFromDecision({
+                decision: "accept",
+                permissions: payload.permissions,
+              });
             }
 
             const requestKind = providerRequestKindFromPermissions(payload.permissions);
@@ -7859,6 +7899,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               ),
             );
+            if (resolved === "acceptForSession") {
+              allowance.grants.add(grant);
+            }
             return permissionsResponseFromDecision({
               decision: resolved,
               permissions: payload.permissions,
@@ -8037,9 +8080,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("command")) {
+            if (allowance.kinds.has("command")) {
               return {
-                decision: "approved_for_session",
+                decision: "approved",
               } satisfies CodexSchema.ExecCommandApprovalResponse;
             }
 
@@ -8093,10 +8136,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("command");
+              allowance.kinds.add("command");
             }
             return {
-              decision: approvalDecisionToLegacyReviewDecision(resolved),
+              decision: approvalDecisionToLegacyReviewDecision(oneTimeDecision(resolved)),
             } satisfies CodexSchema.ExecCommandApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -8111,9 +8154,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("file-change")) {
+            if (allowance.kinds.has("file-change")) {
               return {
-                decision: "approved_for_session",
+                decision: "approved",
               } satisfies CodexSchema.ApplyPatchApprovalResponse;
             }
 
@@ -8162,10 +8205,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("file-change");
+              allowance.kinds.add("file-change");
             }
             return {
-              decision: approvalDecisionToLegacyReviewDecision(resolved),
+              decision: approvalDecisionToLegacyReviewDecision(oneTimeDecision(resolved)),
             } satisfies CodexSchema.ApplyPatchApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -9751,6 +9794,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
+                ...(isCodexPlanning(turnInput.runtimePolicy)
+                  ? yield* codexLoadPermissions(turnInput.runtimePolicy)
+                  : {}),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
             const turnStartParams = yield* buildCodexTurnStartParams({
@@ -10525,8 +10571,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                 }),
-                ...(threadInput.restartContinuationRunId === undefined ||
-                threadInput.runtimePolicy === undefined
+                // A planning load is held too: an active goal can run before the turn starts.
+                ...(threadInput.runtimePolicy === undefined ||
+                (threadInput.restartContinuationRunId === undefined &&
+                  !isCodexPlanning(threadInput.runtimePolicy))
                   ? {}
                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),
               });

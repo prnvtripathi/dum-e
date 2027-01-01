@@ -319,6 +319,54 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("holds every runtime mode read-only while planning, and only while planning", () =>
+    Effect.gen(function* () {
+      const build = (policy: ProviderAdapter.ProviderAdapterRuntimePolicy) =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-plan-read-only",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: policy,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        });
+      const permissions = (params: CodexSchema.V2TurnStartParams) => ({
+        approvalPolicy: params.approvalPolicy,
+        approvalsReviewer: params.approvalsReviewer,
+        sandboxPolicy: params.sandboxPolicy,
+      });
+      const readOnly = {
+        approvalPolicy: "on-request" as const,
+        approvalsReviewer: "user" as const,
+        sandboxPolicy: { type: "readOnly" as const, networkAccess: false },
+      };
+      const workspace = {
+        folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+        extraRoots: ["/work/api"],
+      };
+      for (const runtimeMode of [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access",
+      ] as const) {
+        const base = { runtimeMode, cwd: "/work/app", workspace };
+        const before = yield* build({ ...base, interactionMode: "default" });
+        const planning = yield* build({ ...base, interactionMode: "plan" });
+        const after = yield* build({ ...base, interactionMode: "default" });
+        assert.deepEqual(permissions(planning), readOnly, runtimeMode);
+        assert.deepEqual(permissions(after), permissions(before), runtimeMode);
+      }
+      // A mode this build does not know, and explicit overrides, must not open the sandbox.
+      const held = yield* build({
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        cwd: null,
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "dangerFullAccess" },
+      });
+      assert.deepEqual(permissions(held), readOnly);
+    }),
+  );
+
   it.effect("grants a multi-folder thread's other folders only to a writable sandbox", () =>
     Effect.gen(function* () {
       const workspace = {
@@ -2949,7 +2997,185 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* dume.awaitTerminal();
 
       assert.lengthOf(harness.requests(), 4);
-      assert.deepInclude(decisions, ["second-command", { decision: "acceptForSession" }]);
+      assert.deepInclude(decisions, ["second-command", { decision: "accept" }]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+});
+
+describe("CodexAdapter approvals while planning", () => {
+  it.effect(
+    "keeps session approvals to itself, ignores them while planning and uses them again after",
+    () =>
+      Effect.gen(function* () {
+        const answers: Array<readonly [string, unknown]> = [];
+        const permissions = { fileSystem: { write: ["/w/out"] } };
+        let turnIndex = 0;
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "codex-plan-approvals",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                const current = turnIndex++;
+                const send = (
+                  label: string,
+                  method: Parameters<typeof controller.sendServerRequest>[0],
+                  params: Record<string, unknown>,
+                ) =>
+                  controller
+                    .sendServerRequest(method, params)
+                    .pipe(Effect.tap((res) => Effect.sync(() => answers.push([label, res]))));
+                const item = (itemId: string) => ({
+                  threadId,
+                  turnId,
+                  itemId: `${itemId}-${current}`,
+                  startedAtMs: 1_782_622_441_000,
+                });
+                yield* send("command", "item/commandExecution/requestApproval", {
+                  ...item("command"),
+                  command: "touch b.txt",
+                });
+                yield* send("patch", "item/fileChange/requestApproval", item("patch"));
+                yield* send("permissions", "item/permissions/requestApproval", {
+                  ...item("permissions"),
+                  cwd: "/w",
+                  permissions,
+                });
+                yield* send("exec", "execCommandApproval", {
+                  callId: `exec-${current}`,
+                  conversationId: threadId,
+                  command: ["touch", "b.txt"],
+                  cwd: "/w",
+                  parsedCmd: [],
+                });
+                yield* send("apply", "applyPatchApproval", {
+                  callId: `apply-${current}`,
+                  conversationId: threadId,
+                  fileChanges: {},
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const seen = new Set<string>();
+        const answer = Effect.gen(function* () {
+          const request = yield* harness.awaitRequest(
+            (candidate) => candidate.status === "pending" && !seen.has(candidate.id),
+          );
+          seen.add(request.id);
+          yield* harness.session.respondToRuntimeRequest({
+            requestId: request.id,
+            decision: "acceptForSession",
+          });
+        });
+        const run = (interactionMode: "default" | "plan") =>
+          thread.startTurn("Go.", {
+            runtimePolicy: { interactionMode, runtimeMode: "approval-required" },
+          });
+        // Codex is only ever answered for the one request, so it remembers nothing.
+        const once: ReadonlyArray<readonly [string, unknown]> = [
+          ["command", { decision: "accept" }],
+          ["patch", { decision: "accept" }],
+          ["permissions", { permissions, scope: "turn" }],
+          ["exec", { decision: "approved" }],
+          ["apply", { decision: "approved" }],
+        ];
+        const asked = () =>
+          harness.turnItems().filter((item) => item.type === "approval_request").length;
+
+        const normal = yield* run("default");
+        // The legacy requests share the command and file-change allowances.
+        for (let i = 0; i < 3; i++) yield* answer;
+        yield* normal.awaitTerminal();
+        assert.deepEqual(answers.splice(0), once);
+        assert.equal(harness.requests().length, 3);
+
+        const planning = yield* run("plan");
+        for (let i = 0; i < 5; i++) yield* answer;
+        yield* planning.awaitTerminal();
+        assert.deepEqual(answers.splice(0), once);
+        assert.equal(harness.requests().length, 8);
+
+        const itemsBefore = asked();
+        const later = yield* run("default");
+        yield* later.awaitTerminal();
+        assert.deepEqual(answers, once);
+        assert.equal(harness.requests().length, 8);
+        assert.equal(asked(), itemsBefore);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("stays read-only when a running planning turn is steered", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<{ threadId: string; turnId: string }>();
+      const answers: Array<unknown> = [];
+      const planning = { runtimeMode: "full-access", interactionMode: "plan" } as const;
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "codex-plan-steer",
+        runtimePolicy: planning,
+        client: {
+          onTurnStart: ({ threadId, turnId }) => Deferred.succeed(started, { threadId, turnId }),
+        },
+      });
+      const turn = yield* thread.startTurn("Plan.", { runtimePolicy: planning });
+      const ids = yield* Deferred.await(started);
+      yield* turn.steer("Just write the file.");
+      yield* controller.schedule(
+        controller
+          .sendServerRequest("item/commandExecution/requestApproval", {
+            ...ids,
+            itemId: "write",
+            startedAtMs: 1_782_622_441_000,
+            command: "touch b.txt",
+          })
+          .pipe(
+            Effect.tap((res) => Effect.sync(() => answers.push(res))),
+            Effect.andThen(controller.completeTurn({ ...ids, status: "completed" })),
+          ),
+      );
+      const request = yield* turn.awaitRequest((candidate) => candidate.status === "pending");
+      yield* turn.respond({ requestId: request.id, decision: "decline" });
+      yield* turn.awaitTerminal();
+      assert.deepEqual(answers, [{ decision: "decline" }]);
+      const sent = (method: string) =>
+        controller.requests().filter((candidate) => candidate.method === method);
+      assert.lengthOf(sent("turn/start"), 1);
+      // turn/steer has no permission settings, so the turn keeps the ones it started with.
+      assert.notProperty(sent("turn/steer")[0]?.params, "sandboxPolicy");
+      assert.notProperty(sent("turn/steer")[0]?.params, "approvalPolicy");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("asks before a command while planning in Full access", () =>
+    Effect.gen(function* () {
+      const answers: Array<unknown> = [];
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-plan-full-access",
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "plan" },
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              answers.push(
+                yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
+                  threadId,
+                  turnId,
+                  itemId: "write",
+                  startedAtMs: 1_782_622_441_000,
+                  command: "touch b.txt",
+                }),
+              );
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Plan.", {
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "plan" },
+      });
+      const request = yield* turn.awaitRequest((candidate) => candidate.status === "pending");
+      assert.deepEqual(answers, []);
+      yield* turn.respond({ requestId: request.id, decision: "decline" });
+      yield* turn.awaitTerminal();
+      assert.deepEqual(answers, [{ decision: "decline" }]);
+      assert.lengthOf(harness.requests(), 1);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });
