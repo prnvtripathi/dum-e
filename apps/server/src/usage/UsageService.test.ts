@@ -3478,6 +3478,15 @@ describe("the price of each project's last 30 days", () => {
           hasSubagents: true,
           otherUsage: { inputTokens: 9, outputTokens: 3 },
         });
+        // Two turns that count alike, each with Claude's own figure, stay two figures.
+        for (const _ of [1, 2]) {
+          yield* turn("b", {
+            ...usage,
+            hasSubagents: true,
+            otherUsage: { inputTokens: 9, outputTokens: 3 },
+            claudeCost: [{ model: "claude-fable-5", usd: 0.5 }],
+          });
+        }
         yield* turn("a", { ...usage, localCommand: true });
         yield* turn("a", usage, { completedAt: "2026-07-01T00:00:00.000Z" });
         yield* turn("b", usage);
@@ -3509,7 +3518,7 @@ describe("the price of each project's last 30 days", () => {
         );
         // The old turn aside, thread `a` and `b` hold four turns of the same priced tokens.
         const oneTurn = 300 * 1e-5 + 600 * 1e-6 + 100 * 1.25e-5 + 50 * 5e-5;
-        assert.closeTo(projects[0]!.usd!, 4 * oneTurn, 1e-12);
+        assert.closeTo(projects[0]!.usd!, 4 * oneTurn + 1, 1e-12);
         assert.isNull(projects[1]!.usd);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
