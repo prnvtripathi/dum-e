@@ -11,6 +11,8 @@ Needs: **Settings → Labs → Workflows** and every deny list group on, `overni
 
 ## 1. Read the repository
 
+Read `~/.dume/workflows/overnight/settings.json` if it is there: the user's models, limits, project checks, paths no task may change, and what builders may assume. Ask nothing it answers, leave `builder` and `reviewer` out of the input when it names them, and plan no task that needs a `never` path. You cannot change it.
+
 Find the setup, test, typecheck and lint commands CI runs, the conventions, and the code the wish touches. Done when you know which questions the repository cannot answer.
 
 ## 2. Ask
@@ -90,6 +92,7 @@ Then run `dume workflow show <runId>` every minute or so while it prepares, whic
 
 | Reason                                 | Fix                                                                                                |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `settings.json` and a field            | The user corrects that field                                                                       |
 | The unchanged code does not pass       | The output names the command. Repair setup, the check or the base, not by weakening what it guards |
 | A branch is already there              | The user renames or deletes it                                                                     |
 | Reviewer must be a different model     | Change one model                                                                                   |
