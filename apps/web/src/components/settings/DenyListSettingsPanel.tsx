@@ -89,7 +89,7 @@ function DenyListRow({ group }: { group: DenyListGroup }) {
     "protected-branches": gt`Blocks pushing to or deleting main, master or the repository's default branch, including a plain git push while on one. Pushing other branches and opening pull requests still work.`,
     "destroy-infrastructure": gt`Blocks destroy in terraform, tofu, pulumi and cdk, kubectl delete, helm uninstall, delete and terminate commands in aws, gcloud and az, and gh repo delete. Plan, apply and read commands still work.`,
     "credential-files": gt`Blocks reading .env files, agent login files, Dum-E's own secrets, and these in the home folder: private keys in ~/.ssh, the .npmrc, and cloud, GitHub and .netrc credentials. .env.example, a project's .npmrc, keys kept elsewhere, apps that load their own .env and files you hand over with a secret card still work.`,
-    "agent-rules": gt`Blocks changing AGENTS.md, CLAUDE.md, settings and hooks in .claude, .codex and .opencode, and Git hooks. Reading them still works. Dum-E's own settings stay protected while any switch is on.`,
+    "agent-rules": gt`Blocks changing AGENTS.md, CLAUDE.md, settings and hooks in .claude, .codex and .opencode, and Git hooks. Reading them still works. Dum-E's own settings and your workflow files stay protected while any switch is on.`,
   };
   return (
     <SettingsRow

@@ -481,7 +481,7 @@ describe("checkDenyList files", () => {
   });
 });
 
-describe("the night workflow's installed files", () => {
+describe("workflow files, which run inside the server", () => {
   const installed = () => NodePath.join(home, ".dume/workflows");
   beforeAll(() => {
     NodeFS.mkdirSync(NodePath.join(installed(), "overnight"), { recursive: true });
@@ -508,15 +508,15 @@ describe("the night workflow's installed files", () => {
     "~/.dume/workflows/rule.ts",
     "~/.dume/workflows/Tasks.ts",
     "/somewhere/.dume/workflows/tasks.ts",
+    "~/.dume/workflows/mine.ts",
+    "~/.dume/workflows/new/folder/mine.ts",
+    "src/flows/mine.ts",
   ])("edit %s is blocked", async (path) => {
     expect(await check({ kind: "edit", path, cwd: repo })).toBe("agent-rules");
   });
 
   it.each([
-    "~/.dume/workflows/mine.ts",
-    "~/.dume/workflows/overnight-notes.md",
-    "~/.dume/workflows/overnight.ts.bak",
-    "~/.dume/workflows/rules.ts",
+    "~/.dume/workflows-notes/mine.ts",
     // The repository's copy is ordinary code.
     "apps/server/src/workflows/overnight.ts",
     "apps/server/src/workflows/overnight/checks.ts",
@@ -545,14 +545,16 @@ describe("the night workflow's installed files", () => {
       "git mv ~/.dume/workflows/overnight.ts /tmp/x",
       "echo x > ~/.dume/workflows/rule.ts",
       "rm ~/.dume/workflows/tasks.ts",
+      "echo x > ~/.dume/workflows/mine.ts",
+      "cp /tmp/mine.ts ~/.dume/workflows/",
+      "ln -s /tmp/mine.ts ~/.dume/workflows/mine.ts",
+      "rm ~/.dume/workflows/mine.ts",
     ]) {
       expect(await command(text), text).toBe("agent-rules");
     }
     for (const text of [
-      "echo x > ~/.dume/workflows/mine.ts",
-      "cp /tmp/mine.ts ~/.dume/workflows/",
-      "rm ~/.dume/workflows/mine.ts",
       "cat ~/.dume/workflows/overnight.ts",
+      "cp ~/.dume/workflows/mine.ts /tmp/",
     ]) {
       expect(await command(text), text).toBe("allowed");
     }

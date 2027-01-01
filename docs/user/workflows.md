@@ -12,7 +12,7 @@ Turn on **Settings → Labs → Workflows** on the server that will run them (or
 
 Place `.ts` files in `~/.dume/workflows/` (or the path in `DUME_WORKFLOWS`). The server watches the folder and hot-reloads valid edits.
 
-- **With an agent (recommended)**: Copy the [`dume-workflows` skill](https://github.com/prnvtripathi/dum-e/blob/main/skills/dume-workflows/SKILL.md) into your agent's skills folder (e.g. `~/.claude/skills/` or `~/.agents/skills/`) and describe what you want.
+- **With an agent (recommended)**: Copy the [`dume-workflows` skill](https://github.com/prnvtripathi/dum-e/blob/main/skills/dume-workflows/SKILL.md) into your agent's skills folder (e.g. `~/.claude/skills/` or `~/.agents/skills/`) and describe what you want. While any [deny list](./deny-list.md) group is on, the agent writes the file elsewhere and tells you where: read it, then copy it into the folder yourself.
 - **Directly**: Edit files in `~/.dume/workflows/` or use **Definitions** on the Workflows page (**Open workflows** in the command palette; saving/deleting in the app requires terminal access).
 
 Example (`~/.dume/workflows/release.ts`):

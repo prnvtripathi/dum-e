@@ -51,5 +51,6 @@ server to get them.
 | Reading credential files     | `.env` files, agent login files, Dum-E's own secrets, and in the home folder: private keys in `~/.ssh`, `.npmrc`, cloud, GitHub and `.netrc` credentials         | `.env.example`, a project's `.npmrc`, keys kept elsewhere, apps that load their own `.env`, files handed over by a secret card |
 | Editing agent rules or hooks | `AGENTS.md`, `CLAUDE.md`, settings and hooks in `.claude`, `.codex` and `.opencode`, Git hooks                                                                   | Reading them                                                                                                                   |
 
-Dum-E's own settings stay protected against agent edits while any group is on. Dum-E's own Git buttons are not
-affected.
+Dum-E's own settings and the workflow files in `~/.dume/workflows` stay protected against agent edits while any group is
+on. Workflow files run inside the server, so an agent cannot add, change or remove one. A folder set with
+`DUME_WORKFLOWS` is not covered. Dum-E's own Git buttons are not affected.
