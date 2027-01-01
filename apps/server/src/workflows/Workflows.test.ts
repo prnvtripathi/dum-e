@@ -521,11 +521,18 @@ const limited = [
         how: Schema.Literals(["agent", "try", "report"]),
         deadline: Schema.optional(Schema.Number),
         branch: Schema.optional(Schema.String),
+        /** Null for none. */
+        hours: Schema.optional(Schema.NullOr(Schema.Number)),
       }),
       returns: Schema.String,
     },
     Effect.fn(function* (payload) {
-      const options = { brief: "Do it.", project: "p1", timeout: "30 minutes" } as const;
+      const { hours = 0.5 } = payload;
+      const options = {
+        brief: "Do it.",
+        project: "p1",
+        ...(hours === null ? {} : { timeout: hours * 3_600_000 }),
+      };
       if (payload.how === "agent") return (yield* agent("work", options)).value;
       const { branch, deadline } = payload;
       const tried = yield* agent.try("work", {
@@ -4678,7 +4685,7 @@ it.effect("a usage limit is waited out across a restart, then its thread continu
         const workflows = yield* Workflows.Workflows;
         const { runId } = yield* workflows.start(
           "limited",
-          { how: "agent" },
+          { how: "agent", hours: 8 },
           { idempotencyKey: "w" },
         );
         yield* agents.started(runId, "work/0");
@@ -4698,13 +4705,98 @@ it.effect("a usage limit is waited out across a restart, then its thread continu
         const next = yield* agents.started(runId, "work/0/limit/1");
         assert.equal(next.prompt, "Continue where you left off.");
         assert.equal(next.thread, "thread-1");
-        // Past the step's 30 minutes by the clock, and not by the agent's time.
         yield* agents.end(runId, "work/0/limit/1", { reply: "finished" });
         const run = yield* workflows.waitFor(runId, status("completed", "paused"));
         assert.deepStrictEqual([run.status, run.result], ["completed", "finished"]);
       }),
     );
     assert.equal(agents.starts.length, 2);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("waiting for a usage limit counts against the step's timeout", () =>
+  Effect.gen(function* () {
+    const { boot, agents, clock } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const limitedRun = (key: string, hours: number | null) =>
+          Effect.gen(function* () {
+            yield* clock.close;
+            const { runId } = yield* workflows.start(
+              "limited",
+              { how: "agent", hours },
+              { idempotencyKey: key },
+            );
+            yield* agents.started(runId, "work/0");
+            yield* agents.end(runId, "work/0", yield* limitedTurn(5 * 3_600_000));
+            yield* clock.open;
+            return yield* workflows.waitFor(
+              runId,
+              (run) => run.status === "paused" || run.detail?.includes("usage limit") === true,
+            );
+          });
+        // The reset comes after the hour is over, so there is nothing to wait for.
+        const short = yield* limitedRun("short", 1);
+        assert.equal(short.status, "paused");
+        assert.include(short.detail, "usage limit");
+        assert.include(short.detail, "after the step's timeout");
+        assert.equal(agents.holds.length, 0);
+
+        const unlimited = yield* limitedRun("unlimited", null);
+        assert.equal(unlimited.status, "waiting");
+        assert.equal(agents.holds.length, 1);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step that waited ends at its timeout, and a wait from before that rule is added", () =>
+  Effect.gen(function* () {
+    for (const old of [false, true]) {
+      const { boot, agents, clock, database } = yield* harness();
+      const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "limited",
+            { how: "agent", hours: 6 },
+            { idempotencyKey: "w" },
+          );
+          yield* agents.started(runId, "work/0");
+          yield* clock.close;
+          yield* TestClock.adjust("1 hour");
+          yield* agents.end(runId, "work/0", yield* limitedTurn(2 * 3_600_000));
+          yield* workflows.waitFor(runId, (run) => run.detail?.includes("usage limit") === true);
+          yield* clock.open;
+          return runId;
+        }),
+      );
+      if (old) {
+        const changed = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql`
+            UPDATE cluster_replies SET payload = replace(payload, ',"counted":true', '')
+            WHERE payload LIKE '%"counted":true%' RETURNING 1 AS changed`;
+        }).pipe(Effect.provide(database));
+        assert.lengthOf(changed, 1);
+      }
+      yield* TestClock.adjust("3 hours");
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* agents.started(runId, "work/0/limit/1");
+          yield* clock.close;
+          yield* Effect.forkChild(Effect.forever(TestClock.adjust("1 minute")));
+          const run = yield* workflows.waitFor(runId, status("paused"));
+          assert.include(run.detail, "it was not done after 6h");
+        }),
+      );
+      const hours = (DateTime.toEpochMillis(yield* DateTime.now) - startedAt) / 3_600_000;
+      // Two hours and two minutes of it were the wait.
+      assert.isTrue(old ? hours > 8 && hours < 8.5 : hours > 6 && hours < 6.5, `${hours}`);
+    }
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -4875,7 +4967,7 @@ it.effect("a run cancelled while it waits out a limit sends nothing", () =>
         const workflows = yield* Workflows.Workflows;
         const { runId } = yield* workflows.start(
           "limited",
-          { how: "agent" },
+          { how: "agent", hours: 8 },
           { idempotencyKey: "c" },
         );
         yield* agents.started(runId, "work/0");
