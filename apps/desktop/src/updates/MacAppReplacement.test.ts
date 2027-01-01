@@ -11,6 +11,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -27,7 +28,11 @@ const temporaryDirectory = Effect.acquireRelease(
   (directory) => Effect.promise(() => NodeFSP.rm(directory, { recursive: true, force: true })),
 );
 
-const serviceFor = (input: { readonly root: string; readonly app: string }) =>
+const serviceFor = (input: {
+  readonly root: string;
+  readonly app: string;
+  readonly version?: string;
+}) =>
   MacAppReplacement.MacAppReplacement.pipe(
     Effect.provide(
       MacAppReplacement.layer.pipe(
@@ -37,7 +42,7 @@ const serviceFor = (input: { readonly root: string; readonly app: string }) =>
             homeDirectory: input.root,
             platform: "darwin",
             processArch: "arm64",
-            appVersion: "1.1.0",
+            appVersion: input.version ?? "1.1.0",
             appPath: NodePath.join(input.app, "Contents/Resources/app.asar"),
             isPackaged: true,
             resourcesPath: NodePath.join(input.app, "Contents/Resources"),
@@ -202,6 +207,13 @@ describe.runIf(process.platform === "darwin")("MacAppReplacement on macOS", () =
         reason: "translocated",
       });
 
+      // What the swap script opens when it can't move the old app back.
+      const stranded = yield* installApp(".dume-update/next");
+      assert.deepEqual(yield* stranded.replacement.support({ officialFeed: true }), {
+        _tag: "Blocked",
+        reason: "no-atomic-swap",
+      });
+
       const locked = yield* installApp();
       yield* Effect.acquireRelease(
         Effect.promise(() => NodeFSP.chmod(locked.applications, 0o555)),
@@ -216,6 +228,36 @@ describe.runIf(process.platform === "darwin")("MacAppReplacement on macOS", () =
 });
 
 describe("MacAppReplacement", () => {
+  it.live("confirms only the new version's start, and reports a failure once", () =>
+    Effect.gen(function* () {
+      const root = yield* temporaryDirectory;
+      const app = NodePath.join(root, APP_NAME);
+      const state = NodePath.join(root, "home/runtime/mac-update");
+      const swapEndedWith = (result: string) =>
+        Effect.promise(async () => {
+          await NodeFSP.rm(state, { recursive: true, force: true });
+          await NodeFSP.mkdir(state, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(state, "pending"), "1.1.1");
+          await NodeFSP.writeFile(NodePath.join(state, "result"), `${result}\n`);
+        });
+      const files = Effect.promise(() => NodeFSP.readdir(state));
+      const oldApp = yield* serviceFor({ root, app, version: "1.1.0" });
+      const newApp = yield* serviceFor({ root, app, version: "1.1.1" });
+
+      yield* swapEndedWith("did-not-start");
+      yield* oldApp.confirmStarted;
+      assert.notInclude(yield* files, "started");
+      assert.deepEqual(yield* oldApp.takeResult, Option.some("did-not-start"));
+      assert.deepEqual(yield* oldApp.takeResult, Option.none());
+
+      // Installed by hand after the failure.
+      yield* swapEndedWith("swap-refused");
+      yield* newApp.confirmStarted;
+      assert.include(yield* files, "started");
+      assert.deepEqual(yield* newApp.takeResult, Option.none());
+    }),
+  );
+
   it.live("keeps the two newest app backups and leaves the service's alone", () =>
     Effect.gen(function* () {
       const root = yield* temporaryDirectory;

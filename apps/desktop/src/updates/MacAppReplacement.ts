@@ -1,31 +1,50 @@
-// oxlint-disable effecttsgo/node-builtin-import -- FileSystem has no lstat or statfs, and hashing streams the download.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem has no lstat or statfs, hashing streams the download, and the swap script outlives this process.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeStreamPromises from "node:stream/promises";
 
-import type { MacReplaceBlock } from "@dume/contracts/ipc";
+import {
+  MacSwapFailureSchema,
+  type MacReplaceBlock,
+  type MacSwapFailure,
+} from "@dume/contracts/ipc";
 import { backupDatabaseFiles, pathExists } from "@dume/shared/databaseBackup";
+import * as HostProcess from "@dume/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { msg } from "gt-i18n";
 
+import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { JXA_STDIN_ARGS } from "../electron/MacJxa.ts";
 import { m } from "../i18n/messages.ts";
 import macSwapJxa from "./macSwap.jxa.js?raw";
+import macSwapScript from "./macSwap.sh?raw";
 
 const WORK_FOLDER = ".dume-update";
 const GIB = 1024 ** 3;
 const APP_BACKUP_NAME = /^app-.+-(\d+)$/;
 const APP_BACKUPS_KEPT = 2;
+const QUIT_WAIT_SECONDS = "60";
+const START_WAIT_SECONDS = "60";
+// `open` starts the app with a fresh environment, so these would be lost.
+const REOPEN_ENV = ["DUME_HOME", "DUME_PORT", "DUME_DISABLE_AUTO_UPDATE"];
+const REOPEN_MOCK_ENV = [
+  "HOME",
+  "DUME_DESKTOP_USER_DATA_DIR",
+  "DUME_DESKTOP_MOCK_UPDATES",
+  "DUME_DESKTOP_MOCK_UPDATE_SERVER_PORT",
+];
 
 const MACH_O_64 = 0xfeedfacf;
 const MACH_O_UNIVERSAL = 0xcafebabe;
@@ -90,8 +109,16 @@ export class MacAppReplacement extends Context.Service<
     readonly recheck: (version: string) => Effect.Effect<void, MacReplaceError>;
     /** Call only while the server is stopped. */
     readonly backupDatabase: Effect.Effect<void, MacReplaceError>;
+    /** Starts the script that swaps the apps once this one quits. Quit right after it succeeds. */
+    readonly beginSwap: (version: string) => Effect.Effect<void, MacReplaceError>;
+    /** Without this from the new version, the script puts the old app back. */
+    readonly confirmStarted: Effect.Effect<void>;
+    /** Why the last swap did not leave the new version installed. Reports it once. */
+    readonly takeResult: Effect.Effect<Option.Option<MacSwapFailure>>;
   }
 >()("@dume/desktop/updates/MacAppReplacement") {}
+
+const decodeSwapFailure = Schema.decodeUnknownOption(MacSwapFailureSchema);
 
 const attempt = <A>(reason: MacReplaceError["reason"], run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new MacReplaceError({ reason, cause }) });
@@ -126,6 +153,8 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const config = yield* DesktopConfig.DesktopConfig;
+  const env = yield* HostProcess.Environment;
   const { path } = environment;
 
   const bundle = path.dirname(path.dirname(environment.resourcesPath));
@@ -134,6 +163,7 @@ export const make = Effect.gen(function* () {
   const workFolder = path.join(path.dirname(app), WORK_FOLDER);
   const nextFolder = path.join(workFolder, "next");
   const nextApp = path.join(nextFolder, path.basename(app));
+  const swapState = path.join(environment.baseDir, "runtime", "mac-update");
   const databasePath = path.join(environment.stateDir, "statev2.sqlite");
 
   const succeeds = (command: string, args: ReadonlyArray<string>, stdin?: string) =>
@@ -204,6 +234,10 @@ export const make = Effect.gen(function* () {
     if (!signature.includes("Signature=adhoc")) return { _tag: "NotApplicable" };
     if (!input.officialFeed) return { _tag: "Blocked", reason: "other-feed" };
     if (app.includes("/AppTranslocation/")) return { _tag: "Blocked", reason: "translocated" };
+    // The swap script opened the old app from here because it couldn't move it back.
+    if (path.dirname(app).endsWith(`/${WORK_FOLDER}/next`)) {
+      return { _tag: "Blocked", reason: "no-atomic-swap" };
+    }
     const reason = yield* findSwapBlock();
     return reason === undefined ? { _tag: "Supported" } : { _tag: "Blocked", reason };
   });
@@ -296,7 +330,79 @@ export const make = Effect.gen(function* () {
     });
   }).pipe(Effect.withSpan("desktop.macAppReplacement.backupDatabase"));
 
-  return MacAppReplacement.of({ support, prepare, recheck, backupDatabase });
+  const beginSwap = Effect.fn("desktop.macAppReplacement.beginSwap")(function* (version: string) {
+    const openArguments = [...REOPEN_ENV, ...(config.mockUpdates ? REOPEN_MOCK_ENV : [])].flatMap(
+      (name) => (env[name] === undefined ? [] : ["--env", `${name}=${env[name]}`]),
+    );
+    yield* attempt("helper", async () => {
+      await NodeFSP.rm(swapState, { recursive: true, force: true });
+      await NodeFSP.mkdir(swapState, { recursive: true, mode: 0o700 });
+      const script = path.join(swapState, "swap.sh");
+      await NodeFSP.writeFile(script, macSwapScript);
+      await NodeFSP.writeFile(path.join(swapState, "swap.js"), macSwapJxa);
+      await NodeFSP.writeFile(path.join(swapState, "pending"), version);
+      await new Promise<void>((resolve, reject) => {
+        const child = NodeChildProcess.spawn(
+          "/bin/sh",
+          [
+            script,
+            app,
+            nextApp,
+            path.join(workFolder, "previous"),
+            swapState,
+            String(process.pid),
+            QUIT_WAIT_SECONDS,
+            START_WAIT_SECONDS,
+            ...openArguments,
+          ],
+          {
+            detached: true,
+            stdio: "ignore",
+            cwd: "/",
+            env: { PATH: "/usr/bin:/bin", HOME: environment.homeDirectory },
+          },
+        );
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
+      });
+    });
+  });
+
+  const readSwapState = (name: string) =>
+    fileSystem.readFileString(path.join(swapState, name)).pipe(
+      Effect.map((value) => value.trim()),
+      Effect.orElseSucceed(() => ""),
+    );
+  const isPendingVersion = readSwapState("pending").pipe(
+    Effect.map((version) => version === environment.appVersion),
+  );
+
+  const confirmStarted = Effect.gen(function* () {
+    if (!(yield* isPendingVersion)) return;
+    yield* fileSystem
+      .writeFileString(path.join(swapState, "started"), environment.appVersion)
+      .pipe(Effect.ignore);
+  }).pipe(Effect.withSpan("desktop.macAppReplacement.confirmStarted"));
+
+  const takeResult = Effect.gen(function* () {
+    const result = decodeSwapFailure(yield* readSwapState("result"));
+    yield* fileSystem.remove(path.join(swapState, "result"), { force: true }).pipe(Effect.ignore);
+    // The user may have installed the new version by hand since.
+    return (yield* isPendingVersion) ? Option.none<MacSwapFailure>() : result;
+  }).pipe(Effect.withSpan("desktop.macAppReplacement.takeResult"));
+
+  return MacAppReplacement.of({
+    support,
+    prepare,
+    recheck,
+    backupDatabase,
+    beginSwap,
+    confirmStarted,
+    takeResult,
+  });
 });
 
 export const layer = Layer.effect(MacAppReplacement, make);
