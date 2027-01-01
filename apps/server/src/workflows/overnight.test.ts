@@ -320,6 +320,10 @@ it.live(
         readonly data: { readonly body: string };
       };
       assert.notInclude(request.title, "\n");
+      assert.include(
+        request.data.body,
+        "No turn starts past 80% of a 5-hour limit or 70% of a longer one",
+      );
       assert.include(request.data.body, "Combine what passes into `overnight/");
       assert.include(
         request.data.body,
@@ -1337,8 +1341,12 @@ it("the Start question shows each task's text literally, after the list and the 
     threadLinks: false,
     setup: [],
     tasks: [{ title: "good\u202E", text, checks: ["true\u200B"] }],
-    limits: { nightHours: 8, taskMinutes: 120 },
+    limits: { nightHours: 8, taskMinutes: 120, session: 100, longer: 60 },
   });
+  // A cap above the usual one says so; one below it does not need to.
+  assert.include(body, "Stops at 100% of the 5-hour window (usually 80%)");
+  assert.include(body, "60% of a longer one");
+  assert.notInclude(body, "(usually 70%)");
   // A fence longer than any in the text, so nothing in it can close the block early.
   assert.include(
     body,

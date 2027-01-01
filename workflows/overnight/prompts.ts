@@ -78,6 +78,24 @@ const modelName = (model: Model) => plain(`${model.instanceId} ${model.model}`);
 const fellBack = (why: string | undefined) =>
   why === undefined ? "" : ` (fallback, because ${plain(why)})`;
 
+/** Percent used at which no further turn starts: the 5-hour limit, and weekly or monthly ones. */
+export const DEFAULT_CAPS = { session: 80, longer: 70 };
+
+/** The caps the night goes by. One above the usual says so, since it may come from the input. */
+const capLines = ({ session, longer }: typeof DEFAULT_CAPS) => {
+  if (session <= DEFAULT_CAPS.session && longer <= DEFAULT_CAPS.longer) {
+    return [`- No turn starts past ${session}% of a 5-hour limit or ${longer}% of a longer one`];
+  }
+  const line = (cap: number, usual: number, of: string) =>
+    cap > usual
+      ? `- **Stops at ${cap}% of ${of} (usually ${usual}%)**`
+      : `- Stops at ${cap}% of ${of}`;
+  return [
+    line(session, DEFAULT_CAPS.session, "the 5-hour window"),
+    line(longer, DEFAULT_CAPS.longer, "a longer one"),
+  ];
+};
+
 /**
  * The title is one line, as lists show it. What is being approved is the body, in Markdown. The
  * tasks' texts come last, so that a long one pushes neither the list nor the limits out of view.
@@ -95,13 +113,17 @@ export const question = (night: {
   readonly protect?: ReadonlyArray<string> | undefined;
   readonly never?: ReadonlyArray<string> | undefined;
   readonly mayAssume?: ReadonlyArray<string> | undefined;
-  readonly caps?: { readonly session: number; readonly longer: number } | undefined;
   readonly branch: string;
   readonly threadLinks: boolean;
   readonly writtenSummary?: boolean | undefined;
   readonly setup: ReadonlyArray<string>;
   readonly tasks: ReadonlyArray<PromptTask>;
-  readonly limits: { readonly nightHours: number; readonly taskMinutes: number };
+  readonly limits: {
+    readonly nightHours: number;
+    readonly taskMinutes: number;
+    readonly session: number;
+    readonly longer: number;
+  };
 }) => ({
   title: `${night.trial ? "TRIAL. " : ""}Run ${night.tasks.length} task(s) tonight in ${visible(NodePath.basename(night.project))}?`,
   body: [
@@ -126,11 +148,7 @@ export const question = (night: {
       ...(night.mayAssume?.length
         ? [`- A builder decides without asking: ${night.mayAssume.map(plain).join("; ")}`]
         : []),
-      ...(night.caps
-        ? [
-            `- No turn starts past ${night.caps.session}% of a 5-hour limit or ${night.caps.longer}% of a longer one`,
-          ]
-        : []),
+      ...capLines(night.limits),
       `- Combine what passes into ${code(night.branch)}${night.threadLinks ? ", each merge naming its build thread" : ""}`,
       ...(night.writtenSummary === true
         ? [`- Afterwards: ${modelName(night.reviewer)} writes one line about the night`]

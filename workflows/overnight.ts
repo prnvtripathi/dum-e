@@ -24,6 +24,7 @@ import { changedSize, commitOf, descendsFrom, git, worktreeOf } from "./overnigh
 import {
   buildBrief,
   cut,
+  DEFAULT_CAPS,
   describeFindings,
   FIX_ROUNDS,
   fixBrief,
@@ -53,9 +54,7 @@ const DEFAULTS = {
   turnMinutes: 60,
   checkMinutes: 20,
   nightHours: 8,
-  // Percent used at which no further turn starts: the 5-hour limit, and weekly or monthly ones.
-  session: 80,
-  longer: 70,
+  ...DEFAULT_CAPS,
 };
 
 const Text = Schema.String.check(Schema.isPattern(/\S/));
@@ -483,9 +482,7 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       ...(settings.mayAssume?.length ? { mayAssume: settings.mayAssume } : {}),
       ...(builder.note === undefined ? {} : { builderNote: builder.note }),
       ...(reviewer.note === undefined ? {} : { reviewerNote: reviewer.note }),
-      ...(settings.limits?.session === undefined && settings.limits?.longer === undefined
-        ? {}
-        : { caps: { session: limits.session, longer: limits.longer } }),
+      caps: { session: limits.session, longer: limits.longer },
     };
     const failed = yield* Effect.interruptible(
       promised((signal) =>
