@@ -38,7 +38,7 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly isDevelopment: boolean;
   }) {
     const path = yield* Path.Path;
-    if (input.isDevelopment && input.userDataDirectoryOverride !== undefined) {
+    if (input.userDataDirectoryOverride !== undefined) {
       return path.resolve(input.userDataDirectoryOverride);
     }
     return path.join(input.appDataDirectory, input.isDevelopment ? "dume-dev" : "dume");

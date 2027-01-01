@@ -68,6 +68,13 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = "com.dume.app";
+/** A mock-update Mac build must never share an identity, updater cache or links with the real app. */
+const MAC_UPDATE_TEST = {
+  appId: "com.dume.app.updatetest",
+  productName: "Dum-E Update Test",
+  // Also names the updater cache in ~/Library/Caches.
+  extraMetadata: { name: "dume-update-test" },
+};
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -2744,10 +2751,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   officeUnpack: readonly string[] = [],
   macIconCatalog = false,
 ) {
+  const isMacUpdateTest = platform === "mac" && mockUpdates;
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
+    ...(isMacUpdateTest ? MAC_UPDATE_TEST : {}),
     artifactName: "Dum-E-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `dume` shim by running this
@@ -2833,26 +2842,34 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "Dum-E lets commands run by terminals and coding agents control other apps.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
-        CFBundleDocumentTypes: [
-          {
-            CFBundleTypeName: "Web page",
-            CFBundleTypeRole: "Viewer",
-            LSHandlerRank: "Alternate",
-            LSItemContentTypes: ["public.html", "public.xhtml"],
-          },
-        ],
+        ...(isMacUpdateTest
+          ? {}
+          : {
+              CFBundleDocumentTypes: [
+                {
+                  CFBundleTypeName: "Web page",
+                  CFBundleTypeRole: "Viewer",
+                  LSHandlerRank: "Alternate",
+                  LSItemContentTypes: ["public.html", "public.xhtml"],
+                },
+              ],
+            }),
       },
-      protocols: [
-        {
-          name: "Dum-E",
-          schemes: ["dume", "dume-dev"],
-        },
-        {
-          name: "Web site URL",
-          schemes: ["http", "https"],
-          role: "Viewer",
-        },
-      ],
+      ...(isMacUpdateTest
+        ? {}
+        : {
+            protocols: [
+              {
+                name: "Dum-E",
+                schemes: ["dume", "dume-dev"],
+              },
+              {
+                name: "Web site URL",
+                schemes: ["http", "https"],
+                role: "Viewer",
+              },
+            ],
+          }),
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
       ...(macPasskeySigning
         ? {

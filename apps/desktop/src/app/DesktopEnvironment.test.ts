@@ -74,6 +74,18 @@ describe("DesktopEnvironment", () => {
     }),
   );
 
+  it.effect("gives a packaged app its own profile only for mock updates", () =>
+    Effect.gen(function* () {
+      const env = { DUME_DESKTOP_USER_DATA_DIR: "/tmp/update-test" };
+      const packaged = { isPackaged: true };
+      const mock = yield* makeEnvironment(packaged, { ...env, DUME_DESKTOP_MOCK_UPDATES: "true" });
+      const installed = yield* makeEnvironment(packaged, env);
+
+      assert.equal(mock.userDataDirectoryOverride, "/tmp/update-test");
+      assert.isUndefined(installed.userDataDirectoryOverride);
+    }),
+  );
+
   // regression: #67749
   it.effect("expands a home-relative DUME_HOME the way the server does", () =>
     Effect.gen(function* () {

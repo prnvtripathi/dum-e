@@ -200,9 +200,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     resourcesPath,
     homeDirectory,
     appDataDirectory,
-    userDataDirectoryOverride: isDevelopment
-      ? Option.getOrUndefined(config.userDataDirectoryOverride)
-      : undefined,
+    userDataDirectoryOverride:
+      isDevelopment || config.mockUpdates
+        ? Option.getOrUndefined(config.userDataDirectoryOverride)
+        : undefined,
     baseDir,
     configuredDumeHome: Option.as(config.dumeHome, baseDir),
     stateDir,
