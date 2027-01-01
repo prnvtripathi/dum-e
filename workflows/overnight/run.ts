@@ -60,10 +60,9 @@ function privateFolder(): string {
  */
 export async function scratchRepo(key: string, text: string) {
   const name = NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
-  const cwd = NodePath.join(privateFolder(), `${name}-scan`);
+  // A folder of its own each time: a step that was interrupted may still be at work in the last one.
+  const cwd = NodeFS.mkdtempSync(NodePath.join(privateFolder(), `${name}-scan-`));
   const remove = () => NodeFS.rmSync(cwd, { recursive: true, force: true });
-  remove();
-  NodeFS.mkdirSync(cwd);
   await git(cwd, "init", "--quiet");
   NodeFS.writeFileSync(NodePath.join(cwd, "output.txt"), text);
   await git(cwd, "add", "--force", "output.txt");
@@ -213,7 +212,21 @@ function makeWritable(folder: string) {
  * and ports of its own. Resolves to undefined when all pass, and else says which did not. Safe to
  * run again after being cut off: `key` names the folder, which is cleared first.
  */
-export async function runClean(input: {
+const running = new Map<string, Promise<unknown>>();
+
+/**
+ * One run of a key at a time. A run that was interrupted is still clearing its folder when the step
+ * runs again, and would take the new checkout with it.
+ */
+export function runClean(input: Parameters<typeof checkOut>[0]) {
+  const next = (running.get(input.key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => checkOut(input));
+  running.set(input.key, next);
+  return next;
+}
+
+async function checkOut(input: {
   readonly repo: string;
   readonly commit: string;
   readonly key: string;

@@ -25,7 +25,7 @@ import { afterAll } from "vite-plus/test";
 import { question } from "../../../../workflows/overnight/prompts.ts";
 import { protectedChanges } from "../../../../workflows/overnight/protected.ts";
 import { readIdea } from "../../../../workflows/overnight/ideas.ts";
-import { runClean } from "../../../../workflows/overnight/run.ts";
+import { runClean, scratchRepo } from "../../../../workflows/overnight/run.ts";
 import {
   mergeCommands,
   mergeLimits,
@@ -652,6 +652,28 @@ it.live("a test task reports what it found, changes nothing, and is reviewed for
     assert.include(result.summary, "1 bug(s) found");
     assert.isTrue(prompts.some((prompt) => prompt.includes("the total is lost")));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a step that runs again does not meet itself in the same folder", () =>
+  Effect.gen(function* () {
+    const { root, base } = makeRepo("shop");
+    const both = <A>(run: () => Promise<A>) =>
+      Effect.forEach([1, 2], () => Effect.promise(run), { concurrency: "unbounded" });
+    const scans = yield* both(() => scratchRepo("same", "text"));
+    assert.notEqual(scans[0]!.cwd, scans[1]!.cwd);
+    for (const scan of scans) scan.remove();
+    const run = () =>
+      runClean({
+        repo: root,
+        commit: base,
+        key: "same",
+        commands: ["sleep 0.2 && test -f cart.txt"],
+        commandMs: 20_000,
+        totalMs: 20_000,
+      });
+    const results = yield* both(run);
+    assert.deepStrictEqual(results, [undefined, undefined]);
+  }),
 );
 
 /** One task through a whole night. */
