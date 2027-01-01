@@ -233,11 +233,11 @@ function Alerts(props: {
         </div>
       </SettingsRow>
       <SettingsRow
-        title={gt`Allow commands from Telegram`}
+        title={gt`Allow requests from Telegram`}
         description={gt`Off, no task can be started or followed up, and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
         control={
           <Switch
-            aria-label={gt`Allow commands from Telegram`}
+            aria-label={gt`Allow requests from Telegram`}
             disabled={busy}
             checked={settings.allowCommands}
             onCheckedChange={(allowCommands) => onChange({ allowCommands })}

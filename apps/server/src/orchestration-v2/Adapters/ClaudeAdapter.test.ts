@@ -1839,6 +1839,31 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     ]);
   });
 
+  it.effect("saves the whole change with the request to make it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
+      yield* h.startTurn("Edit the cart.");
+      const decision = yield* h.claude
+        .requestToolPermission({
+          toolName: "Edit",
+          toolInput: { file_path: "/w/cart.ts", old_string: "a", new_string: "b" },
+          toolUseID: "tool-edit-subject",
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* h.harness.awaitRequest();
+      const { turnItem } = yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "approval_request",
+      );
+      assert.deepEqual(turnItem.type === "approval_request" ? turnItem.subject : undefined, {
+        type: "change",
+        files: [{ path: "/w/cart.ts", added: 1, removed: 1, diff: "Replace:\n-a\n+b" }],
+      });
+      yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "decline" });
+      yield* Fiber.join(decision);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("Auto-accept edits asks before a Bash command instead of allowing it", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "auto-accept-edits" } });

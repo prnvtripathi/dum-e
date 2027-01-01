@@ -176,6 +176,7 @@ import type {
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
   ProviderApprovalPushHooks,
+  ProviderApprovalSubject,
   ProviderRequestKind,
   ProviderUserInputAnswers,
 } from "@dume/contracts/providerPolicy";
@@ -289,6 +290,7 @@ import {
   claudeRateLimitEventToUpdate,
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
+import { claudeSubject } from "../approvalSubject.ts";
 import type { ManagedServerProvider } from "@dume/provider-core/server/snapshot";
 import {
   DUME_BROWSER_TOOL_INSTRUCTIONS,
@@ -11941,6 +11943,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly prompt?: string;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly subject?: ProviderApprovalSubject | undefined;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
@@ -12040,6 +12043,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
                   ...(input.appName === undefined ? {} : { appName: input.appName }),
                   ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+                  ...(input.subject === undefined ? {} : { subject: input.subject }),
                   ...(input.options === undefined ? {} : { options: input.options }),
                   ...input.presentation,
                 }
@@ -16811,6 +16815,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               toolInput,
               callbackOptions,
             }),
+            subject: claudeSubject(toolName, toolInput),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {

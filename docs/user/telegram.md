@@ -44,7 +44,7 @@ case, and it must be ticked in the allowed list. The bot shows the project, agen
 
 - The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or Supervised
   when the agent has no Auto. A project without a Git repository runs in its folder.
-- Starting needs **Allow commands from Telegram**. A stop and [run limits](./run-limits.md) apply as usual.
+- Starting needs **Allow requests from Telegram**. A stop and [run limits](./run-limits.md) apply as usual.
 - At most 5 new tasks an hour. The buttons work for 12 hours.
 - The bot tells you when the task first finishes or fails, unless the alert level is Only when stuck.
 
@@ -82,11 +82,12 @@ as soon as you write to the bot.
 ## Answering
 
 - **A question** with one part: press a choice, or reply to that message in your own words.
-- **A permission request** to run a command: **Allow once** or **Deny**, when the whole command fits the message.
-  Turn off **Allow commands from Telegram** to leave only **Deny**.
-- Everything else says to answer in the app: file changes, other tools, questions with several parts, secret cards,
-  Dum-E's push requests, workflow questions, a night's Start, and any thread with Full access. Buttons with commands
-  are offered for Claude and Codex.
+- **A permission request** to run a command, change files or use an MCP tool: **Allow once** or **Deny**, when the whole
+  command, diff or tool input fits the message. A longer change lists its files and their line counts.
+  Turn off **Allow requests from Telegram** to leave only **Deny**. This works for Claude and Codex.
+- Everything else says to answer in the app: notebook edits, forms and web pages from an MCP server, questions with several
+  parts, secret cards, Dum-E's push requests, workflow questions, a night's Start, any thread with Full access, and
+  anything that holds something like a key or characters you would not see.
 
 Buttons work once, for 12 hours, and stop working when the request is answered in the app. A reply more than 5 minutes
 old is not sent until you confirm it. Answers appear in the [decision log](./decision-log.md) as Telegram.
@@ -106,15 +107,15 @@ Replying to a question still answers it.
 
 While a thread waits for a permission or an answer, **Stop the agent** (or **Skip this task**) is the only one of these.
 
-These need **Allow commands from Telegram** and a project that is still allowed. A thread with Full access takes only
+These need **Allow requests from Telegram** and a project that is still allowed. A thread with Full access takes only
 **Stop the agent**, and nothing sent from the phone raises a thread's mode. No pull request is opened from the default branch,
 when the repository has a remote for another repository (such as a fork's upstream) or push hooks, or when the secret
 scan finds something.
 
 ## What Telegram can see
 
-Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command
-of a permission request with its folder, a night's task titles and summary, and the text of a plan. Before text leaves, Dum-E removes keys
+Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command, file changes
+or tool input of a permission request with its folder, a night's task titles and summary, and the text of a plan. Before text leaves, Dum-E removes keys
 of common shapes. It cannot recognise a plain password, and a quoted line of code can get through.
 
 ## Disconnect

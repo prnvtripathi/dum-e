@@ -250,6 +250,11 @@ export const layer = Layer.effect(
         kind: found.kind === "user_input" ? "question" : "approval",
         command: approval === undefined ? undefined : wholeCommand(approval.prompt, tool?.input),
         withoutSandbox: approval?.withoutSandbox === true,
+        change:
+          approval?.subject?.type === "change" && approval.requestKind === "file-change"
+            ? { files: approval.subject.files }
+            : undefined,
+        mcp: approval?.subject?.type === "mcp" ? approval.subject : undefined,
         pushesWithHooks: approval?.pushHooks !== undefined,
         questions: item?.type === "user_input_request" ? item.questions : undefined,
       };

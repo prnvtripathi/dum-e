@@ -89,7 +89,7 @@ export const make = (
       return "That project is no longer allowed from Telegram.";
     }
     if (!settings.allowCommands) {
-      return "Commands from Telegram are off. Turn them on in the app.";
+      return "Requests from Telegram are off. Turn them on in the app.";
     }
     // Stopping only ever narrows what runs.
     if (stopping) return state;

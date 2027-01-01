@@ -17,7 +17,7 @@ const STARTS_KEPT = Duration.days(30);
 const NAMES_LISTED = 20;
 
 const GONE = "This button no longer works.";
-const OFF = "Starting from Telegram is off. Turn on Allow commands from Telegram in the app.";
+const OFF = "Starting from Telegram is off. Turn on Allow requests from Telegram in the app.";
 const NO_AGENT = "That project has no agent ready. Pick one in the app.";
 
 /** `shop: fix the empty cart`. Anything else, a command included, is not a task. */

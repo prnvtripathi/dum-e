@@ -90,6 +90,31 @@ export const ProviderApprovalPushHooks = Schema.Struct({
 });
 export type ProviderApprovalPushHooks = typeof ProviderApprovalPushHooks.Type;
 
+/**
+ * What an approval allows, whole, so that it can be answered away from the app. A text that is too
+ * long is left out, and a request that is more than one of these has no subject.
+ */
+export const ProviderApprovalSubject = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("change"),
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        added: Schema.Int,
+        removed: Schema.Int,
+        diff: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("mcp"),
+    server: Schema.String,
+    tool: Schema.String,
+    input: Schema.optionalKey(Schema.String),
+  }),
+]);
+export type ProviderApprovalSubject = typeof ProviderApprovalSubject.Type;
+
 export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unknown);
 export type ProviderUserInputAnswers = typeof ProviderUserInputAnswers.Type;
 

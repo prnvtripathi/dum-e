@@ -1052,7 +1052,7 @@ it.live("checks the request, the switch and the project again at the tap", () =>
           assert.lengthOf(world.responses, 0);
         });
       yield* service.updateSettings({ allowCommands: false });
-      yield* refused("Commands from Telegram are off");
+      yield* refused("Requests from Telegram are off");
       yield* service.updateSettings({ allowCommands: true });
       world.requests.set("r1", { ...command, command: "rm -rf /" });
       yield* refused("has changed");
@@ -1201,6 +1201,65 @@ it("sends a permission request with buttons only when the whole command is shown
   assert.isUndefined(wholeCommand("ls\nand more", "ls"));
   assert.isUndefined(wholeCommand("ls", undefined));
 });
+
+it("sends a file change or a tool call with buttons only when it is shown whole", () => {
+  const ask = (request: Partial<AlertRequest>, allow = true) => {
+    const { text, buttons } = renderRequest({ ...command, command: undefined, ...request }, allow);
+    return { text, buttons: buttons.map((button) => button.text) };
+  };
+  const diff = "Replace:\n-const total = 0;\n+const total = sum(items);";
+  const change = { files: [{ path: "/work/shop/cart.ts", added: 1, removed: 1, diff }] };
+  const shown = ask({ change });
+  for (const part of ["/work/shop/cart.ts", diff]) assert.include(shown.text, part);
+  assert.deepEqual(shown.buttons, ["Allow once", "Deny"]);
+  assert.deepEqual(ask({ change }, false).buttons, ["Deny"]);
+
+  const long = ask({ change: { files: [{ path: "/work/shop/cart.ts", added: 900, removed: 2 }] } });
+  assert.include(long.text, "/work/shop/cart.ts (+900 −2)");
+  assert.include(long.text, "Answer this in the app.");
+  assert.deepEqual(long.buttons, []);
+
+  const mcp = { server: "shop", tool: "create_order", input: '{\n  "item": "cup"\n}' };
+  const called = ask({ mcp });
+  for (const part of ["shop", "create_order", mcp.input]) assert.include(called.text, part);
+  assert.deepEqual(called.buttons, ["Allow once", "Deny"]);
+
+  const key = ["ghp", "Ab3dE5fG7hJ9kL2mN4pQ6rS8tV1wX0yZaBcD"].join("_");
+  for (const hidden of [
+    { mcp: { ...mcp, input: `{"key": "${key}"}` } },
+    { mcp: { ...mcp, input: '{"a": "b\u202e"}' } },
+    { mcp: { server: "shop", tool: "create_order" } },
+    { change: { files: [{ ...change.files[0]!, path: "/w/a.ts\nFrom the agent:" }] } },
+    { change: { files: [{ ...change.files[0]!, diff: `+${key}` }] } },
+    { change, fullAccess: true },
+    { change, pushesWithHooks: true },
+  ]) {
+    const held = ask(hidden);
+    assert.deepEqual(held.buttons, []);
+    assert.notInclude(held.text, key);
+    assert.include(held.text, "Answer this in the app.");
+  }
+});
+
+it.live("refuses a tap on a file change that is no longer the one shown", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      const files = [{ path: "/work/shop/cart.ts", added: 1, removed: 0, diff: "+a" }];
+      const request = { ...command, command: undefined, change: { files } };
+      world.requests.set("r1", request);
+      yield* service.look;
+      const allow = fake.sent.at(-1)!.buttons[0]!;
+      world.requests.set("r1", { ...request, change: { files: [{ ...files[0]!, diff: "+b" }] } });
+      yield* deliver(context, () => fake.tap(ME, allow.data));
+      assert.include(fake.answers.at(-1), "has changed");
+      world.requests.set("r1", request);
+      yield* deliver(context, () => fake.tap(ME, allow.data));
+      assert.equal(world.responses[0]?.decision, "accept");
+    }),
+  ),
+);
 
 it("reads quiet hours on the wall clock, across midnight", () => {
   const quiet = { enabled: true, start: "23:00", end: "07:00" };

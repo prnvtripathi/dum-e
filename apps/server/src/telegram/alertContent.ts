@@ -6,9 +6,10 @@ import * as DateTime from "effect/DateTime";
 import { removeSecrets, shorten } from "../decisionLog/redact.ts";
 
 const MESSAGE_MAX = 3_500;
-const COMMAND_MAX = 3_000;
+const SUBJECT_MAX = 3_000;
 const ANSWER_MAX = 2_000;
 const LABEL_MAX = 60;
+const FILES_LISTED = 10;
 
 // Anything that draws nothing, reorders text or passes for a space.
 const HIDDEN =
@@ -70,6 +71,21 @@ export interface AlertRequest {
   readonly command?: string | undefined;
   /** The command asks to run outside Claude's sandbox. */
   readonly withoutSandbox?: boolean | undefined;
+  /** The files the agent asks to change. A diff that is missing was too long to keep. */
+  readonly change?:
+    | {
+        readonly files: ReadonlyArray<{
+          readonly path: string;
+          readonly added: number;
+          readonly removed: number;
+          readonly diff?: string | undefined;
+        }>;
+      }
+    | undefined;
+  /** The tool the agent asks to use. An input that is missing was too long to keep. */
+  readonly mcp?:
+    | { readonly server: string; readonly tool: string; readonly input?: string | undefined }
+    | undefined;
   /** Set only for a question from an agent. */
   readonly questions?: ReadonlyArray<AlertQuestion> | undefined;
   /** It asks to push a branch and run the hooks of its repository. */
@@ -106,29 +122,68 @@ export interface RenderedRequest {
   readonly replyable: boolean;
 }
 
+/**
+ * What an approval allows: `whole` is every character of it, and `short` names it when that cannot
+ * be shown.
+ */
+const subjectOf = (
+  request: AlertRequest,
+): { readonly asks: string; readonly whole?: string | undefined; readonly short: string } => {
+  const { command, change, mcp } = request;
+  if (request.pushesWithHooks) {
+    return { asks: "", short: "An agent asks to push a branch and run the repository's hooks." };
+  }
+  if (change !== undefined) {
+    const { files } = change;
+    const more = files.length - FILES_LISTED;
+    return {
+      asks: "The agent asks to change these files.",
+      // A path with a line break could pass for a part of the message.
+      whole: files.every((file) => file.diff !== undefined && !file.path.includes("\n"))
+        ? files.map((file) => `${file.path}\n${file.diff}`).join("\n\n")
+        : undefined,
+      short: [
+        "An agent asks to change files:",
+        ...files
+          .slice(0, FILES_LISTED)
+          .map((file) => `- ${oneLine(file.path, 200)} (+${file.added} −${file.removed})`),
+        ...(more > 0 ? [`and ${more} more`] : []),
+      ].join("\n"),
+    };
+  }
+  if (mcp !== undefined) {
+    const named = `${oneLine(mcp.server)} · ${oneLine(mcp.tool)}`;
+    return {
+      asks: "The agent asks to use a tool.",
+      whole:
+        mcp.input === undefined || named !== `${mcp.server} · ${mcp.tool}`
+          ? undefined
+          : `${named}\n${mcp.input}`,
+      short: `An agent asks to use a tool: ${named}.`,
+    };
+  }
+  return {
+    asks: `The agent asks to run this command.${request.withoutSandbox ? "\nIt asks to run without Claude's sandbox." : ""}`,
+    whole: command,
+    short: "An agent asks for permission.",
+  };
+};
+
 export const renderRequest = (request: AlertRequest, allowCommands: boolean): RenderedRequest => {
   const none = { buttons: [], replyable: false } as const;
   if (request.kind === "approval") {
-    const command = request.command;
-    const text =
-      command === undefined
-        ? ""
-        : `${head(request)}\nFolder: ${plain(request.folder)}\nThe agent asks to run this command.\n${request.withoutSandbox ? "It asks to run without Claude's sandbox.\n" : ""}From the agent:\n${command}`;
-    const whole =
-      command !== undefined &&
+    const { asks, whole, short } = subjectOf(request);
+    const text = `${head(request)}\nFolder: ${plain(request.folder)}\n${asks}\nFrom the agent:\n${whole ?? ""}`;
+    const answerable =
+      whole !== undefined &&
       !request.fullAccess &&
-      command.length < COMMAND_MAX &&
-      !HIDDEN.test(command) &&
+      whole.length < SUBJECT_MAX &&
+      !HIDDEN.test(whole) &&
       !HIDDEN.test(request.folder) &&
       // Nothing of what is shown would be changed or cut on the way out.
       text.length <= MESSAGE_MAX &&
       removeSecrets(text) === text;
-    if (!whole) {
-      const what = request.pushesWithHooks
-        ? "An agent asks to push a branch and run the repository's hooks."
-        : "An agent asks for permission.";
-      return { ...none, text: appOnly(request, what) };
-    }
+    if (!answerable) return { ...none, text: appOnly(request, short) };
     return {
       text,
       replyable: false,
@@ -177,6 +232,8 @@ export const requestFingerprint = (request: AlertRequest) =>
     request.questions ?? null,
     // Added only when set, so what was sent before an update still matches.
     ...(request.withoutSandbox ? ["without-sandbox"] : []),
+    ...(request.change === undefined ? [] : [{ change: request.change }]),
+    ...(request.mcp === undefined ? [] : [{ mcp: request.mcp }]),
   ]);
 
 /** A reply as the agent gets it: cut, and saying where it came from. */

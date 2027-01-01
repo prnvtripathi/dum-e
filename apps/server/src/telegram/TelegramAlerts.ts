@@ -437,7 +437,7 @@ export const make = (
       return `The request has changed. ${IN_APP}`;
     }
     if (input.action === "accept" && !settings.allowCommands) {
-      return "Commands from Telegram are off. You can still press Deny.";
+      return "Requests from Telegram are off. You can still press Deny.";
     }
     const rendered = renderRequest(request, settings.allowCommands);
     const question = request.questions?.[0];

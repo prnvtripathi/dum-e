@@ -86,6 +86,7 @@ import type {
   ProviderApprovalDecision,
   ProviderApprovalOption,
   ProviderApprovalPushHooks,
+  ProviderApprovalSubject,
   ProviderRequestKind,
   RuntimeMode,
 } from "@dume/contracts/providerPolicy";
@@ -212,6 +213,7 @@ import {
   MCP_APP_RESOURCE_SCHEME,
 } from "@dume/shared/mcpApp";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
+import { codexChangeSubject, codexToolSubject } from "../approvalSubject.ts";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriverCreateInput,
@@ -6326,6 +6328,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly reason?: string | null | undefined;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly subject?: ProviderApprovalSubject | undefined;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
         }) {
           const createdAt = yield* DateTime.now;
@@ -6412,6 +6415,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ...(reason === undefined ? {} : { reason }),
             ...(input.appName === undefined ? {} : { appName: input.appName }),
             ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+            ...(input.subject === undefined ? {} : { subject: input.subject }),
             ...(input.options === undefined ? {} : { options: input.options }),
           };
           return { node, request, turnItem };
@@ -7799,6 +7803,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
                 }) ?? null,
               reason: payload.reason,
+              subject: codexChangeSubject(
+                context.runningFileChangeItems.get(payload.itemId)?.changes,
+                payload.grantRoot,
+              ),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -8002,6 +8010,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(ownRequest === undefined
                 ? { appName: described.appName }
                 : { pushHooks: ownRequest.pushHooks }),
+              ...(ownRequest === undefined ? { subject: codexToolSubject(payload) } : {}),
               options: described.options.flatMap((option) =>
                 option.decision !== "acceptAlways" || !CODEX_DUME_MCP_SERVERS.has(server)
                   ? [option]

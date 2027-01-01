@@ -1257,6 +1257,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     _meta: {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: toolName,
+                      tool_params: { task: "look" },
                       persist: ["session", "always"],
                     },
                     requestedSchema: { type: "object", properties: {} },
@@ -1281,6 +1282,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           scope: "project",
         },
       );
+      assert.deepEqual(item?.subject, {
+        type: "mcp",
+        server: "dume-direct",
+        tool: "delegate_task",
+        input: '{\n  "task": "look"\n}',
+      });
       yield* original.respond({ requestId: request.id, decision: "acceptAlways" });
       yield* original.awaitTerminal();
 
@@ -9025,6 +9032,14 @@ describe("CodexAdapter file-change approval paths", () => {
             ["patch-b", "update /w/b.ts"],
             ["patch-a", "add /w/a.ts\nupdate /w/c.ts -> /w/d.ts\ndelete /w/e.ts"],
           ],
+        );
+        // What a request may be answered by, away from the app. Nothing is borrowed here either.
+        assert.deepEqual(
+          seen.map((req) => {
+            const subject = approvalItem(harness, req)?.subject;
+            return subject?.type === "change" ? subject.files.map((file) => file.path) : undefined;
+          }),
+          [undefined, ["/w/b.ts"], ["/w/c.ts", "/w/e.ts", "/w/a.ts"]],
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
