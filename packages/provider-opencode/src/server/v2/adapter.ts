@@ -29,6 +29,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ChatAttachment,
 } from "@dume/contracts/chatAttachment";
+import type { ModelTokenUsage } from "@dume/contracts/providerRuntime";
 import type { ModelSelection } from "@dume/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
@@ -203,7 +204,10 @@ interface ActiveTurn {
   // A reconnect dropped events, so steps may have ended unseen.
   missedEvents: boolean;
   steps: number;
-  readonly models: Set<string>;
+  /** What each model that started a step used. */
+  readonly models: Map<string, ModelTokenUsage>;
+  /** The model of the step that started last. */
+  stepModel: string | undefined;
   lastStep: Tokens | undefined;
   before: string | null | undefined;
   compaction: { readonly nativeId: string; readonly startedAt: DateTime.Utc } | undefined;
@@ -395,6 +399,14 @@ interface ThreadState {
   instructions: string | undefined;
   /** What this thread's native subagents are told, and the sessions that have it. */
   subagentInstructions: { readonly value: string; readonly sessions: Set<string> } | undefined;
+  /** What shell commands of this thread run with, and the sessions that have it. */
+  shellEnvironment:
+    | {
+        readonly key: string;
+        readonly variables: Record<string, string>;
+        readonly sessions: Set<string>;
+      }
+    | undefined;
   readonly deliveredAppNotes: DeliveredAppNotes;
 }
 
@@ -743,6 +755,8 @@ const usageLimitResetAt = (body: string | undefined) =>
   );
 
 const INTERRUPT_TIMEOUT = 10_000;
+/** Dum-E's login to its own server, and the 1.x one; neither is for an agent's commands. */
+const SERVER_PASSWORDS = new Set(["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]);
 const INSTRUCTIONS_KEY = "dume";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
@@ -898,7 +912,10 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
   const models =
     turn.models.size === 0 || turn.missedEvents || turn.steps > turn.startedSteps
       ? {}
-      : { models: [...turn.models] };
+      : {
+          models: [...turn.models.keys()],
+          ...(turn.models.size > 1 ? { byModel: [...turn.models.values()] } : {}),
+        };
   return turn.steps === 0
     ? {
         usageScope: "main_agent" as const,
@@ -1186,6 +1203,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       userMcp: [],
       instructions: undefined,
       subagentInstructions: undefined,
+      shellEnvironment: undefined,
       deliveredAppNotes: new Map(),
     });
 
@@ -2078,7 +2096,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       startedSteps: 0,
       missedEvents: false,
       steps: 0,
-      models: new Set(),
+      models: new Map(),
+      stepModel: undefined,
       lastStep: undefined,
       before: undefined,
       compaction: undefined,
@@ -2666,6 +2685,51 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
     };
 
+    // One server runs every thread's commands, so what differs by thread is set on each session. A
+    // server the user runs has an environment of its own, which this would replace.
+    const setShellEnvironment = (
+      root: ThreadState,
+      turnInput: Pick<ProviderAdapter.ProviderAdapterTurnInput, "runtimePolicy" | "threadId">,
+    ) => {
+      const key = `${turnInput.threadId} ${ProviderAdapter.runtimePolicyEnvironmentKey(turnInput.runtimePolicy)}`;
+      if (connection.external || root.shellEnvironment?.key === key) return;
+      const variables: Record<string, string> = {};
+      for (const [name, value] of Object.entries(connection.environment)) {
+        if (value !== undefined && !SERVER_PASSWORDS.has(name.toUpperCase())) {
+          variables[name] = value;
+        }
+      }
+      Object.assign(variables, ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy), {
+        DUME_THREAD_ID: turnInput.threadId,
+      });
+      root.shellEnvironment = { key, variables, sessions: new Set() };
+    };
+
+    const writeShellEnvironment = Effect.fnUntraced(function* (
+      sessionId: string,
+      root: ThreadState,
+    ) {
+      const environment = root.shellEnvironment;
+      if (environment === undefined || environment.sessions.has(sessionId)) return;
+      environment.sessions.add(sessionId);
+      yield* client.session
+        .environment({
+          sessionID: Session.ID.make(sessionId),
+          variables: environment.variables,
+        })
+        .pipe(
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+          // The cause could repeat the request, which holds the environment.
+          Effect.catch((cause) => {
+            environment.sessions.delete(sessionId);
+            return Effect.logWarning(
+              "Could not give an OpenCode session its worktree port and thread.",
+              { error: cause._tag },
+            );
+          }),
+        );
+    });
+
     const writeSubagentInstructions = Effect.fnUntraced(function* (
       sessionId: string,
       root: ThreadState,
@@ -2797,6 +2861,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       // A resumed or missed child was never announced, or has an earlier turn's instructions.
       yield* writeSubagentInstructions(childId, rootOf(call.state));
+      yield* writeShellEnvironment(childId, rootOf(call.state)).pipe(
+        Effect.forkIn(sessionScope, { startImmediately: true }),
+      );
     });
 
     const settleCall: (
@@ -3890,7 +3957,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* emitCompaction(state, turn, "failed");
         case "session.step.started":
           turn.startedSteps += 1;
-          turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          turn.stepModel = `${event.data.model.providerID}/${event.data.model.id}`;
+          if (!turn.models.has(turn.stepModel)) {
+            turn.models.set(turn.stepModel, {
+              model: turn.stepModel,
+              inputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+            });
+          }
           return;
         case "session.step.ended":
         case "session.step.failed": {
@@ -3906,6 +3982,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.usage.cacheWrite += tokens.cache.write;
           turn.usage.output += tokens.output + tokens.reasoning;
           turn.usage.reasoning += tokens.reasoning;
+          const used = turn.stepModel === undefined ? undefined : turn.models.get(turn.stepModel);
+          if (used !== undefined) {
+            turn.models.set(used.model, {
+              model: used.model,
+              inputTokens: used.inputTokens + tokens.input + tokens.cache.read + tokens.cache.write,
+              cachedInputTokens: used.cachedInputTokens + tokens.cache.read,
+              cacheCreationTokens: used.cacheCreationTokens + tokens.cache.write,
+              outputTokens: used.outputTokens + tokens.output + tokens.reasoning,
+            });
+          }
           const stepWindow = windowOf(
             turn.input.runtimePolicy.cwd,
             turn.input.modelSelection.model,
@@ -4569,6 +4655,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // Not left to attachChild, which a held wake delays. OpenCode usually builds step 1
           // first, so this reaches step 2 onward.
           yield* writeSubagentInstructions(event.data.sessionID, owner);
+          yield* writeShellEnvironment(event.data.sessionID, owner).pipe(
+            Effect.forkIn(sessionScope, { startImmediately: true }),
+          );
         }
         return;
       }
@@ -6165,6 +6254,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (forSubagents !== state.subagentInstructions?.value) {
         state.subagentInstructions = { value: forSubagents, sessions: new Set() };
       }
+      setShellEnvironment(state, turnInput);
+      yield* writeShellEnvironment(sessionId, state);
       const instructions = withGuidance(
         buildRuntimeInstructions({
           ...runtime,

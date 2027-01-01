@@ -9,6 +9,7 @@ import {
 } from "./ClaudeTurnTokenUsage.ts";
 import {
   accumulateCodexTurnTokenUsage,
+  noteCodexReroute,
   completeCodexTurnTokenUsage,
   getCodexTurnAccumulator,
   makeCodexTurnTokenUsageState,
@@ -155,7 +156,10 @@ describe("billable native turn usage", () => {
   it("measures Claude ledger growth only from a known, nondecreasing baseline", () => {
     const ledger = (output: number) =>
       claudeModelLedger({ "claude-sonnet-4-6": { inputTokens: 100, outputTokens: output } });
-    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({ inputTokens: 0, outputTokens: 15 });
+    expect(claudeLedgerDelta(ledger(10), ledger(25))).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 15,
+    });
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
@@ -203,6 +207,74 @@ describe("billable native turn usage", () => {
     const guessed = claudeLedgerDelta(model(1, 3), model(2, 9, "unknown"));
     expect(addClaudeLedgerUsage(known, guessed)!.cost).toBeUndefined();
     expect(addClaudeLedgerUsage(known, known)!.cost!.get("m")).toBe(2);
+  });
+
+  it("tells the models of a Claude turn apart only when they add up to it", () => {
+    const ledger = claudeLedgerDelta(new Map(), recorded("claude_nested_subagent_model", 104))!;
+    const usage = (input: number) =>
+      normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: { input_tokens: input, output_tokens: 1 } },
+        true,
+        "completed",
+        [],
+        { rootModels: new Set(["claude-sonnet-4-6"]), ledger },
+      );
+    const split = usage(1);
+    expect(split.byModel!.map((entry) => entry.model).toSorted()).toEqual([
+      "claude-haiku-4-5-20251001",
+      "claude-sonnet-4-6",
+    ]);
+    const sum = (field: "inputTokens" | "outputTokens") =>
+      split.byModel!.reduce((total, entry) => total + entry[field], 0);
+    expect(sum("inputTokens")).toBe(split.inputTokens! + split.otherUsage!.inputTokens);
+    expect(sum("outputTokens")).toBe(split.outputTokens! + split.otherUsage!.outputTokens);
+    // More than the ledger knows of.
+    expect(usage(1_000_000_000).byModel).toBeUndefined();
+    // One model and nothing beside it is the turn itself.
+    const plain = claudeLedgerDelta(
+      new Map(),
+      claudeModelLedger({ m: { inputTokens: 5, outputTokens: 3 } }),
+    );
+    expect(
+      normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: { input_tokens: 5, output_tokens: 3 } },
+        false,
+        "completed",
+        [],
+        { ledger: plain },
+      ).byModel,
+    ).toBeUndefined();
+  });
+
+  it("keeps what a Codex turn used before it was sent to another model", () => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "turn";
+    accumulateCodexTurnTokenUsage(state, "turn", update(breakdown(100, 40, 20)));
+    noteCodexReroute(state, "turn", "model-a");
+    accumulateCodexTurnTokenUsage(
+      state,
+      "turn",
+      update(breakdown(150, 50, 25), breakdown(50, 10, 5)),
+    );
+    expect(completeCodexTurnTokenUsage(state, "turn", true, "model-b")).toMatchObject({
+      inputTokens: 150,
+      models: ["model-a", "model-b"],
+      byModel: [
+        { model: "model-a", inputTokens: 100, cachedInputTokens: 40, outputTokens: 20 },
+        { model: "model-b", inputTokens: 50, cachedInputTokens: 10, outputTokens: 5 },
+      ],
+    });
+    // Sent on before it used anything, the turn has one model.
+    state.activeTurnId = "next";
+    noteCodexReroute(state, "next", "model-a");
+    accumulateCodexTurnTokenUsage(
+      state,
+      "next",
+      update(breakdown(160, 50, 26), breakdown(10, 0, 1)),
+    );
+    expect(completeCodexTurnTokenUsage(state, "next", true, "model-b")).not.toHaveProperty(
+      "byModel",
+    );
   });
 
   it("adds Claude steering segments to the final measured result once", () => {

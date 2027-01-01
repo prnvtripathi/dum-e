@@ -32,6 +32,17 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("offers to lift run limits only where the server and the connection allow it", () => {
+    const lift = (state: Partial<ThreadActionMenuState>) =>
+      buildThreadActionMenuItems({ ...baseState, ...state }).find(
+        (item) => item.id === "lift-run-limits",
+      );
+    expect(lift({})).toBeUndefined();
+    expect(lift({ canLiftRunLimits: true })?.label).toBe("No time or turn limit for 24 hours");
+    // Its own permission decides, not the one to send messages.
+    expect(lift({ canLiftRunLimits: true, canOperate: false })?.disabled).toBeUndefined();
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

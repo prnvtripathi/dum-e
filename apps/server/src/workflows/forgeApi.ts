@@ -36,6 +36,7 @@ export const issues = {
       "assignee",
       "sort",
       "limit",
+      "all",
     ]);
     return forge((all) => all.issues.list(query));
   },
@@ -64,12 +65,12 @@ export const pullRequests = {
   read: (pullRequest: PullRequestAddress) => forge((all) => all.pullRequests.read(pullRequest)),
   comment: (pullRequest: PullRequestAddress, body: string) =>
     forge((all) => all.pullRequests.comment(pullRequest, body)),
-  /** `merge`, `close`, `ready`, `update-branch` and the host's other actions on a pull request. */
   /** Push a branch that is checked out in a worktree, and open its pull request. */
   create: (input: Parameters<WorkflowForge["Service"]["pullRequests"]["create"]>[0]) => {
     checkOptions("pullRequests.create", input, ["project", "branch", "title", "body", "base"]);
     return forge((all) => all.pullRequests.create(input));
   },
+  /** `merge`, `close`, `ready`, `update-branch` and the host's other actions on a pull request. */
   act: (
     pullRequest: PullRequestAddress,
     action: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[1],

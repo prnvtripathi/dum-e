@@ -14,7 +14,6 @@ import type {
   WorkflowDefinitionProblem,
 } from "@dume/contracts/workflow";
 import * as Cause from "effect/Cause";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -48,9 +47,6 @@ import * as NightData from "./nightData.ts";
 import * as Projects from "./projects.ts";
 import * as Quota from "./quota.ts";
 import * as Workflows from "./Workflows.ts";
-
-/** A folder of definition files, or one file, in place of the folder in the Dum-E home. */
-const definitionsOverride = Config.String("DUME_WORKFLOWS").pipe(Config.option);
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
@@ -1168,7 +1164,7 @@ export const skipMissedSchedules = Effect.gen(function* () {
  */
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
-    const override = yield* definitionsOverride;
+    const override = yield* ServerConfig.workflowsOverride;
     const config = yield* ServerConfig.ServerConfig;
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const quota = Layer.succeed(Quota.Quota, yield* Quota.make);

@@ -9,15 +9,8 @@ import {
 } from "@dume/contracts/agentTools";
 import {
   ProviderDriverKind,
-  type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
 } from "@dume/contracts/providerInstance";
-import {
-  ClaudeSettings,
-  CodexSettings,
-  resolveProviderInstanceEnabled,
-} from "@dume/contracts/settings";
-import { expandHomeVariable } from "@dume/provider-core/server/pathExpansion";
 import * as HostProcess from "@dume/shared/HostProcess";
 import { workspaceRelativeFilePath } from "@dume/shared/path";
 import * as Context from "effect/Context";
@@ -30,8 +23,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
-import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
-import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+import { agentHomes } from "../provider/agentHomes.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as McpServerIcons from "./McpServerIcons.ts";
@@ -250,59 +242,20 @@ interface ConfigFile {
   readonly parse: (text: string) => ReadonlyArray<FoundMcpServer>;
 }
 
-const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
-const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
-
-const enabledInstances = (
-  providerInstances: ProviderInstanceConfigMap,
-  driver: "claudeAgent" | "codex",
-) =>
-  Object.values(providerInstances).filter(
-    (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
-  );
-
 const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
   providerInstances: ProviderInstanceConfigMap,
 ) {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
-  const env = yield* HostProcess.Environment;
-  // An instance's own environment can move its home, as it does when Dum-E starts the agent.
-  const variable = (instance: ProviderInstanceConfig, name: string) => {
-    const value = instance.environment?.findLast((entry) => entry.name === name)?.value;
-    return (
-      (typeof value === "string" ? expandHomeVariable(name, value, home) : env[name])?.trim() ?? ""
-    );
-  };
-  const claudeFiles: Array<string> = [];
-  for (const instance of enabledInstances(providerInstances, "claudeAgent")) {
-    const config = decodeClaudeSettings(instance.config ?? {});
-    if (Option.isNone(config)) continue;
-    const configDir = variable(instance, "CLAUDE_CONFIG_DIR");
-    // Without CLAUDE_CONFIG_DIR, Claude keeps .claude.json in the home folder, not ~/.claude.
-    const folder =
-      config.value.homePath.trim().length > 0 || configDir.length > 0
-        ? yield* resolveClaudeHomePath(config.value, { CLAUDE_CONFIG_DIR: configDir })
-        : home;
-    claudeFiles.push(path.join(folder, ".claude.json"));
-  }
-  const codexFiles: Array<string> = [];
-  for (const instance of enabledInstances(providerInstances, "codex")) {
-    const config = decodeCodexSettings(instance.config ?? {});
-    if (Option.isNone(config)) continue;
-    const codexHome = variable(instance, "CODEX_HOME");
-    // Managed Codex keeps its configured shared home and sets CODEX_HOME itself at launch.
-    const settings =
-      config.value.setupMode !== "managed" &&
-      config.value.homePath.trim().length === 0 &&
-      codexHome.length > 0
-        ? { ...config.value, homePath: codexHome }
-        : config.value;
-    // A shadow home links the shared home's config.toml.
-    const layout = yield* resolveCodexHomeLayout(settings);
-    codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
-  }
+  const homes = yield* agentHomes(providerInstances);
   const unique = (files: Array<string>) => [...new Set(files)];
+  const claudeFiles = homes
+    .filter((each) => each.agent === "claude")
+    // Without CLAUDE_CONFIG_DIR, Claude keeps .claude.json in the home folder, not ~/.claude.
+    .map((each) => path.join(each.configured ? each.folder : home, ".claude.json"));
+  const codexFiles = homes
+    .filter((each) => each.agent === "codex")
+    .map((each) => path.join(each.folder, "config.toml"));
   return [
     ...unique(claudeFiles).map((file) => ({
       agent: "Claude",

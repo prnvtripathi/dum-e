@@ -1158,6 +1158,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       answeredBy: options.answeredBy,
       answeredBySession: options.answeredBySession,
       answeredAt: DateTime.formatIso(yield* DateTime.now),
+      actor: yield* DecisionLog.currentActor,
     };
     let sender = (yield* store.mailSender(options.id)) ?? arrived;
     // One signal per wait: a wait another signal took first sends this one to the next.

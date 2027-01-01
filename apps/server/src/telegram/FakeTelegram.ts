@@ -13,6 +13,19 @@ export interface FakeSent {
   readonly silent: boolean;
 }
 
+export interface FakeEdit {
+  readonly messageId: number;
+  readonly text: string;
+  readonly buttons: FakeSent["buttons"];
+}
+
+export interface FakePhoto {
+  readonly chatId: number;
+  readonly caption: string;
+  /** The file's bytes, read as text. */
+  readonly content: string;
+}
+
 /** What the next call to a method does instead of answering. */
 export type FakeFault =
   | { readonly kind: "refuse"; readonly code: number; readonly retryAfter?: number }
@@ -21,9 +34,20 @@ export type FakeFault =
   | { readonly kind: "hang" }
   | { readonly kind: "redirect"; readonly to: string };
 
+const buttonsOf = (body: Json): FakeSent["buttons"] => {
+  const markup = body.reply_markup as
+    | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+    | undefined;
+  return (markup?.inline_keyboard.flat() ?? []).map((button) => ({
+    text: button.text,
+    data: button.callback_data,
+  }));
+};
+
 export interface FakeTelegram {
   readonly url: string;
   readonly sent: ReadonlyArray<FakeSent>;
+  readonly photos: ReadonlyArray<FakePhoto>;
   readonly answers: ReadonlyArray<string>;
   readonly requests: ReadonlyArray<{ readonly method: string; readonly body: Json }>;
   webhookUrl: string;
@@ -35,7 +59,7 @@ export interface FakeTelegram {
   tap: (from: number, data: string, extra?: Json) => number;
   /** A message sent as a reply to `messageId`. */
   reply: (from: number, messageId: number, text: string, extra?: Json) => number;
-  readonly edits: ReadonlyArray<{ readonly messageId: number; readonly text: string }>;
+  readonly edits: ReadonlyArray<FakeEdit>;
   /** The `count`th message sent, once it arrives. */
   nextSent: (count: number) => Promise<FakeSent>;
   /** Resolves once the client asked for updates past `updateId`, so it was dealt with. */
@@ -50,7 +74,8 @@ export const startFakeTelegram = async (
 ): Promise<FakeTelegram> => {
   const sent: Array<FakeSent> = [];
   const answers: Array<string> = [];
-  const edits: Array<{ messageId: number; text: string }> = [];
+  const edits: Array<FakeEdit> = [];
+  const photos: Array<FakePhoto> = [];
   const requests: Array<{ method: string; body: Json }> = [];
   const updates: Array<Json & { update_id: number }> = [];
   const faults = new Map<string, { fault: FakeFault; times: number }>();
@@ -112,11 +137,21 @@ export const startFakeTelegram = async (
   };
 
   const server = NodeHttp.createServer((request, response) => {
-    let raw = "";
-    request.on("data", (chunk) => (raw += String(chunk)));
-    request.on("end", () => {
+    const chunks: Array<Buffer> = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", async () => {
       const path = request.url ?? "";
-      const body = (raw === "" ? {} : JSON.parse(raw)) as Json;
+      const raw = Buffer.concat(chunks);
+      const type = request.headers["content-type"] ?? "";
+      const body = (
+        type.startsWith("multipart/")
+          ? Object.fromEntries(
+              await new Response(raw, { headers: { "content-type": type } }).formData(),
+            )
+          : raw.length === 0
+            ? {}
+            : JSON.parse(raw.toString("utf8"))
+      ) as Json;
       // Controls for whoever drives a dev server by hand.
       if (path === "/control/message") {
         return reply(response, 200, { id: message(Number(body.from), String(body.text)) });
@@ -180,29 +215,34 @@ export const startFakeTelegram = async (
           });
           return;
         }
-        case "sendMessage": {
-          const markup = body.reply_markup as
-            | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-            | undefined;
+        case "sendMessage":
           sent.push({
             messageId: sent.length + 1,
             silent: body.disable_notification === true,
             chatId: Number(body.chat_id),
             text: String(body.text),
-            buttons: (markup?.inline_keyboard.flat() ?? []).map((button) => ({
-              text: button.text,
-              data: button.callback_data,
-            })),
+            buttons: buttonsOf(body),
           });
           wake();
           return ok({ message_id: sent.length });
-        }
+        case "sendPhoto":
+          photos.push({
+            chatId: Number(body.chat_id),
+            caption: String(body.caption),
+            content: await (body.photo as Blob).text(),
+          });
+          wake();
+          return ok({ message_id: 100_000 + photos.length });
         case "answerCallbackQuery":
           answers.push(String(body.text));
           wake();
           return ok(true);
         case "editMessageText":
-          edits.push({ messageId: Number(body.message_id), text: String(body.text) });
+          edits.push({
+            messageId: Number(body.message_id),
+            text: String(body.text),
+            buttons: buttonsOf(body),
+          });
           wake();
           return ok(true);
         default:
@@ -229,6 +269,7 @@ export const startFakeTelegram = async (
     tap,
     reply: replyTo,
     edits,
+    photos,
     nextSent: (count) => until(() => sent.length >= count).then(() => sent[count - 1]!),
     dealtWith: (id) => until(() => confirmed > id),
     requested: (method) => {

@@ -14,12 +14,12 @@ The agent you correct suggests the rule, so it can forget to. Say "remember that
 
 The question appears under **Needs you**. It shows the rule, the files it would go into, and what the agent says you wrote.
 
-| Choice              | What happens                                                                         |
-| ------------------- | ------------------------------------------------------------------------------------ |
-| **This project**    | Written to `AGENTS.md` at the root of the project's main checkout                    |
-| **All my projects** | Written to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, where those folders exist |
-| **Other words…**    | Your text replaces the rule, and you are asked again with it                         |
-| **Reject**          | Nothing is written, and the same rule is not suggested again                         |
+| Choice              | What happens                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| **This project**    | Written to `AGENTS.md` at the root of the project's main checkout                              |
+| **All my projects** | Written to `CLAUDE.md` in `~/.claude` and `AGENTS.md` in `~/.codex`, where those folders exist |
+| **Other words…**    | Your text replaces the rule, and you are asked again with it                                   |
+| **Reject**          | Nothing is written, and the same rule is not suggested again                                   |
 
 Only an answer given in the app counts. An agent's answer asks again. After 7 days the question ends.
 
@@ -38,6 +38,10 @@ Rules sit in one marked section, one line each. The rest of the file is not touc
 ```
 
 Claude reads `CLAUDE.md`. If the project has none, one is made holding `@AGENTS.md`. One that neither has that line nor links to `AGENTS.md` gets the rule too.
+
+Codex reads an `AGENTS.override.md` instead of the `AGENTS.md` beside it, so a rule goes into that one too, or into that one alone in Codex's own folder. Dum-E does not make one.
+
+With **All my projects**, each enabled Claude and Codex account gets the rule in its own folder, if you moved it with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or the account's home setting. The question names every file. If one is added before you answer, you are asked again.
 
 A project's rule is an ordinary uncommitted change. Worktrees and [overnight tasks](./overnight.md) start from commits, so they follow it once you commit.
 

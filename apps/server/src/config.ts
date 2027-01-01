@@ -1,9 +1,11 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -34,6 +36,12 @@ export type RuntimeMode = typeof RuntimeMode.Type;
 
 export const StartupPresentation = Schema.Literals(["browser", "headless"]);
 export type StartupPresentation = typeof StartupPresentation.Type;
+
+/** A folder of workflow files, or one file, in place of the folder in the Dum-E home. */
+export const workflowsOverride = Config.String("DUME_WORKFLOWS").pipe(
+  Config.option,
+  Config.map(Option.filter((path) => path.trim() !== "")),
+);
 
 export interface ServerDerivedPaths {
   readonly stateDir: string;

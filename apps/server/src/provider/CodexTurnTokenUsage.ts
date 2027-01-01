@@ -1,4 +1,4 @@
-import type { TurnTokenUsage } from "@dume/contracts/providerRuntime";
+import type { ModelTokenUsage, TurnTokenUsage } from "@dume/contracts/providerRuntime";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 type CodexCumulativeTokenUsage = {
@@ -17,6 +17,8 @@ interface CodexTurnTokenUsageAccumulator {
   reasoningTokens: number;
   observed: boolean;
   hasSubagents: boolean;
+  /** What models used before Codex sent the turn on to another. */
+  readonly earlierModels: Array<ModelTokenUsage>;
 }
 
 export interface CodexTurnTokenUsageState {
@@ -61,6 +63,7 @@ export function getCodexTurnAccumulator(
     reasoningTokens: 0,
     observed: false,
     hasSubagents: false,
+    earlierModels: [],
   };
   state.byTurnId.set(turnId, created);
   return created;
@@ -148,6 +151,30 @@ export function accumulateCodexTurnTokenUsage(
   }
 }
 
+/** What the turn used that is in no entry of `earlierModels` yet. */
+const sinceReroute = (usage: CodexTurnTokenUsageAccumulator, model: string): ModelTokenUsage => {
+  const before = (field: Exclude<keyof ModelTokenUsage, "model">) =>
+    usage.earlierModels.reduce((sum, entry) => sum + entry[field], 0);
+  return {
+    model,
+    inputTokens: usage.inputTokens - before("inputTokens"),
+    cachedInputTokens: usage.cachedInputTokens - before("cachedInputTokens"),
+    cacheCreationTokens: (usage.cacheCreationTokens ?? 0) - before("cacheCreationTokens"),
+    outputTokens: usage.outputTokens - before("outputTokens"),
+  };
+};
+
+/** Codex sends the turn on from `fromModel`, which did everything counted since the last such move. */
+export function noteCodexReroute(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  fromModel: string,
+): void {
+  const usage = getCodexTurnAccumulator(state, turnId);
+  const part = sinceReroute(usage, fromModel);
+  if (part.inputTokens + part.outputTokens > 0) usage.earlierModels.push(part);
+}
+
 /** `model` is the thread model Codex last reported, which a reroute replaces. */
 export function completeCodexTurnTokenUsage(
   state: CodexTurnTokenUsageState,
@@ -158,7 +185,21 @@ export function completeCodexTurnTokenUsage(
   const usage = state.byTurnId.get(turnId);
   state.byTurnId.delete(turnId);
   if (state.activeTurnId === turnId) state.activeTurnId = undefined;
-  const models = model === undefined ? {} : { models: [model] };
+  const earlier = usage?.earlierModels ?? [];
+  const models =
+    model === undefined
+      ? {}
+      : { models: [...new Set([...earlier.map((entry) => entry.model), model])] };
+  // A cache count that went back leaves the models untold.
+  const parts =
+    usage === undefined || model === undefined || earlier.length === 0
+      ? []
+      : [...earlier, sinceReroute(usage, model)];
+  const byModel =
+    parts.length > 0 &&
+    parts.every((part) => part.cachedInputTokens >= 0 && part.cacheCreationTokens >= 0)
+      ? { byModel: parts }
+      : {};
   if (!usage?.observed) {
     return {
       usageStatus: "unavailable",
@@ -181,5 +222,6 @@ export function completeCodexTurnTokenUsage(
     reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
     hasSubagents: usage.hasSubagents,
     ...models,
+    ...byModel,
   };
 }

@@ -101,9 +101,11 @@ export const layer = Layer.effect(
       ].join("\n");
     });
 
-    const stopEverything = runStops
-      .stop("Telegram")
-      .pipe(
+    const failed = (cause: { readonly message: string }) =>
+      Effect.fail(new TelegramError({ message: cause.message }));
+
+    const stopEverything: TelegramActions["Service"]["stopEverything"] = (alongside) =>
+      runStops.stop("Telegram", alongside).pipe(
         Effect.map(({ report }) =>
           [
             `Stopped everything: ${report.stoppedThreadIds.length} threads stopped, ${report.heldMessages} messages held, ${report.pausedWorkflows ?? 0} workflows paused.`,
@@ -113,14 +115,12 @@ export const layer = Layer.effect(
             "Nothing new can start until you release the stop in the app.",
           ].join("\n"),
         ),
+        Effect.catch(failed),
       );
-
-    const failed = (cause: { readonly message: string }) =>
-      Effect.fail(new TelegramError({ message: cause.message }));
 
     return TelegramActions.of({
       whenReady: startup.enqueueCommand,
-      stopEverything: stopEverything.pipe(Effect.catch(failed)),
+      stopEverything,
       status: status.pipe(Effect.catch(failed)),
     });
   }),

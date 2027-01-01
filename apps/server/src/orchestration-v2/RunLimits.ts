@@ -10,6 +10,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
+import * as RunLimitLifts from "./RunLimitLifts.ts";
 
 export type RunLimit = "time" | "turns" | "tokens" | "agents";
 
@@ -123,6 +124,7 @@ function uncovered(start: number, end: number, waits: ReadonlyArray<readonly [nu
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const lifts = yield* RunLimitLifts.make;
   const settings = settingsService.getSettings.pipe(
     Effect.map(({ runLimits }) => runLimits),
     Effect.orDie,
@@ -133,6 +135,12 @@ export const make = Effect.gen(function* () {
     sql<Row>`SELECT since, turns, working_ms, hit FROM run_limits WHERE thread_id = ${threadId}`.pipe(
       Effect.map((rows) => rows[0]),
       Effect.orDie,
+    );
+
+  /** The server's limits as they hold for one thread. */
+  const limitsOf = (threadId: ThreadId) =>
+    Effect.zipWith(settings, lifts.until(threadId), (limits, lifted) =>
+      lifted === undefined ? limits : { ...limits, workingMinutes: 0, turns: 0 },
     );
 
   /** A person wrote to the thread, so its counts start again. */
@@ -174,7 +182,7 @@ export const make = Effect.gen(function* () {
   const reached = Effect.fn("RunLimits.reached")(function* (threadId: ThreadId) {
     const row = yield* read(threadId);
     if (row === undefined) return undefined;
-    const limits = yield* settings;
+    const limits = yield* limitsOf(threadId);
     if (limits.workingMinutes > 0 && row.working_ms >= limits.workingMinutes * 60_000) {
       return describeRunLimit("time", limits);
     }
@@ -364,9 +372,9 @@ export const make = Effect.gen(function* () {
       );
       worked.set(run.threadId, (worked.get(run.threadId) ?? 0) + active);
     }
-    const limits = yield* settings;
     for (const [threadId, ms] of worked) {
       if (ms <= 0) continue;
+      const limits = yield* limitsOf(threadId);
       const [row] = yield* sql<{ readonly working_ms: number }>`
         INSERT INTO run_limits (thread_id, since, working_ms)
         VALUES (${threadId}, ${fromIso}, ${Math.round(ms)})

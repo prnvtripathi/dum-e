@@ -841,7 +841,7 @@ export const make = Effect.gen(function* () {
       Effect.catchCause(turnsReadError),
     );
     const { prices, ...age } = yield* readPrices(rows.length > 0);
-    return { projects: priceProjects(rows, prices), ...age } satisfies ProjectCosts;
+    return { projects: yield* priceProjects(rows, prices), ...age } satisfies ProjectCosts;
   }).pipe(Effect.withSpan("UsageService.readProjectCosts"));
 
   // Only enabled instances, and only those the user allowed; the rest are never read.

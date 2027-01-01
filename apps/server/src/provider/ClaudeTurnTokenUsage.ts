@@ -1,5 +1,9 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeTurnState, TurnTokenUsage } from "@dume/contracts/providerRuntime";
+import type {
+  ModelTokenUsage,
+  RuntimeTurnState,
+  TurnTokenUsage,
+} from "@dume/contracts/providerRuntime";
 
 function finiteNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -49,11 +53,24 @@ function withEarlierSegmentUsage(
   return total;
 }
 
+type MapValue<M> = M extends ReadonlyMap<string, infer V> ? V : never;
+
+const addModelTokens = (left: ModelTokenUsage, right: ModelTokenUsage): ModelTokenUsage => ({
+  model: left.model,
+  inputTokens: left.inputTokens + right.inputTokens,
+  cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+  cacheCreationTokens: left.cacheCreationTokens + right.cacheCreationTokens,
+  outputTokens: left.outputTokens + right.outputTokens,
+});
+
 /** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
 export type ClaudeModelLedger = ReadonlyMap<
   string,
   {
+    /** Cached and written ones included. */
     readonly input: number;
+    readonly cached: number;
+    readonly written: number;
     readonly output: number;
     /** Claude's cumulative estimate; absent when it says it is a guess. */
     readonly usd?: number | undefined;
@@ -65,13 +82,15 @@ export interface ClaudeLedgerUsage {
   readonly outputTokens: number;
   /** Cost growth by model; absent unless every model that grew has a figure. */
   readonly cost?: ReadonlyMap<string, number> | undefined;
+  /** Every model that grew. Absent when a cache counter went backwards. */
+  readonly byModel?: ReadonlyMap<string, ModelTokenUsage> | undefined;
 }
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
 export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
-  const ledger = new Map<string, { input: number; output: number; usd?: number | undefined }>();
+  const ledger = new Map<string, MapValue<ClaudeModelLedger>>();
   for (const [model, entry] of Object.entries(modelUsage as Record<string, unknown>)) {
     const fields = (entry ?? {}) as Record<string, unknown>;
     const input = finiteNonNegativeInteger(fields.inputTokens);
@@ -83,7 +102,13 @@ export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | unde
       fields.costBasis !== "unknown" && typeof fields.costUSD === "number" && fields.costUSD >= 0
         ? fields.costUSD
         : undefined;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output, usd });
+    ledger.set(model, {
+      input: input + cacheRead + cacheWrite,
+      cached: cacheRead,
+      written: cacheWrite,
+      output,
+      usd,
+    });
   }
   return ledger;
 }
@@ -132,6 +157,7 @@ export function claudeLedgerDelta(
     }
   }
   let cost: Map<string, number> | undefined = new Map();
+  let byModel: Map<string, ModelTokenUsage> | undefined = new Map();
   for (const [model, after] of current) {
     const before = previous.get(model);
     const input = after.input - (before?.input ?? 0);
@@ -144,8 +170,23 @@ export function claudeLedgerDelta(
     if (input === 0 && output === 0 && (usd === undefined || usd === 0)) continue;
     if (usd === undefined || usd < 0) cost = undefined;
     else cost?.set(model, usd);
+    const cached = after.cached - (before?.cached ?? 0);
+    const written = after.written - (before?.written ?? 0);
+    if (cached < 0 || written < 0) byModel = undefined;
+    byModel?.set(model, {
+      model,
+      inputTokens: input,
+      cachedInputTokens: cached,
+      cacheCreationTokens: written,
+      outputTokens: output,
+    });
   }
-  return { inputTokens, outputTokens, ...(cost === undefined ? {} : { cost }) };
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cost === undefined ? {} : { cost }),
+    ...(byModel === undefined ? {} : { byModel }),
+  };
 }
 
 export function addClaudeLedgerUsage(
@@ -158,10 +199,19 @@ export function addClaudeLedgerUsage(
     cost = new Map(left.cost);
     for (const [model, usd] of right.cost) cost.set(model, (cost.get(model) ?? 0) + usd);
   }
+  let byModel: Map<string, ModelTokenUsage> | undefined;
+  if (left.byModel !== undefined && right.byModel !== undefined) {
+    byModel = new Map(left.byModel);
+    for (const [model, more] of right.byModel) {
+      const sum = byModel.get(model);
+      byModel.set(model, sum === undefined ? more : addModelTokens(sum, more));
+    }
+  }
   return {
     inputTokens: left.inputTokens + right.inputTokens,
     outputTokens: left.outputTokens + right.outputTokens,
     ...(cost === undefined ? {} : { cost }),
+    ...(byModel === undefined ? {} : { byModel }),
   };
 }
 
@@ -243,6 +293,13 @@ export function normalizeClaudeTurnTokenUsage(
           outputTokens: observed.ledger.outputTokens - rawOutputTokens,
         }
       : undefined;
+  // The ledger's growth by model is exactly the turn and `otherUsage`. One model alone is the turn.
+  const byModel =
+    otherUsage !== undefined &&
+    observed.ledger?.byModel !== undefined &&
+    (observed.ledger.byModel.size > 1 || otherUsage.inputTokens + otherUsage.outputTokens > 0)
+      ? [...observed.ledger.byModel.values()]
+      : undefined;
   // Kept only where there is other work to price; a plain turn is priced from its tokens.
   const claudeCost =
     otherUsage !== undefined && otherUsage.inputTokens + otherUsage.outputTokens > 0
@@ -254,6 +311,7 @@ export function normalizeClaudeTurnTokenUsage(
     ...(claudeCost === undefined
       ? {}
       : { claudeCost: [...claudeCost].map(([model, usd]) => ({ model, usd })) }),
+    ...(byModel === undefined ? {} : { byModel }),
     usageScope: "main_agent",
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),

@@ -20,6 +20,8 @@ export interface DenyListFacts {
   readonly homeDir: string;
   /** Dum-E's state folder, which holds its settings and secrets. */
   readonly stateDir: string;
+  /** A folder or one file set with `DUME_WORKFLOWS`, beside the workflows folder of the Dum-E home. */
+  readonly workflows?: string | undefined;
   /** Undefined when it cannot be read, such as on a detached HEAD. */
   readonly currentBranch: (cwd: string) => Promise<string | undefined>;
   readonly defaultBranch: (cwd: string, remote: string) => Promise<string | undefined>;
@@ -177,26 +179,21 @@ function isRuleFile(path: string, facts: DenyListFacts, cwd: string | undefined)
  * Workflow files run inside the server, so the whole folder is closed to agents. Dum-E's own are
  * also named one by one, since an installed file may be a link to elsewhere.
  */
-const INSTALLED_FILES = [
-  "workflows",
-  "workflows/overnight.ts",
-  "workflows/overnight",
-  "workflows/rule.ts",
-  "workflows/tasks.ts",
-];
+const INSTALLED_FILES = ["", "/overnight.ts", "/overnight", "/rule.ts", "/tasks.ts"];
 
 function isDumeOwn(path: string, states: string[], night: string[]): boolean {
   // Another instance's too, as with the settings below.
   if (/\/\.dume\/workflows(\/.*)?$/.test(path)) return true;
   if (night.some((file) => within(path, file) || within(file, path))) return true;
-  // The settings, and the switches Codex's hook reads.
-  if (/\/\.dume\/[^/]+\/(settings|deny-list)\.json$/.test(path)) return true;
+  // The settings, and the two files Codex's hook reads.
+  if (/\/\.dume\/[^/]+\/(settings|deny-list|codex-planning)\.json$/.test(path)) return true;
   if (/\/\.dume(\/userdata)?$/.test(path)) return true;
   return states.some(
     (state) =>
       // Those files, or a folder that holds them, which `rm` or `mv` would take along.
       within(`${state}/settings.json`, path) ||
       within(`${state}/deny-list.json`, path) ||
+      within(`${state}/codex-planning.json`, path) ||
       (within(path, `${state}/secrets`) && !within(path, `${state}/secrets/files`)),
   );
 }
@@ -921,9 +918,14 @@ export async function checkDenyList(
     facts,
     homes: forms(facts.homeDir, facts, undefined).map(lower),
     states: forms(facts.stateDir, facts, undefined).map(lower),
-    night: INSTALLED_FILES.flatMap((file) =>
-      forms(`${NodePath.dirname(facts.stateDir)}/${file}`, facts, undefined),
-    ).map(lower),
+    night: [
+      `${NodePath.dirname(facts.stateDir)}/workflows`,
+      ...(facts.workflows === undefined ? [] : [facts.workflows]),
+    ]
+      .flatMap((folder) =>
+        INSTALLED_FILES.flatMap((file) => forms(`${folder}${file}`, facts, undefined)),
+      )
+      .map(lower),
   };
   if (action.kind !== "command") {
     const check = action.kind === "read" ? checkRead : checkEdit;

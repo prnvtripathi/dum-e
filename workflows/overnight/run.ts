@@ -207,11 +207,7 @@ function makeWritable(folder: string) {
   }
 }
 
-/**
- * Runs `commands` in a clean checkout of `commit`, with a short environment, an empty home folder
- * and ports of its own. Resolves to undefined when all pass, and else says which did not. Safe to
- * run again after being cut off: `key` names the folder, which is cleared first.
- */
+/** The last run of each key, until that run ends. */
 const running = new Map<string, Promise<unknown>>();
 
 /**
@@ -223,9 +219,19 @@ export function runClean(input: Parameters<typeof checkOut>[0]) {
     .catch(() => {})
     .then(() => checkOut(input));
   running.set(input.key, next);
+  const clear = () => {
+    if (running.get(input.key) === next) running.delete(input.key);
+  };
+  // Both ways, so that a failed run leaves no unhandled rejection here.
+  next.then(clear, clear);
   return next;
 }
 
+/**
+ * Runs `commands` in a clean checkout of `commit`, with a short environment, an empty home folder
+ * and ports of its own. Resolves to undefined when all pass, and else says which did not. Safe to
+ * run again after being cut off: `key` names the folder, which is cleared first.
+ */
 async function checkOut(input: {
   readonly repo: string;
   readonly commit: string;

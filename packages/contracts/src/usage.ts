@@ -195,6 +195,8 @@ export const TurnCostReason = Schema.Literals([
   "noModel",
   "noPrices",
   "longPrompt",
+  /** A turn used several models and did not say how much of each. */
+  "severalModels",
 ]);
 export type TurnCostReason = typeof TurnCostReason.Type;
 

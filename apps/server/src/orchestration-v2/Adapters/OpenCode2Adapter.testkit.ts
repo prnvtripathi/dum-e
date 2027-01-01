@@ -162,10 +162,17 @@ const operationOf = (
   return { type: `${method} ${path}`, input: { ...query, body } };
 };
 
+/** Sees each session's shell environment, which transcripts leave out; the answer is the HTTP status. */
+type OnEnvironment = (input: {
+  readonly sessionID: string;
+  readonly variables: Record<string, string>;
+}) => number;
+
 const replayHttpClient = (
   controller: OpenCodeReplayController,
   replayGate: ProviderReplayGate | undefined,
   onPrompt: ((input: unknown) => void) | undefined,
+  onEnvironment: OnEnvironment | undefined,
   beforeResponse: ((path: string) => Effect.Effect<void>) | undefined,
 ) =>
   HttpClient.make((request, url) =>
@@ -178,6 +185,13 @@ const replayHttpClient = (
           request.body._tag === "Uint8Array"
             ? new TextDecoder().decode(request.body.body)
             : undefined;
+        const environmentOf = /^\/api\/session\/([^/]+)\/environment$/.exec(url.pathname);
+        if (environmentOf !== null && raw !== undefined) {
+          const { variables } = decodeJson(raw) as { variables: Record<string, string> };
+          return new Response(null, {
+            status: onEnvironment?.({ sessionID: environmentOf[1]!, variables }) ?? 204,
+          });
+        }
         const query = UrlParams.toRecord(UrlParams.fromInput(url.searchParams));
         const operation = operationOf(
           request.method,
@@ -242,6 +256,8 @@ export const replayServer = (
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
+    readonly onEnvironment?: OnEnvironment;
+    readonly environment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -261,6 +277,7 @@ export const replayServer = (
           controller,
           options?.replayGate,
           options?.onPrompt,
+          options?.onEnvironment,
           options?.beforeResponse,
         ),
       ),
@@ -270,7 +287,7 @@ export const replayServer = (
       url: BASE_URL,
       version: transcript.version,
       external: options?.external ?? false,
-      environment: {},
+      environment: options?.environment ?? {},
     };
     const lend = () => {
       const exits = controller.exits;
@@ -309,6 +326,8 @@ const makeReplayAdapter = (
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
+    readonly onEnvironment?: OnEnvironment;
+    readonly environment?: NodeJS.ProcessEnv;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
   },
@@ -371,6 +390,8 @@ export const openCode2ReplayAdapter = (
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
+    readonly onEnvironment?: OnEnvironment;
+    readonly environment?: NodeJS.ProcessEnv;
     readonly borrowers?: { current: number };
     readonly replayGate?: ProviderReplayGate;
     readonly attachmentsDir?: string;

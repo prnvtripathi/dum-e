@@ -30,6 +30,7 @@ export interface Limits {
   readonly nightHours?: number | undefined;
   readonly session?: number | undefined;
   readonly longer?: number | undefined;
+  readonly points?: number | undefined;
 }
 
 export interface Settings {
@@ -121,7 +122,7 @@ const project = object({
 const file = object({
   builder: choice,
   reviewer: choice,
-  limits: object({ nightHours: positive, session: percent, longer: percent }),
+  limits: object({ nightHours: positive, session: percent, longer: percent, points: percent }),
   mayAssume: list(text),
   projects: (value, field) => {
     for (const [folder, each] of entries(value, field)) project(each, `${field}.${folder}`);

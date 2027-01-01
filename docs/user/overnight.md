@@ -44,7 +44,7 @@ dume workflow start tasks --key "tasks-$(date +%F)-1" --input '{"project":"/User
 
 Open **Workflows**, read the question, choose **Pick** and give the numbers. Only an answer given in the app counts, and it waits 12 hours. The result holds the items you picked, as they were shown.
 
-- **Issues:** open ones with the label, oldest first, up to 10. The title and description only, no comments. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
+- **Issues:** open ones with the label, oldest first, up to 10. Each is shown with its description and then its comments, of which the oldest are left out when they do not all fit. Up to 1,000 labelled issues are read. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
 - **Notes:** up to 10 `.md` files straight inside the folder, by name. No subfolders, dot-files or links. Nothing is moved or changed. A first line that is a heading becomes the title.
 - **Shown in full or not offered.** Text over 4,000 characters, or holding something like a key, is listed without it and cannot be picked. At most 10 are offered, notes before issues.
 
@@ -108,6 +108,8 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 | `pullRequests`   | `false` pushes nothing and opens no pull requests                                                                                                                       |
 | `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
 
+`limits` also takes `points`, 10 by default. No turn starts once a weekly or monthly limit is that many points above where it was when the night began, so one night cannot use up most of a week. Your other use of the account in those hours counts too. `longer` still holds, and 100 turns `points` off. If a limit could not be read at the start, only `longer` applies to it.
+
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
 
 ## Settings for every night
@@ -122,7 +124,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
     "model": "gpt-6.1",
     "fallback": { "instanceId": "claudeAgent", "model": "claude-opus-5-6" }
   },
-  "limits": { "nightHours": 6, "session": 70, "longer": 60 },
+  "limits": { "nightHours": 6, "session": 70, "longer": 60, "points": 8 },
   "mayAssume": ["Names of new files and tests", "Wording of error messages"],
   "projects": {
     "/Users/you/code/shop-api": {
@@ -138,7 +140,7 @@ Put what you would repeat each night in `~/.dume/workflows/overnight/settings.js
 | Field                 | Meaning                                                                                    | Against the night's input                |
 | --------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
 | `builder`, `reviewer` | The models. `fallback` is taken if the first fails its check or quota before you are asked | The input wins, and has no fallback      |
-| `limits`              | `nightHours`, `session` and `longer` only                                                  | The lower number wins                    |
+| `limits`              | `nightHours`, `session`, `longer` and `points`                                             | The lower number wins                    |
 | `setup`, `checks`     | Commands for one project                                                                   | The input's `setup` wins. All checks run |
 | `protect`             | Files or folders protected like the ones [below](#protected-files)                         | `mayChange` can allow a file             |
 | `never`               | Files or folders no task may change                                                        | Nothing can allow it                     |
@@ -206,7 +208,7 @@ A task that changes a path under your `never` is parked whatever `mayChange` say
 
 ## The morning
 
-The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. A squash merge is not noticed.
+The last night shows at the top of the [Overview](./overview.md), one card for each machine that had one: what waits on your decision, what is ready (the order to review it in), what failed or did not run, and whether the branch is merged. A task opens its build thread and the title opens the run. The card stays for three days after the night, or until a newer one. Nights before the newest are listed under it as **Earlier nights**, up to five from those three days, and each opens its report. A squash merge counts as merged. If `main` has changed the same lines since, Git cannot tell, and the card does not say.
 
 A night waiting for **Start** can be read and started from its card. **Open report** shows the pull requests in the order to merge them, charts of outcomes, timing, change size and the 5-hour limit, and each task's checks, review findings and [proof](#proof). If Dum-E's Telegram alerts are on, the morning message lists the pull requests too.
 

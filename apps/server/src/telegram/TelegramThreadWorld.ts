@@ -54,6 +54,10 @@ export interface ThreadState {
   readonly waiting: boolean;
   /** Held by a run limit or the agent's quota. */
   readonly paused: boolean;
+  /** The last turn failed, for something other than a limit, and nothing runs. */
+  readonly failed: boolean;
+  /** An agent of a night builds its task here. */
+  readonly nightTask: boolean;
 }
 
 /** What a pull request would publish. The person confirms exactly this. */
@@ -149,6 +153,11 @@ export const layer = Layer.effect(
       `.pipe(Effect.orDie);
       const limited = HELD_BY.includes(limit?.hit ?? "");
       const outOfQuota = shell.lastErrorClass === "usage_limit";
+      const paused = active.length === 0 && (limited || outOfQuota);
+      const latest = records.runs
+        .filter((run) => run.status !== "queued")
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const origin = shell.workflowRun;
       const state: ThreadState = {
         projectId: shell.projectId,
         title: shell.title,
@@ -161,9 +170,12 @@ export const layer = Layer.effect(
           ),
         running: active.length > 0,
         waiting: records.runtimeRequests.some((request) => request.status === "pending"),
-        paused: active.length === 0 && (limited || outOfQuota),
+        paused,
+        failed: active.length === 0 && !paused && latest?.status === "failed",
+        // The names that workflows/overnight/buildTask.ts gives its building turns.
+        nightTask: origin?.workflow === "overnight" && /^(build|fix)-/.test(origin.step),
       };
-      return { shell, records, state, limited, outOfQuota };
+      return { shell, records, state, latest, limited, outOfQuota };
     });
 
     /** Runs one command as this thread's modes allow, never above Auto. */
@@ -268,9 +280,7 @@ export const layer = Layer.effect(
     const resume = Effect.fn("TelegramThreadWorld.resume")(function* (input: Command) {
       const held = yield* holds(input.threadId);
       if (held === undefined || !held.state.paused) return false;
-      const latest = held.records.runs
-        .filter((run) => run.status !== "queued")
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const { latest } = held;
       // The run the app's Resume would continue.
       const resumable =
         (latest?.status === "interrupted" && held.limited) ||

@@ -379,6 +379,7 @@ import {
   ProjectNotesListResult,
   ProjectNotesSaveInput,
 } from "./projectNotes.ts";
+import { RunLimitLiftInput, RunLimitLiftState } from "./runLimitLift.ts";
 import { RunStopError, RunStopInput, RunStopResult, RunStopState } from "./runStop.ts";
 import {
   TelegramConfirmInput,
@@ -788,9 +789,12 @@ export const WS_METHODS = {
   telegramConfirm: "telegram.confirm",
   telegramCancelPairing: "telegram.cancelPairing",
   telegramReconnect: "telegram.reconnect",
+  telegramSendTest: "telegram.sendTest",
   telegramSettings: "telegram.settings",
   subscribeTelegram: "subscribeTelegram",
 
+  runLimitLiftSet: "runLimitLift.set",
+  runLimitLiftState: "runLimitLift.state",
   runStopStop: "runStop.stop",
   runStopRelease: "runStop.release",
   subscribeRunStop: "subscribeRunStop",
@@ -2482,6 +2486,12 @@ const WsTelegramReconnectRpc = Rpc.make(WS_METHODS.telegramReconnect, {
   error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
 });
 
+const WsTelegramSendTestRpc = Rpc.make(WS_METHODS.telegramSendTest, {
+  payload: Schema.Struct({}),
+  success: TelegramState,
+  error: Schema.Union([TelegramError, EnvironmentAuthorizationError]),
+});
+
 const WsTelegramSettingsRpc = Rpc.make(WS_METHODS.telegramSettings, {
   payload: TelegramSettingsInput,
   success: TelegramState,
@@ -2493,6 +2503,18 @@ const WsSubscribeTelegramRpc = Rpc.make(WS_METHODS.subscribeTelegram, {
   success: TelegramState,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const WsRunLimitLiftSetRpc = Rpc.make(WS_METHODS.runLimitLiftSet, {
+  payload: RunLimitLiftInput,
+  success: RunLimitLiftState,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsRunLimitLiftStateRpc = Rpc.make(WS_METHODS.runLimitLiftState, {
+  payload: Schema.Struct({ threadId: ThreadId }),
+  success: RunLimitLiftState,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsRunStopStopRpc = Rpc.make(WS_METHODS.runStopStop, {
@@ -2964,6 +2986,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectNotesSaveRpc,
   WsProjectNotesDeleteRpc,
   WsDecisionLogListRpc,
+  WsRunLimitLiftSetRpc,
+  WsRunLimitLiftStateRpc,
   WsRunStopStopRpc,
   WsRunStopReleaseRpc,
   WsSubscribeRunStopRpc,
@@ -2973,6 +2997,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTelegramConfirmRpc,
   WsTelegramCancelPairingRpc,
   WsTelegramReconnectRpc,
+  WsTelegramSendTestRpc,
   WsTelegramSettingsRpc,
   WsSubscribeTelegramRpc,
   WsSubscribeServerLifecycleRpc,

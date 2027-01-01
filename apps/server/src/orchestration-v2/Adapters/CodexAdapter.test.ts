@@ -48,6 +48,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -92,6 +93,21 @@ const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.
 const decodeTurnCompletedNotification = Schema.decodeEffect(
   CodexSchema.V2TurnCompletedNotification,
 );
+
+const DENY_LIST: NonNullable<CodexAdapter.CodexAdapterOptions["denyList"]> = {
+  codexHookCommand: "hook",
+  workflows: undefined,
+  writeSwitches: Effect.void,
+  setCodexPlanning: () => Effect.void,
+  confirmCodex: () => Effect.undefined,
+  textRules: () => Effect.succeed([]),
+  accepted: () => Effect.void,
+  openSession: (instanceId) => Effect.succeed({ instanceId, unprotected: () => Effect.void }),
+  report: () => Effect.void,
+  forget: () => Effect.void,
+  status: () => Effect.die("unused"),
+  statusStream: () => Stream.die("unused"),
+};
 
 describe("CodexAdapter context usage", () => {
   it("uses the current context rather than cumulative processed tokens", () => {
@@ -1241,6 +1257,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     _meta: {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: toolName,
+                      tool_params: { task: "look" },
                       persist: ["session", "always"],
                     },
                     requestedSchema: { type: "object", properties: {} },
@@ -1265,6 +1282,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           scope: "project",
         },
       );
+      assert.deepEqual(item?.subject, {
+        type: "mcp",
+        server: "dume-direct",
+        tool: "delegate_task",
+        input: '{\n  "task": "look"\n}',
+      });
       yield* original.respond({ requestId: request.id, decision: "acceptAlways" });
       yield* original.awaitTerminal();
 
@@ -1381,17 +1404,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const { harness, thread } = yield* openCodexHarness({
         scenario: "deny-list-warning",
         denyList: {
-          codexHookCommand: "hook",
-          writeSwitches: Effect.void,
+          ...DENY_LIST,
           confirmCodex: () => Effect.succeed(reason),
-          textRules: () => Effect.succeed([]),
-          accepted: () => Effect.void,
-          openSession: (instanceId) =>
-            Effect.succeed({ instanceId, unprotected: () => Effect.void }),
-          report: () => Effect.void,
-          forget: () => Effect.void,
-          status: () => Effect.die("unused"),
-          statusStream: () => Stream.die("unused"),
         },
         client: {
           onTurnStart: ({ threadId, turnId, controller }) =>
@@ -3003,6 +3017,110 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
 });
 
 describe("CodexAdapter approvals while planning", () => {
+  it.effect("asks before an MCP tool while planning in Full access, and not otherwise", () =>
+    Effect.gen(function* () {
+      const answers: Array<unknown> = [];
+      const { thread } = yield* openCodexHarness({
+        scenario: "codex-plan-mcp",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              answers.push(
+                yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                  threadId,
+                  turnId,
+                  serverName: "shop",
+                  mode: "form",
+                  message: "Allow the shop MCP server to run tool buy?",
+                  requestedSchema: { type: "object", properties: {} },
+                }),
+              );
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const normal = yield* thread.startTurn("Buy.", {
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default" },
+      });
+      yield* normal.awaitTerminal();
+      assert.equal((answers.splice(0)[0] as { action: string }).action, "accept");
+
+      const planning = yield* thread.startTurn("Plan.", {
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "plan" },
+      });
+      const request = yield* planning.awaitRequest((candidate) => candidate.status === "pending");
+      assert.deepEqual(answers, []);
+      yield* planning.respond({ requestId: request.id, decision: "decline" });
+      yield* planning.awaitTerminal();
+      assert.equal((answers[0] as { action: string }).action, "decline");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("holds a thread from its first planning turn until its next normal one", () =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-plan-hold",
+        denyList: {
+          ...DENY_LIST,
+          setCodexPlanning: (_, planning) =>
+            Effect.sync(() => void order.push(planning ? "planning" : "normal")),
+        },
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              order.push("started");
+              const command = {
+                threadId,
+                turnId,
+                id: `list-${turnId}`,
+                command: `/bin/zsh -lc "eval 'ls a'"`,
+              };
+              yield* controller.emitCommand({ ...command, status: "inProgress" });
+              yield* controller.emitCommand({ ...command, status: "completed" });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              order.push("ended");
+            }),
+        },
+      });
+      for (const interactionMode of ["plan", "default"] as const) {
+        const turn = yield* thread.startTurn("Go.", { runtimePolicy: { interactionMode } });
+        yield* turn.awaitTerminal();
+      }
+      assert.deepEqual(order, ["planning", "started", "ended", "normal", "started", "ended"]);
+      // The thread shows what the agent wrote, not the form it was held in.
+      const shown = harness.turnItems().flatMap((i) => (i.type === "command_execution" ? [i] : []));
+      assert.isNotEmpty(shown);
+      for (const { input } of shown) assert.equal(input, "/bin/zsh -lc 'ls a'");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("does not start a planning turn that it cannot hold", () =>
+    Effect.gen(function* () {
+      let started = 0;
+      const { thread } = yield* openCodexHarness({
+        scenario: "codex-plan-unheld",
+        denyList: {
+          ...DENY_LIST,
+          setCodexPlanning: () =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "writeFile",
+              }),
+            ),
+        },
+        client: { onTurnStart: () => Effect.sync(() => void started++) },
+      });
+      const exit = yield* thread
+        .startTurn("Plan.", { runtimePolicy: { interactionMode: "plan" } })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(exit));
+      assert.equal(started, 0);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "keeps session approvals to itself, ignores them while planning and uses them again after",
     () =>
@@ -8914,6 +9032,14 @@ describe("CodexAdapter file-change approval paths", () => {
             ["patch-b", "update /w/b.ts"],
             ["patch-a", "add /w/a.ts\nupdate /w/c.ts -> /w/d.ts\ndelete /w/e.ts"],
           ],
+        );
+        // What a request may be answered by, away from the app. Nothing is borrowed here either.
+        assert.deepEqual(
+          seen.map((req) => {
+            const subject = approvalItem(harness, req)?.subject;
+            return subject?.type === "change" ? subject.files.map((file) => file.path) : undefined;
+          }),
+          [undefined, ["/w/b.ts"], ["/w/c.ts", "/w/e.ts", "/w/a.ts"]],
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

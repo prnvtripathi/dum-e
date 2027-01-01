@@ -11,7 +11,7 @@ function decide(
   groups: DenyListSettings,
   action: string,
   resource: string,
-  where = folders,
+  where: Parameters<typeof denyTextRules>[1] = folders,
   version: "1.x" | "2.x" = "1.x",
 ) {
   const match = (pattern: string) => {
@@ -53,6 +53,7 @@ describe("denyTextRules", () => {
     ["edit", "AGENTS.md", "deny"],
     ["edit", "pkg/.claude/settings.local.json", "deny"],
     ["edit", "/home/me/.dume/userdata/deny-list.json", "deny"],
+    ["edit", "/home/me/.dume/userdata/codex-planning.json", "deny"],
     ["edit", "docs/claude.md", "allow"],
     ["edit", ".env", "allow"],
     ["read", ".env.local.example", "allow"],
@@ -150,6 +151,29 @@ describe("denyTextRules", () => {
       expect(decide(ALL, "read", `${state}/secrets/files/card`, where)).toBe("allow");
     },
   );
+
+  it("protects a workflows folder or file set elsewhere", () => {
+    const where = { ...folders, workflows: ["/srv/flows", "/home/me/code/one.ts"] };
+    for (const [version, resource, expected] of [
+      ["2.x", "/srv/flows/a.ts", "deny"],
+      ["2.x", "/srv/flows/sub/a.ts", "deny"],
+      ["2.x", "/srv/flows-old/a.ts", "allow"],
+      ["2.x", "/home/me/code/one.ts", "deny"],
+      ["2.x", "/home/me/code/two.ts", "allow"],
+      ["2.x", "/home/me/.dume/workflows/a.ts", "deny"],
+      ["1.x", "../../srv/flows/a.ts", "deny"],
+      ["1.x", "../flows/a.ts", "deny"],
+      ["1.x", "srv/flows/a.ts", "deny"],
+      ["1.x", "../one.ts", "deny"],
+    ] as const) {
+      expect(decide(ALL, "edit", resource, where, version), `${version} ${resource}`).toBe(
+        expected,
+      );
+    }
+    expect(denyTextRules(ALL, { ...folders, workflows: [] }, "1.x")).toEqual(
+      denyTextRules(ALL, folders, "1.x"),
+    );
+  });
 
   it("drops a switched-off group and keeps Dum-E's files while any group is on", () => {
     const groups = { ...ALL, "force-push": false, "agent-rules": false };

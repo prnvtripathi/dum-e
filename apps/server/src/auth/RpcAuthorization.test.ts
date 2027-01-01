@@ -52,6 +52,13 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("lets only a connection that may change settings lift a thread's run limits", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.runLimitLiftSet)).toBe(AuthSettingsWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.runLimitLiftState)).toBe(
+      AuthOrchestrationReadScope,
+    );
+  });
+
   it("keeps the decision log, which holds commands and answers, behind the settings scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.decisionLogList)).toBe(AuthSettingsWriteScope);
   });

@@ -18,7 +18,7 @@ present, but no build with Xcode has run yet. Look at it in the Dock in light, d
 
 ## 3. Agent controls, overnight work and orchestration
 
-**Status:** 3.1 to 3.14 are done and ship in 1.1.0. What is missing is in [Known gaps to fill](#known-gaps-to-fill).
+**Status:** 3.1 to 3.14 are done. They shipped in 1.1.0, and 1.2.0 closes most of their gaps. What is missing is in [Known gaps to fill](#known-gaps-to-fill).
 3.15 to 3.17 are not started. No real night has run yet, and the real Telegram service has not been used.
 
 **Goal:** approve a short list of tasks in the evening and wake up to checked, reviewable changes, with agents
@@ -101,48 +101,31 @@ a workflow file is not enough. Server paths below are relative to `apps/server/s
 
 Found while building and testing 3.1 to 3.14. **First** means before you rely on a real night.
 
-| Area           | Gap                                                                                                    | When  |
-| -------------- | ------------------------------------------------------------------------------------------------------ | ----- |
-| Not tried yet  | A real night, and the real Telegram service, including a pull request and Resume from it               | First |
-| Not tried yet  | The desktop window, a second machine, and a new client with an older server                            | First |
-| Limits         | A usage-limit wait that starts mid-turn can overrun by up to 6 hours outside nights                    | First |
-| Limits         | The default limits (4 hours, 50 turns) stop long orchestrator threads                                  | Next  |
-| Limits         | The "10 points a night" quota rule is not built                                                        | Next  |
-| Overnight      | Squash merges are not noticed, and a newer night hides the previous report                             | Next  |
-| Evals          | None were run for the skills, the workflow authoring text or the Codex block message (needs API keys)  | Next  |
-| Plan first     | Planning with one agent and building with another was not tried                                        | Next  |
-| Plan first     | MCP tools and your own Codex allow rules are not held back                                             | Next  |
-| Plan first     | A reused Codex subagent may keep its old sandbox                                                       | Next  |
-| Plan first     | A second plan in one Claude thread may ask to write Claude's own plan file                             | Next  |
-| Deny list      | A folder set with `DUME_WORKFLOWS` is not protected                                                    | Next  |
-| Telegram       | The alert does not show that Claude asks to run without its sandbox                                    | Next  |
-| Telegram       | No **Tonight**, retry, skip, screenshots or test message                                               | Later |
-| Telegram       | File changes, MCP requests, and multi-part or workflow questions can only be answered in the app       | Later |
-| Telegram       | After a crash, a tap in progress may be lost and a repeated `/stop` stops again                        | Later |
-| Telegram       | Settings stay after you disconnect                                                                     | Later |
-| Costs          | A turn that used two models is priced as one                                                           | Later |
-| Costs          | Your own price for a model leaves its subagents unpriced                                               | Later |
-| Costs          | 54,000 turns block the server for about 0.3 to 0.4 seconds                                             | Later |
-| Worktree ports | OpenCode agents do not get the port or thread variables                                                | Later |
-| Decision log   | Workflow answers sent before the question opens are missing. A shortened prompt may keep part of a key | Later |
-| Rules          | `AGENTS.override.md`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are ignored                                 | Later |
-| Task sources   | Only the newest 200 labelled issues, without comments. Sentry is not built                             | Later |
+| Area          | Gap                                                                                                   | When  |
+| ------------- | ----------------------------------------------------------------------------------------------------- | ----- |
+| Not tried yet | A real night, and the real Telegram service, including a pull request and Resume from it              | First |
+| Not tried yet | The desktop window, a second machine, and a new client with an older server                           | First |
+| Overnight     | Screenshots and recordings with no window open, and evals for the night's new prompts, were not tried | First |
+| Evals         | None were run for the skills, the workflow authoring text or the Codex block message (needs API keys) | Next  |
+| Plan first    | Planning with one agent and building with another was not tried                                       | Next  |
+| Plan first    | A subagent that an earlier Codex subagent started may keep its old sandbox while planning             | Later |
+| Overnight     | The planning skill does not mention `limits.points`, because changing it needs evals                  | Later |
+| Deny list     | OpenCode protects a custom workflows folder only from a project outside it                            | Later |
+| Task sources  | Sentry is not built: it needs an address it can reach from the internet                               | Later |
 
 ### Left from the code review
 
 The review of the whole branch before [#50](https://github.com/prnvtripathi/dum-e/pull/50) left these. None is a known
 bug.
 
-1. **Night report depends on wording.** It reads step names and reason text from `overnight.ts`, so renaming a step
-   empties part of the card. Return typed results instead. Do this first.
-2. **`Orchestrator.ts` is about 22,900 lines.** Move the run limit and stop logic out of it, and build `RunLimits` once
+1. **`Orchestrator.ts` is about 22,900 lines.** Move the run limit and stop logic out of it, and build `RunLimits` once
    instead of twice.
-3. **`overnight.ts` is about 1,250 lines.** Split it, and share its "only an answer from the app counts" loop with
-   `rule.ts` and `tasks.ts`.
-4. **`/status` has its own copy of the count queries.** Use the shared ones.
-5. **Services that are optional only for tests.** Make them required. The night report also takes four services by hand.
-6. **Plan first words its blocker in two places.** Keep one.
-7. **`GitActionsControl.tsx` is 2,505 lines.** Move the stopped-push dialog to its own file.
+2. **The "only an answer from the app counts" loop is written three times.** Share it between `overnight.ts`, `rule.ts`
+   and `tasks.ts`.
+3. **`/status` has its own copy of the count queries.** Use the shared ones.
+4. **Services that are optional only for tests.** Make them required. The night report also takes four services by hand.
+5. **Plan first words its blocker in two places.** Keep one.
+6. **`GitActionsControl.tsx` is 2,505 lines.** Move the stopped-push dialog to its own file.
 
 ### 3.1 Supervised mode fix for Codex
 
@@ -210,8 +193,7 @@ restart.
 
 ### 3.4 Usage-limit recovery and quota gates
 
-**Status:** done, without the "10 points a night" rule. A wait that starts mid-turn can overrun its time limit by up
-to six hours.
+**Status:** done. A step's `timeout` includes its usage-limit waits.
 
 **Problem:** when a workflow's agent hits a usage limit, the run pauses until a person resumes it.
 Auto-resume covers ordinary threads only. Found by reading the code, so reproduce it first.
@@ -231,14 +213,14 @@ Auto-resume covers ordinary threads only. Found by reading the code, so reproduc
 **Until then:** use `agent.try`, read `dume usage limits` in a `step`, `sleep` until the reset, then
 continue the returned thread. Keep `autoResumeLimitedThreads` off while doing this.
 
-**Watch for:** a step's time limit counts from its first turn, so waiting time must not count. A run
+**Watch for:** a run
 sleeping inside `within` keeps its place in the pool and can block other tasks.
 
 **Done when:** a run that hits a limit finishes without help, including after a server restart.
 
 ### 3.5 Worktree ports
 
-**Status:** done. OpenCode agents do not get the port variable yet.
+**Status:** done. Agents on an OpenCode server you run yourself do not get the port variable.
 
 **What it does:** gives each worktree a stable port, so parallel tasks do not clash.
 
@@ -266,8 +248,7 @@ shell skip this, so turn on GitHub push protection as well.
 
 ### 3.7 Overnight build, check and review loop
 
-**Status:** done. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one. Squash merges are
-not noticed.
+**Status:** done. [Guide](docs/user/overnight.md). Tested with small trial nights, not a real one.
 
 **What it does:** takes approved tasks one at a time and leaves tested work on a branch other than `main`.
 
@@ -294,8 +275,7 @@ question, and nothing reaches `main` without a person.
 
 ### 3.8 Evening planning and morning report
 
-**Status:** done. [Guide](docs/user/overnight.md). The report reads step names and reason text from `overnight.ts`, so
-renaming a step there can empty part of the card. No screenshots are attached.
+**Status:** done. [Guide](docs/user/overnight.md).
 
 **What it does:** turns a rough idea into approved tasks, then reports what happened.
 
@@ -329,8 +309,7 @@ screen. Decide how long to keep entries.
 
 ### 3.10 Telegram remote control
 
-**Status:** done. [Guide](docs/user/telegram.md). Tested only against a fake Telegram server. Left out: **Tonight**,
-retry, skip, screenshots and a test message.
+**Status:** done. [Guide](docs/user/telegram.md). Tested only against a fake Telegram server.
 
 **What it does:** lets you start tasks, check and steer overnight runs, and answer agents from your phone. The
 server asks Telegram for new messages, so nothing needs a public address.

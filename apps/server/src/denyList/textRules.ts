@@ -114,7 +114,12 @@ const SSH_READABLE = ["*.pub", "config", "known_hosts", "authorized_keys"].map(
 
 export function denyTextRules(
   groups: DenyListSettings,
-  folders: { readonly homeDir: string; readonly stateDir: string },
+  folders: {
+    readonly homeDir: string;
+    readonly stateDir: string;
+    /** What `DUME_WORKFLOWS` names, by each of its absolute paths. */
+    readonly workflows?: ReadonlyArray<string>;
+  },
   opencode: OpenCodeLine,
 ): ReadonlyArray<DenyTextRule> {
   const home = folders.homeDir.replaceAll("\\", "/");
@@ -135,16 +140,22 @@ export function denyTextRules(
   const credential = (name: string) =>
     opencode === "1.x" ? relativeNames(home, name) : [`${home}/${name}`];
   /** A file of Dum-E's, named from the folder above its state, however OpenCode may name it. */
-  const beside = (name: string) => {
-    const full = `${parent}/${name}`;
+  const beside = (name: string, above = parent) => {
+    const full = `${above}/${name}`;
     // From a project that is the home folder. A state folder elsewhere has no such name.
     const inHome = full.startsWith(`${home}/`) ? full.slice(home.length + 1) : null;
     return [
       full,
-      ...(opencode === "1.x" ? relativeNames(parent, name) : []),
+      ...(opencode === "1.x" ? relativeNames(above, name) : []),
       ...(inHome === null ? [] : [inHome, ...(opencode === "2.x" ? [`*../${inHome}`] : [])]),
     ];
   };
+  const workflows = (folders.workflows ?? []).flatMap((given) => {
+    const path = given.replaceAll("\\", "/");
+    const above = path.slice(0, path.lastIndexOf("/"));
+    const name = path.slice(above.length + 1);
+    return [name, `${name}/*`].flatMap((each) => beside(each, above));
+  });
   const own = (file: string) => beside(`${folder}/${file}`);
   return [
     ...(["force-push", "protected-branches", "destroy-infrastructure"] as const).flatMap((group) =>
@@ -167,9 +178,10 @@ export function denyTextRules(
     ...(groups["agent-rules"] ? rules("edit", "deny", RULE_FILES) : []),
     ...(anyGroup
       ? rules("edit", "deny", [
-          ...["settings.json", "deny-list.json", "secrets/*"].flatMap(own),
+          ...["settings.json", "deny-list.json", "codex-planning.json", "secrets/*"].flatMap(own),
           // Workflow files run inside the server.
           ...beside("workflows/*"),
+          ...workflows,
         ])
       : []),
     ...(credentials

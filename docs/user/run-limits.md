@@ -26,6 +26,8 @@ The thread shows which limit was reached and holds its queue. The agent limit is
 
 To go on, send a message in the thread. That starts its counts again, and the held messages follow. Resuming the queue without a message starts only your own held messages.
 
+To give one thread more room, choose **No time or turn limit for 24 hours**, in the thread when it reaches one of those limits, in the menu on its name at the top, or in the command palette. The thread then shows until when, with **Turn off** to end it early. Choosing it again starts the 24 hours again. Its token limit, the agent limit and **Stop everything** still hold, and the change is in the [decision log](./decision-log.md). It needs permission to change settings, and an agent cannot do it. It does not start a stopped thread by itself: send a message or resume its queue.
+
 At the agent limit nothing is stopped. A new start that you or an agent ask for is refused, so start it again once an agent finishes. Work that nobody is waiting on goes on by itself when a place frees, oldest first, even after a restart: a delegated result, a notification, a pull request watch, a resume after a usage limit or a restart, and a message already in a thread's queue. Stop and **Stop everything** end that wait. A workflow step waits for a place for up to its own time limit.
 
 [Stop everything](./stop-everything.md) ends all work at once.

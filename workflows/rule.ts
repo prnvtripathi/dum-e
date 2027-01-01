@@ -134,21 +134,37 @@ const linksTo = (link: string, file: string) =>
 function projectFiles(project: string): ReadonlyArray<string> {
   const agents = NodePath.join(project, "AGENTS.md");
   const claude = NodePath.join(project, "CLAUDE.md");
+  const override = NodePath.join(project, "AGENTS.override.md");
+  // Codex reads the override and not AGENTS.md; the other agents read AGENTS.md.
+  const shared = kindAt(override) === undefined ? [agents] : [override, agents];
   // Claude reads CLAUDE.md, which has the rule already when it is AGENTS.md.
-  if (linksTo(claude, agents)) return [agents];
+  if (linksTo(claude, agents)) return shared;
   const text = readFile(claude);
-  if (text !== undefined && /^[ \t]*@(\.\/)?AGENTS\.md[ \t]*\r?$/m.test(text)) return [agents];
-  return [agents, claude];
+  if (text !== undefined && /^[ \t]*@(\.\/)?AGENTS\.md[ \t]*\r?$/m.test(text)) return shared;
+  return [...shared, claude];
+}
+
+interface RuleHome {
+  readonly agent: "claude" | "codex";
+  readonly folder: string;
 }
 
 /** The files of yours that every project reads, where their folders exist. */
-const homeFiles = (home: string): ReadonlyArray<string> =>
-  [
-    [".claude", "CLAUDE.md"],
-    [".codex", "AGENTS.md"],
-  ].flatMap(([folder, file]) =>
-    NodeFS.existsSync(NodePath.join(home, folder!)) ? [NodePath.join(home, folder!, file!)] : [],
-  );
+function homeFiles(homes: ReadonlyArray<RuleHome>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  return homes.flatMap(({ agent, folder }) => {
+    if (!NodeFS.existsSync(folder)) return [];
+    // Two accounts may share a folder under two names.
+    const real = NodeFS.realpathSync(folder);
+    if (seen.has(`${agent} ${real}`)) return [];
+    seen.add(`${agent} ${real}`);
+    if (agent === "claude") return [NodePath.join(folder, "CLAUDE.md")];
+    // Codex reads only the first of these two that holds something.
+    const override = NodePath.join(folder, "AGENTS.override.md");
+    const used = (readFile(override) ?? "").trim() !== "";
+    return [used ? override : NodePath.join(folder, "AGENTS.md")];
+  });
+}
 
 /** Whether `path`, when new, is the CLAUDE.md that imports the AGENTS.md written with it. */
 const importsAgents = (path: string, files: ReadonlyArray<string>) =>
@@ -177,7 +193,7 @@ function write(files: ReadonlyArray<string>, rule: string) {
 const promised = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (error) => error as Error });
 
-/** The project's main checkout and your home, or why nothing may be written there. */
+/** The project's main checkout and your agents' folders, or why nothing may be written there. */
 const checkProject = (path: string) =>
   Effect.gen(function* () {
     const known = yield* projects.check({ path });
@@ -199,7 +215,14 @@ const checkProject = (path: string) =>
       return { project, main: top === project && own === shared };
     }).pipe(Effect.orElseSucceed(() => undefined));
     return found?.main
-      ? { ok: true as const, project: found.project, home: known.home }
+      ? {
+          ok: true as const,
+          project: found.project,
+          homes: known.ruleHomes ?? [
+            { agent: "claude" as const, folder: NodePath.join(known.home, ".claude") },
+            { agent: "codex" as const, folder: NodePath.join(known.home, ".codex") },
+          ],
+        }
       : { ok: false as const, reason: `${path} is not the main checkout of a Git repository.` };
   });
 
@@ -210,13 +233,27 @@ const Target = Schema.Struct({
   imports: Schema.optional(Schema.Boolean),
 });
 
+/** Each choice's files and how many rules each holds. */
+const Targets = Schema.Struct({ here: Schema.Array(Target), all: Schema.Array(Target) });
+
+const targetsOf = (checked: {
+  readonly project: string;
+  readonly homes: ReadonlyArray<RuleHome>;
+}): typeof Targets.Type => {
+  const counted = (files: ReadonlyArray<string>) =>
+    files.map((path) => ({
+      path,
+      rules: countIn(path),
+      ...(kindAt(path) === undefined && importsAgents(path, files) ? { imports: true } : {}),
+    }));
+  return { here: counted(projectFiles(checked.project)), all: counted(homeFiles(checked.homes)) };
+};
+
 const Checked = Schema.Union([
   Schema.Struct({
     ok: Schema.Literal(true),
     project: Schema.String,
-    /** Each choice's files and how many rules each holds. */
-    here: Schema.Array(Target),
-    all: Schema.Array(Target),
+    ...Targets.fields,
     now: Schema.Number,
   }),
   Schema.Struct({ ok: Schema.Literal(false), reason: Schema.String }),
@@ -232,17 +269,10 @@ const prepare = (input: typeof Input.Type) =>
     }
     const checked = yield* checkProject(input.project);
     if (!checked.ok) return checked;
-    const counted = (files: ReadonlyArray<string>) =>
-      files.map((path) => ({
-        path,
-        rules: countIn(path),
-        ...(kindAt(path) === undefined && importsAgents(path, files) ? { imports: true } : {}),
-      }));
     return yield* promised(async () => ({
       ok: true as const,
       project: checked.project,
-      here: counted(projectFiles(checked.project)),
-      all: counted(homeFiles(checked.home)),
+      ...targetsOf(checked),
       now: Date.now(),
     })).pipe(
       Effect.catch((error) => Effect.succeed({ ok: false as const, reason: error.message })),
@@ -254,6 +284,8 @@ const Written = Schema.Struct({
   reason: Schema.optional(Schema.String),
   full: Schema.Array(Schema.String),
   written: Schema.Array(Schema.String),
+  /** The files now, where the choice has one that the question did not name. Nothing was written. */
+  moved: Schema.optionalKey(Targets),
 });
 
 const plain = (text: string) => visible(text).replace(/[!-/:-@[-`{-~]/g, "\\$&");
@@ -286,7 +318,8 @@ export default workflow(
     const prepared = yield* step.try("prepare", { returns: Checked }, prepare(input));
     if (prepared.outcome === "failed") return yield* stop(prepared.reason);
     if (!prepared.value.ok) return yield* stop(prepared.value.reason);
-    const { project, here, all, now } = prepared.value;
+    const { project, now } = prepared.value;
+    let { here, all } = prepared.value;
     const name = visible(NodePath.basename(project));
     yield* title(`Rule for ${name}`);
     if (input.thread) yield* subject({ threadId: input.thread });
@@ -337,9 +370,13 @@ export default workflow(
           // Asked again: days may have passed since the first look.
           const checked = yield* checkProject(input.project);
           if (!checked.ok) return { reason: checked.reason, full: [], written: [] };
-          return yield* promised(async () =>
-            write(choice === ALL ? homeFiles(checked.home) : projectFiles(checked.project), rule),
-          ).pipe(
+          return yield* promised(async () => {
+            const files = choice === ALL ? homeFiles(checked.homes) : projectFiles(checked.project);
+            const shown = new Set((choice === ALL ? all : here).map((file) => file.path));
+            return files.every((file) => shown.has(file))
+              ? write(files, rule)
+              : { full: [], written: [], moved: targetsOf(checked) };
+          }).pipe(
             Effect.catch((error) =>
               Effect.succeed({ reason: error.message, full: [], written: [] }),
             ),
@@ -347,6 +384,11 @@ export default workflow(
         }),
       );
       if (result.reason !== undefined) return yield* stop(result.reason);
+      if (result.moved !== undefined) {
+        ({ here, all } = result.moved);
+        note = "The files this goes into have changed. Look at them, then answer again.";
+        continue;
+      }
       if (result.full.length > 0) {
         note = `${result.full.join(" and ")} holds ${MAX_RULES} rules. Remove one from the file, then answer again.`;
         continue;

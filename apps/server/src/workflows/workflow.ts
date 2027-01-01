@@ -18,6 +18,8 @@ import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
+import { workflowDecision } from "../decisionLog/workflowDecision.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
@@ -88,6 +90,7 @@ export class RunContext extends Context.Service<
     readonly placeLeft: (name: string) => Effect.Effect<void>;
     /** Hands out the places a pause gave back. */
     readonly placesFreed: Effect.Effect<void>;
+    readonly recordDecision: DecisionLog.DecisionLog["Service"]["record"];
   }
 >()("dume/workflows/workflow/RunContext") {}
 
@@ -602,6 +605,17 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       if (outcome === "gone") continue;
       // Another signal claimed this wait first: its wake, or the sweep, carries what it claimed.
       if (outcome === "claimed") return;
+      if (options.request !== undefined) {
+        const { sender } = early;
+        yield* run.recordDecision({
+          ...workflowDecision(
+            { runId: run.runId, token, request: WorkflowStore.jsonText(options.request) },
+            { outcome: "answered", answer: sent },
+          ),
+          actor: sender?.actor ?? { kind: "unknown" },
+          at: sender === undefined ? undefined : DateTime.makeUnsafe(sender.answeredAt),
+        });
+      }
       yield* DurableDeferred.succeed(wake, { token, value: woke });
       return;
     }
@@ -1125,6 +1139,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
         Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
       );
       const optional = yield* optionalStepServices;
+      const recordDecision = yield* DecisionLog.recorder;
       yield* Activity.make({
         name: "run/begin",
         execute: store
@@ -1218,6 +1233,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               if (link.current !== undefined) yield* link.current.placeLeft(runId, name);
             }),
             placesFreed: Effect.suspend(() => link.current?.placesFreed ?? Effect.void),
+            recordDecision,
           }),
         ),
       );

@@ -23,6 +23,7 @@ import {
   SquareArrowDownLeftIcon,
   SquareArrowOutUpRightIcon,
   TimerIcon,
+  TimerOffIcon,
   Trash2Icon,
 } from "lucide-react";
 
@@ -56,6 +57,7 @@ const ICONS: Record<string, LucideIcon> = {
   "square-arrow-down-left": SquareArrowDownLeftIcon,
   "square-arrow-out-up-right": SquareArrowOutUpRightIcon,
   timer: TimerIcon,
+  "timer-off": TimerOffIcon,
   trash: Trash2Icon,
 };
 
@@ -67,6 +69,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 ]);
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
+  "lift-run-limits": ["lift run limits", "working time limit"],
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
 };
 

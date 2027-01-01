@@ -9,6 +9,7 @@ import type { DenyListSettings } from "@dume/contracts/denyList";
 
 import { gitBranches } from "./gitBranches.ts";
 import { codexBlockMessage } from "./codexBlock.ts";
+import { CODEX_PLANNING_FILE, holdWhilePlanning } from "./codexPlanning.ts";
 import { checkDenyList, type DenyListAction } from "./matcher.ts";
 
 /** Codex gives a hook 30s and runs the tool when that passes, so deny well before. */
@@ -53,19 +54,17 @@ export function codexToolActions(input: unknown): DenyListAction[] {
   return [{ kind: "command", command, cwd }];
 }
 
-/** Why the call is denied, or undefined to stay silent. */
-async function judge(stdin: string, switchesFile: string): Promise<string | undefined> {
-  const facts = {
-    homeDir: NodeOS.homedir(),
-    stateDir: NodePath.dirname(switchesFile),
-    ...gitBranches,
-  };
+/** Why the call is denied or what Codex is told of it, or undefined to stay silent. */
+async function judge(stdin: string, switchesFile: string, workflows: string | undefined) {
+  const stateDir = NodePath.dirname(switchesFile);
+  const facts = { homeDir: NodeOS.homedir(), stateDir, workflows, ...gitBranches };
   const groups = readSwitches(switchesFile);
-  for (const action of codexToolActions(JSON.parse(stdin))) {
+  const input: unknown = JSON.parse(stdin);
+  for (const action of codexToolActions(input)) {
     const verdict = await checkDenyList(action, groups, facts);
-    if (!verdict.allowed) return codexBlockMessage(verdict, action);
+    if (!verdict.allowed) return { deny: codexBlockMessage(verdict, action) };
   }
-  return undefined;
+  return holdWhilePlanning(NodePath.join(stateDir, CODEX_PLANNING_FILE), input);
 }
 
 const FAILED = "Dum-E could not check this call against its deny list, so it was blocked.";
@@ -74,7 +73,10 @@ const FAILED = "Dum-E could not check this call against its deny list, so it was
  * Denies with exit code 2 and the reason on stderr, which Codex honours even when a shell profile
  * has written to stdout. Codex runs the tool after any other failure.
  */
-export async function runCodexDenyListHook(switchesFile: string): Promise<void> {
+export async function runCodexDenyListHook(
+  switchesFile: string,
+  workflows?: string,
+): Promise<void> {
   const deny = (reason: string) => {
     process.exitCode = 2;
     process.stderr.write(`${reason}\n`, () => process.exit(2));
@@ -85,8 +87,10 @@ export async function runCodexDenyListHook(switchesFile: string): Promise<void> 
     let stdin = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) stdin += chunk;
-    const reason = await judge(stdin, switchesFile);
-    if (reason !== undefined) deny(reason);
+    const answer = await judge(stdin, switchesFile, workflows);
+    if (answer === undefined) return;
+    if ("deny" in answer) deny(answer.deny);
+    else process.stdout.write(answer.output);
   } catch (cause) {
     deny(`${FAILED} ${cause instanceof Error ? cause.message : ""}`);
   } finally {

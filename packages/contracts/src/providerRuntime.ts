@@ -54,6 +54,16 @@ export const ThreadTokenUsageSnapshot = Schema.Struct({
 export type ThreadTokenUsageSnapshot = typeof ThreadTokenUsageSnapshot.Type;
 
 // Input includes cache reads/writes; output includes the optional reasoningTokens subset.
+/** What one model used in a turn. Input includes cached and written tokens, as in the totals. */
+export const ModelTokenUsage = Schema.Struct({
+  model: Schema.String,
+  inputTokens: NonNegativeInt,
+  cachedInputTokens: NonNegativeInt,
+  cacheCreationTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+});
+export type ModelTokenUsage = typeof ModelTokenUsage.Type;
+
 const TurnTokenUsageCommonFields = {
   usageScope: Schema.Literal("main_agent"),
   cachedInputTokens: Schema.optional(NonNegativeInt),
@@ -73,6 +83,9 @@ const TurnTokenUsageCommonFields = {
   claudeCost: Schema.optional(
     Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })),
   ),
+  // The same work by model, subagents included. Set only when the parts add up to the totals plus
+  // `otherUsage`, and only where that says more than the totals do.
+  byModel: Schema.optional(Schema.Array(ModelTokenUsage)),
 };
 export const TurnTokenUsage = Schema.Union([
   Schema.Struct({

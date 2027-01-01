@@ -29,6 +29,8 @@ export const TelegramSettings = Schema.Struct({
   allowedProjectIds: Schema.Array(ProjectId),
   /** Off, a permission request offers only Deny. */
   allowCommands: Schema.Boolean,
+  /** A morning report offers the night's screenshots. Absent from a server that cannot send them. */
+  screenshots: Schema.optionalKey(Schema.Boolean),
 });
 export type TelegramSettings = typeof TelegramSettings.Type;
 
@@ -37,6 +39,7 @@ export const TelegramSettingsInput = Schema.Struct({
   quietHours: Schema.optionalKey(TelegramQuietHours),
   allowedProjectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   allowCommands: Schema.optionalKey(Schema.Boolean),
+  screenshots: Schema.optionalKey(Schema.Boolean),
 });
 export type TelegramSettingsInput = typeof TelegramSettingsInput.Type;
 

@@ -89,6 +89,20 @@ it.effect("reports what stopped unless the stop could not be saved at all", () =
   }).pipe(Effect.scoped),
 );
 
+it.effect("hands what came with a stop on to be saved with it", () =>
+  Effect.gen(function* () {
+    let saved = 0;
+    const { service } = yield* makeService({
+      stop: (_from, alongside = Effect.void) => alongside.pipe(Effect.orDie, Effect.as(stop)),
+    });
+    yield* service.stop(
+      "Telegram",
+      Effect.sync(() => (saved += 1)),
+    );
+    assert.equal(saved, 1);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("sweeps nothing at startup while the saved stop cannot be read", () =>
   Effect.gen(function* () {
     const unreadable = yield* makeService({
