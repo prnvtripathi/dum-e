@@ -1,4 +1,6 @@
 // The saved connection, what was sent under it, and the settings. Disconnect keeps the settings.
+import { ModelSelection } from "@dume/contracts/modelSelection";
+import type { RuntimeMode } from "@dume/contracts/providerPolicy";
 import { TelegramSettings } from "@dume/contracts/telegram";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -19,6 +21,20 @@ export interface TelegramConnectionRow {
   readonly paused: "conflict" | "unauthorized" | null;
   readonly lastPollAt: string;
 }
+
+export interface TelegramStartRow {
+  readonly startId: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly prompt: string;
+  readonly runtimeMode: RuntimeMode;
+  readonly modelSelection: ModelSelection;
+  readonly createdAt: string;
+}
+
+const ModelJson = Schema.fromJsonString(ModelSelection);
+const decodeModel = Schema.decodeUnknownEffect(ModelJson);
+const encodeModel = Schema.encodeEffect(ModelJson);
 
 const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   alertLevel: "balanced",
@@ -55,6 +71,46 @@ export const makeStore = Effect.gen(function* () {
     FROM telegram_alerts WHERE ${condition}
     ORDER BY created_at DESC LIMIT 100
   `;
+
+  const startsWhere = (condition: Statement.Fragment) =>
+    sql<Omit<TelegramStartRow, "modelSelection"> & { readonly modelJson: string }>`
+      SELECT start_id AS "startId", thread_id AS "threadId", project_id AS "projectId", prompt,
+        runtime_mode AS "runtimeMode", model_json AS "modelJson", created_at AS "createdAt"
+      FROM telegram_starts WHERE ${condition}
+      ORDER BY created_at LIMIT 100
+    `.pipe(
+      Effect.flatMap(
+        Effect.forEach(({ modelJson, ...row }) =>
+          decodeModel(modelJson).pipe(
+            Effect.map((modelSelection): TelegramStartRow => ({ ...row, modelSelection })),
+            Effect.orDie,
+          ),
+        ),
+      ),
+    );
+
+  const addStart = Effect.fn("TelegramStore.addStart")(function* (
+    input: Omit<TelegramStartRow, "createdAt"> & {
+      readonly now: string;
+      readonly unconfirmedBefore: string;
+      readonly startedBefore: string;
+    },
+  ) {
+    yield* sql`
+          DELETE FROM telegram_starts
+          WHERE (started_at IS NULL AND created_at < ${input.unconfirmedBefore})
+            OR started_at < ${input.startedBefore}
+        `;
+    yield* sql`
+          INSERT INTO telegram_starts
+            (start_id, thread_id, project_id, prompt, runtime_mode, model_json, created_at)
+          VALUES (
+            ${input.startId}, ${input.threadId}, ${input.projectId}, ${input.prompt},
+            ${input.runtimeMode}, ${yield* encodeModel(input.modelSelection).pipe(Effect.orDie)},
+            ${input.now}
+          )
+        `;
+  });
 
   return {
     read,
@@ -159,6 +215,36 @@ export const makeStore = Effect.gen(function* () {
         Effect.andThen(sql`DELETE FROM telegram_buttons WHERE alert_key = ${key}`),
       ),
     closeAlert: (key: string) => sql`UPDATE telegram_alerts SET open = 0 WHERE alert_key = ${key}`,
+    addStart,
+    start: (startId: string) =>
+      startsWhere(sql`start_id = ${startId}`).pipe(Effect.map(([row]) => row)),
+    /** Marks a start as begun. The first time counts. */
+    claimStart: (startId: string, now: string) =>
+      sql`
+        UPDATE telegram_starts SET started_at = ${now}
+        WHERE start_id = ${startId} AND started_at IS NULL
+      `,
+    releaseStart: (startId: string) =>
+      sql`UPDATE telegram_starts SET started_at = NULL WHERE start_id = ${startId}`,
+    /** True when there was one that had not begun. */
+    cancelStart: (startId: string) =>
+      sql`
+        DELETE FROM telegram_starts
+        WHERE start_id = ${startId} AND started_at IS NULL RETURNING start_id
+      `.pipe(Effect.map((rows) => rows.length > 0)),
+    startsSince: (since: string, excluding: string) =>
+      sql<{ count: number }>`
+        SELECT COUNT(*) AS "count" FROM telegram_starts
+        WHERE started_at >= ${since} AND start_id <> ${excluding}
+      `.pipe(Effect.map(([row]) => row?.count ?? 0)),
+    /** Started, and its end not told yet. */
+    untoldStarts: startsWhere(sql`started_at IS NOT NULL AND told = 0`),
+    startUntold: (threadId: string) =>
+      startsWhere(sql`thread_id = ${threadId} AND started_at IS NOT NULL AND told = 0`).pipe(
+        Effect.map((rows) => rows.length > 0),
+      ),
+    toldStart: (startId: string) =>
+      sql`UPDATE telegram_starts SET told = 1 WHERE start_id = ${startId}`,
   };
 });
 
@@ -173,6 +259,7 @@ export const forgetConnection = Effect.gen(function* () {
     sql`DELETE FROM telegram_connection`.pipe(
       Effect.andThen(sql`DELETE FROM telegram_buttons`),
       Effect.andThen(sql`DELETE FROM telegram_alerts`),
+      Effect.andThen(sql`DELETE FROM telegram_starts`),
     ),
   );
   yield* secrets.remove(TELEGRAM_TOKEN_SECRET);

@@ -95,7 +95,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
       <SettingsSection
         id="telegram"
         title={gt`Telegram`}
-        description={gt`Use your own bot from your phone: /status, /stop, alerts and answers. Telegram can read bot chats. Nothing names a project you have not allowed. Only common key shapes are removed from text before it leaves, so a plain password or a line of code can get through.`}
+        description={gt`Use your own bot from your phone: /status, /stop, alerts, answers and new tasks. Telegram can read bot chats. Nothing names a project you have not allowed. Only common key shapes are removed from text before it leaves, so a plain password or a line of code can get through.`}
       >
         {state === null ? (
           <p className="px-4 py-3 text-sm text-muted-foreground">
@@ -179,7 +179,7 @@ function Alerts(props: {
     <SettingsSection id="telegram-alerts" title={gt`Alerts`}>
       <SettingsRow
         title={gt`Projects allowed`}
-        description={gt`Alerts, answers and names in /status are for these projects only. Alerts pause while you are using Dum-E.`}
+        description={gt`Alerts, answers, new tasks and names in /status are for these projects only. Alerts pause while you are using Dum-E.`}
       >
         <div className="flex flex-col gap-2 pt-2 pb-3">
           {projects.length === 0 ? (
@@ -208,7 +208,7 @@ function Alerts(props: {
       </SettingsRow>
       <SettingsRow
         title={gt`Allow commands from Telegram`}
-        description={gt`Off, a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
+        description={gt`Off, no task can be started and a permission request offers only Deny. Anyone holding your unlocked phone can press these buttons.`}
         control={
           <Switch
             aria-label={gt`Allow commands from Telegram`}
@@ -220,7 +220,7 @@ function Alerts(props: {
       />
       <SettingsRow
         title={gt`Alert level`}
-        description={gt`Questions and a night that stops early are always told. Balanced adds a silent morning report. Everything also tells when a turn ends and when quota runs low.`}
+        description={gt`Questions and a night that stops early are always told. Balanced adds a silent morning report. Everything also tells when a turn ends and when quota runs low. Balanced and Everything tell when a task you started from Telegram finishes.`}
         control={
           <Select
             value={settings.alertLevel}

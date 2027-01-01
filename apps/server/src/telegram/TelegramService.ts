@@ -33,6 +33,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import type * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as TelegramAlerts from "./TelegramAlerts.ts";
 import * as TelegramApi from "./TelegramApi.ts";
+import * as TelegramStarts from "./TelegramStarts.ts";
 import * as TelegramStore from "./TelegramStore.ts";
 import { TelegramWorld } from "./TelegramWorld.ts";
 
@@ -50,6 +51,11 @@ const SEND_ATTEMPTS = 3;
 const LOOK_EVERY = Duration.seconds(30);
 // Lets alerts that arrive together leave as one message.
 const GATHER = Duration.seconds(3);
+// A send Telegram refuses for good is tried again after this, doubling up to the longest.
+const REFUSED_WAIT = Duration.toMillis(Duration.minutes(1));
+const REFUSED_LONGEST = Duration.toMillis(Duration.hours(1));
+const HELP =
+  "Send /status to see what is running, /stop to stop everything, or a task as “project: what to do”.";
 // A made-up token from BotFather's shape. It goes into a request path, so nothing else passes.
 const TOKEN_SHAPE = /^\d{3,20}:[A-Za-z0-9_-]{20,128}$/;
 
@@ -72,6 +78,9 @@ const decodeAction = Schema.decodeUnknownOption(Action);
 
 const Answer = Schema.Literals(["accept", "decline", "option", "send-reply"]);
 const decodeAnswer = Schema.decodeUnknownOption(Answer);
+
+const Start = Schema.Literals(["start", "cancel"]);
+const decodeStart = Schema.decodeUnknownOption(Start);
 
 const CONFIRM: Record<typeof Answer.Type, string> = {
   accept: "Allow once",
@@ -205,6 +214,8 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   const looking = yield* Semaphore.make(1);
   let pairing: Pairing | null = null;
   let recentActions: Array<number> = [];
+  /** Set while Telegram refuses sends for good: the bot is blocked, or the chat is gone. */
+  let refused: { readonly wait: number; readonly until: number } | null = null;
 
   const randomId = random.randomBytes(16).pipe(
     Effect.map((bytes) => Buffer.from(bytes).toString("base64url")),
@@ -288,6 +299,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         );
         yield* Effect.sleep(sendInterval);
         if (Result.isSuccess(sent)) {
+          refused = null;
           const messageId = sent.success?.message_id;
           if (messageId !== undefined) {
             yield* Effect.forEach(keys, (key) => store.alertSent(key, messageId), {
@@ -298,7 +310,18 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         }
         const wait = sent.failure.retryAfterSeconds;
         if (wait === null || attempt === SEND_ATTEMPTS) {
-          yield* Effect.logWarning(sent.failure.message);
+          const { code } = sent.failure;
+          if (outgoing.editMessageId === undefined && (code === 400 || code === 403)) {
+            const now = yield* nowMs;
+            // Said once, however long it lasts.
+            if (refused === null) yield* Effect.logWarning(sent.failure.message);
+            if (refused === null || refused.until <= now) {
+              const next = Math.min((refused?.wait ?? REFUSED_WAIT / 2) * 2, REFUSED_LONGEST);
+              refused = { wait: next, until: now + next };
+            }
+          } else {
+            yield* Effect.logWarning(sent.failure.message);
+          }
           // With no answer in time it may have arrived, and an alert is sent once.
           if (!sent.failure.timedOut) yield* unsent;
           return;
@@ -352,6 +375,12 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       ),
     );
 
+  const starts = TelegramStarts.make(world, store);
+  const startButtons = (startId: string) => [
+    { text: "Start now", action: "start", value: startId },
+    { text: "Cancel", action: "cancel", value: startId },
+  ];
+
   const alerts = TelegramAlerts.make(world, store, {
     deliver: (message, alertKeys) =>
       toPaired((connectionId, chatId) =>
@@ -380,6 +409,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
 
   const lookNow = looking.withPermit(
     Effect.gen(function* () {
+      if (refused !== null && refused.until > (yield* nowMs)) return;
       if (yield* isListening) yield* alerts.look;
     }).pipe(
       Effect.catchCause((cause) =>
@@ -430,11 +460,11 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   });
 
   /** Runs what Telegram asked for, once the server takes commands and if still paired. */
-  const runChecked = <E>(
-    effect: Effect.Effect<string, E>,
+  const runChecked = <A, E>(
+    effect: Effect.Effect<A, E>,
     connectionId: string,
     userId: number,
-    failed: string,
+    failed: A,
   ) =>
     actions
       .whenReady(
@@ -477,6 +507,27 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       "That did not go through. Check the app.",
     );
 
+  /** `project: what to do`. Only shows what would start. */
+  const runPropose = Effect.fnUntraced(function* (
+    input: { readonly name: string; readonly prompt: string; readonly old: boolean },
+    connectionId: string,
+    userId: number,
+  ) {
+    const startId = yield* randomId;
+    const proposed = yield* runChecked<{ text: string; startId?: string }, unknown>(
+      starts.propose({ startId, ...input }),
+      connectionId,
+      userId,
+      { text: "That did not go through. Check the app." },
+    );
+    if (Option.isNone(proposed)) return;
+    const buttons =
+      proposed.value.startId === undefined
+        ? undefined
+        : yield* addButtons(startButtons(proposed.value.startId), undefined);
+    yield* send({ connectionId, chatId: userId, text: proposed.value.text, buttons });
+  });
+
   /** An old request acts only after a tap on a new button. */
   const askFirst = Effect.fnUntraced(function* (
     action: Action,
@@ -518,6 +569,42 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     yield* send({ connectionId, chatId: userId, text: question, buttons });
   });
 
+  const handleStartTap = Effect.fnUntraced(function* (
+    tap: {
+      readonly action: typeof Start.Type;
+      readonly startId: string;
+      readonly groupId: string;
+      readonly stale: boolean;
+    },
+    connectionId: string,
+    userId: number,
+    answer: (text: string) => Effect.Effect<void>,
+  ) {
+    if (!(yield* allowed)) return yield* answer("Too many requests. Wait a minute.");
+    if (tap.action === "start" && tap.stale) {
+      yield* store.endButtons(tap.groupId);
+      const buttons = yield* addButtons(startButtons(tap.startId), undefined);
+      const text = "That tap is old. Tap again to start the task above.";
+      yield* send({ connectionId, chatId: userId, text, buttons });
+      return yield* answer("That tap is old. Tap again.");
+    }
+    const result = yield* runChecked(
+      // Not during a look, which would take a thread not made yet for a deleted one.
+      looking.withPermit(
+        tap.action === "start" ? starts.confirm(tap.startId) : starts.cancel(tap.startId),
+      ),
+      connectionId,
+      userId,
+      { text: "That did not go through. Check the app.", started: false, done: false },
+    );
+    if (Option.isNone(result)) return;
+    const { text, started, done } = result.value;
+    yield* send({ connectionId, chatId: userId, text });
+    yield* answer(started ? "Started" : "Nothing started");
+    // Only after the action: a crash before this finds the button still there.
+    if (done) yield* store.endButtons(tap.groupId);
+  });
+
   const handleCallback = Effect.fnUntraced(function* (
     query: typeof CallbackQuery.Type,
     row: TelegramStore.TelegramConnectionRow,
@@ -534,8 +621,18 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     }
     const answer = (text: string) =>
       api.answerCallbackQuery(token, { id: query.id, text }).pipe(Effect.ignore);
+    refused = null;
     const button =
       query.data === undefined ? undefined : yield* store.button(query.data, yield* nowIso);
+    const start = Option.getOrUndefined(decodeStart(button?.action));
+    if (button !== undefined && start !== undefined && button.value !== null) {
+      return yield* handleStartTap(
+        { action: start, startId: button.value, groupId: button.groupId, stale },
+        row.connectionId,
+        row.userId,
+        answer,
+      );
+    }
     const action = Option.getOrUndefined(decodeAction(button?.action));
     const reply = Option.getOrUndefined(decodeAnswer(button?.action));
     if (button !== undefined && reply !== undefined && button.alertKey !== null) {
@@ -616,6 +713,8 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     if (!isPrivateSender(message.from, message.chat)) return;
     if (row.userId === null) return yield* handlePairing(message, row.connectionId);
     if (message.from.id !== row.userId) return;
+    // They write, so the bot is not blocked now.
+    refused = null;
     const command = /^\/(stop|status)(?:@\w+)?$/.exec(message.text?.trim() ?? "")?.[1];
     const action = Option.getOrUndefined(decodeAction(command));
     if (action !== "stop" && !(yield* allowed)) return;
@@ -647,11 +746,11 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
       return;
     }
     if (action === undefined) {
-      return yield* send({
-        connectionId: row.connectionId,
-        chatId: row.userId,
-        text: "Send /status to see what is running, or /stop to stop everything.",
-      });
+      const start = TelegramStarts.parseStart(message.text ?? "");
+      if (start !== undefined) {
+        return yield* runPropose({ ...start, old }, row.connectionId, row.userId);
+      }
+      return yield* send({ connectionId: row.connectionId, chatId: row.userId, text: HELP });
     }
     if (old) {
       return yield* askFirst(action, row.connectionId, row.userId);
@@ -880,7 +979,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
         yield* send({
           connectionId: row.connectionId,
           chatId: candidate.userId,
-          text: "Paired with Dum-E. Send /status to see what is running, or /stop to stop everything.",
+          text: `Paired with Dum-E. ${HELP}`,
         });
         yield* refreshWatch;
         return yield* publish;

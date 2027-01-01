@@ -1,32 +1,63 @@
 // What alerts read of the server, and the one thing they can do to it: answer a request.
-import { CommandId, RuntimeRequestId, ThreadId } from "@dume/contracts/baseSchemas";
+import {
+  CommandId,
+  GitRefName,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@dume/contracts/baseSchemas";
 import type { MilestoneEvent } from "@dume/contracts/milestones";
+import type { ModelSelection } from "@dume/contracts/modelSelection";
+import { isRuntimeModeAbove, type RuntimeMode } from "@dume/contracts/providerPolicy";
 import { TelegramError } from "@dume/contracts/telegram";
 import type { NightReport } from "@dume/contracts/workflow";
+import * as IdAllocator from "@dume/provider-core/server/IdAllocator";
+import { replaceHiddenModel } from "@dume/shared/listedModels";
+import { resolveProjectSettings } from "@dume/shared/projectSettings";
+import { resolveNewThreadModelSelection } from "@dume/shared/usageLimits";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as RunGate from "../orchestration-v2/RunGate.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectNotes from "../project/ProjectNotes.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as NightReportReader from "../workflows/NightReport.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { type AlertRequest, wholeCommand } from "./alertContent.ts";
+import { type AlertRequest, oneLine, wholeCommand } from "./alertContent.ts";
+import { startMode } from "./TelegramStarts.ts";
 
 export interface AlertProject {
   readonly id: string;
   readonly title: string;
   readonly root: string;
+}
+
+/** What a task in a project would run with. */
+export interface StartPlan {
+  readonly modelSelection: ModelSelection;
+  readonly agent: string;
+  readonly model: string;
+  readonly mode: RuntimeMode;
+  /** The project has no repository to make a worktree from. */
+  readonly inFolder: boolean;
 }
 
 export class TelegramWorld extends Context.Service<
@@ -67,6 +98,26 @@ export class TelegramWorld extends Context.Service<
     /** Someone is looking at a client of this server and using it. */
     readonly clientInUse: Effect.Effect<boolean>;
     readonly milestones: Effect.Effect<Stream.Stream<MilestoneEvent>, never, Scope.Scope>;
+    /** Undefined when the project is gone or has no agent to run. */
+    readonly plan: (
+      projectId: string,
+      modelSelection?: ModelSelection,
+    ) => Effect.Effect<StartPlan | undefined>;
+    readonly stopped: Effect.Effect<boolean>;
+    readonly newThreadId: (projectId: string) => Effect.Effect<string>;
+    /** The app's own launch. A repeat with the same command id starts nothing more. */
+    readonly startTask: (input: {
+      readonly commandId: string;
+      readonly threadId: string;
+      readonly projectId: string;
+      readonly prompt: string;
+      readonly modelSelection: ModelSelection;
+      readonly runtimeMode: RuntimeMode;
+    }) => Effect.Effect<void, TelegramError>;
+    /** How the thread's last turn ended. Undefined while it has not. */
+    readonly outcome: (
+      threadId: string,
+    ) => Effect.Effect<"completed" | "failed" | "ended" | undefined>;
   }
 >()("dume/telegram/TelegramWorld") {}
 
@@ -93,6 +144,13 @@ export const layer = Layer.effect(
     const vcsProcess = yield* VcsProcess.VcsProcess;
     const runGate = yield* RunGate.RunGate;
     const projectNotes = yield* ProjectNotes.ProjectNotes;
+    const projectService = yield* ProjectService.ProjectService;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const launches = yield* ThreadLaunchService.ThreadLaunchService;
+    const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const ids = yield* IdAllocator.IdAllocatorV2;
+    const decisions = yield* DecisionLog.DecisionLog;
 
     const projects = sql<AlertProject>`
       SELECT project_id AS "id", title, workspace_root AS "root"
@@ -218,7 +276,175 @@ export const layer = Layer.effect(
         ),
       );
 
+    const findProject = (projectId: string) =>
+      projectService
+        .getById(ProjectId.make(projectId))
+        .pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
+
+    const settingsFor = (
+      projectId: string,
+      project: Parameters<typeof resolveProjectSettings>[2],
+    ) =>
+      serverSettings.getSettings.pipe(
+        Effect.map(
+          (settings) =>
+            resolveProjectSettings(settings, ProjectId.make(projectId), project).settings,
+        ),
+        Effect.orDie,
+      );
+
+    const plan = Effect.fn("TelegramWorld.plan")(function* (
+      projectId: string,
+      chosen?: ModelSelection,
+    ) {
+      const project = yield* findProject(projectId);
+      if (project === undefined) return undefined;
+      const settings = yield* settingsFor(projectId, project);
+      const all = yield* providers.getProviders;
+      const models = { settings, providers: all };
+      const id = ProjectId.make(projectId);
+      const modelSelection =
+        chosen ??
+        resolveNewThreadModelSelection({
+          defaultSelection: replaceHiddenModel(models, id, settings.defaultModelSelection),
+          fallbackSelection: replaceHiddenModel(models, id, settings.fallbackModelSelection),
+          ...models,
+          projectId: id,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).selection;
+      const provider = all.find(
+        (candidate) => candidate.instanceId === modelSelection?.instanceId && candidate.enabled,
+      );
+      if (modelSelection === null || provider === undefined) return undefined;
+      const limited = yield* providers.runtimeModeLimits({
+        instanceId: provider.instanceId,
+        scanCwd: yield* projectService.workspaceScanDirectory(project.workspaceRoot),
+      });
+      const ceiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+      const supported = provider.supportedRuntimeModes ?? [];
+      const start: StartPlan = {
+        modelSelection,
+        agent: provider.displayName ?? provider.driver,
+        model:
+          provider.models.find((candidate) => candidate.slug === modelSelection.model)?.name ??
+          modelSelection.model,
+        mode: startMode(
+          settings.defaultRuntimeMode,
+          (mode) =>
+            (supported.length === 0 || supported.includes(mode)) &&
+            !limited.some((limit) => limit.mode === mode) &&
+            (ceiling === undefined || !isRuntimeModeAbove(mode, ceiling)),
+        ),
+        inFolder:
+          (yield* managedFolders.isScratchProject(id)) || (yield* launches.isNonGitProject(id)),
+      };
+      return start;
+    });
+
+    const startTask = Effect.fn("TelegramWorld.startTask")(function* (
+      input: Parameters<TelegramWorld["Service"]["startTask"]>[0],
+    ) {
+      const projectId = ProjectId.make(input.projectId);
+      const threadId = ThreadId.make(input.threadId);
+      const commandId = CommandId.make(input.commandId);
+      const project = yield* findProject(input.projectId);
+      if (project === undefined) {
+        return yield* new TelegramError({ message: "That project is gone." });
+      }
+      const existed = (yield* thread(input.threadId)) !== undefined;
+      const { newWorktreesStartFromOrigin } = yield* settingsFor(input.projectId, project);
+      const cwd = project.workspaceRoot;
+      // The remote's default branch, as an agent's launch takes it, else what is checked out.
+      const remoteDefault = yield* git.resolvePrimaryRemoteName(cwd).pipe(
+        Effect.flatMap((remote) =>
+          git
+            .resolveDefaultBranchName(cwd, remote)
+            .pipe(Effect.map((branch) => (branch === null ? null : `${remote}/${branch}`))),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+      yield* Effect.gen(function* () {
+        const workspaceStrategy = (yield* managedFolders.isScratchProject(projectId))
+          ? ({ type: "root" } as const)
+          : yield* launches.resolveClientWorkspaceStrategy({
+              projectId,
+              commandId,
+              threadId,
+              workspaceStrategy: {
+                type: "worktree",
+                baseRef: GitRefName.make(remoteDefault ?? "HEAD"),
+                startFromOrigin: newWorktreesStartFromOrigin,
+              },
+            });
+        if (workspaceStrategy.type === "worktree") {
+          yield* launches.checkWorktreeBase({ projectId, commandId, workspaceStrategy });
+        }
+        yield* launches.launch({
+          commandId,
+          threadId,
+          projectId,
+          title: oneLine(input.prompt),
+          generateTitle: true,
+          modelSelection: input.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: "default",
+          workspaceStrategy,
+          initialMessage: { text: input.prompt, attachments: [] },
+          createdBy: "user",
+          creationSource: "server",
+        });
+      }).pipe(
+        // A refusal says why; anything else may hold paths or command output.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Could not start a task from Telegram", cause).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new TelegramError({
+                      message:
+                        RunGate.findRunRefusal(Cause.squash(cause))?.detail ??
+                        "Could not start the task. Check the app.",
+                    }),
+                  ),
+                ),
+              ),
+        ),
+      );
+      if (!existed) {
+        yield* decisions.record({
+          kind: "approval",
+          outcome: "allowed_once",
+          action: `Start a task: ${oneLine(input.prompt, 200)}`,
+          projectId,
+          threadId,
+        });
+      }
+    });
+
+    const outcome = Effect.fn("TelegramWorld.outcome")(function* (threadId: string) {
+      if ((yield* thread(threadId)) === undefined) return "ended" as const;
+      const [run] = yield* sql<{ status: string }>`
+        SELECT status FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} ORDER BY ordinal DESC LIMIT 1
+      `.pipe(Effect.orDie);
+      if (run === undefined) return undefined;
+      if (run.status === "completed" || run.status === "failed") return run.status;
+      return ACTIVE.includes(run.status) || run.status === "queued"
+        ? undefined
+        : ("ended" as const);
+    });
+
+    const newThreadId = Effect.fn("TelegramWorld.newThreadId")((projectId: string) =>
+      ids.allocate.thread({ projectId: ProjectId.make(projectId) }).pipe(Effect.orDie),
+    );
+
     return TelegramWorld.of({
+      plan,
+      stopped: Effect.map(runGate.current, (stop) => stop !== null),
+      newThreadId,
+      startTask,
+      outcome,
       projects,
       thread,
       openRequests,
