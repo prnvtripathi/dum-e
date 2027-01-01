@@ -36,7 +36,7 @@ const decodePayload = Schema.decodeUnknownOption(Payload);
 const encodePayload = Schema.encodeSync(Payload);
 
 export const THREAD_LABELS = {
-  "thread-stop": "Stop",
+  "thread-stop": "Stop the agent",
   "thread-resume": "Resume",
   "thread-pr": "Open pull request",
   "thread-open": "Open",
@@ -109,7 +109,8 @@ export const make = (
     if (state === undefined || !(yield* store.settings).allowCommands) return [];
     const offered: Array<ThreadButton> = [];
     if (state.running) offered.push(threadButton("thread-stop", { threadId }));
-    if (state.fullAccess) return offered;
+    // Beside an open request, anything else reads as an answer to it.
+    if (state.fullAccess || state.waiting) return offered;
     if (state.paused) offered.push(threadButton("thread-resume", { threadId }));
     if (yield* threads.hasChanges(threadId)) {
       offered.push(threadButton("thread-pr", { threadId }));
