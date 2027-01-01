@@ -1517,6 +1517,40 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("the morning report carries proof, times and usage readings, and drops broken ones", () =>
+  Effect.gen(function* () {
+    const proof = {
+      threadId: "t1",
+      files: [{ kind: "screenshot", path: "/a.png" }, { kind: "video" }],
+    };
+    const report = (yield* reportOn(
+      {
+        result: {
+          tasks: [
+            { task: 1, status: "combined", proof, time: { from: 5, to: 9 } },
+            { task: 2, status: "parked", proof: { threadId: "t2" }, time: { from: 9, to: 5 } },
+          ],
+        },
+      },
+      [
+        { name: "b", startedAt: "2", result: { task: 2, now: 20, account: "codex", session: 44 } },
+        { name: "a", startedAt: "1", result: { task: 1, now: 10, account: "codex", session: 31 } },
+      ],
+    ))!;
+    assert.deepStrictEqual(report.ready[0]!.proof, {
+      threadId: "t1",
+      files: [{ kind: "screenshot", path: "/a.png" }],
+    });
+    assert.deepStrictEqual(report.ready[0]!.time, { from: 5, to: 9 });
+    assert.equal(report.failed[0]!.proof, undefined);
+    assert.equal(report.failed[0]!.time, undefined);
+    assert.deepStrictEqual(
+      report.usage!.map((reading) => reading.percent),
+      [31, 44],
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("the morning report shows what the night added, and only what can be read", () =>
   Effect.gen(function* () {
     const size = (added: number) => ({ files: 1, added, removed: 0 });

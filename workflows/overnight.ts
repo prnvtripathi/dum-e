@@ -228,6 +228,8 @@ const Outcome = Schema.Struct({
     }),
   ),
   proof: Schema.optional(Proof),
+  /** When the task's first turn began and its last one ended, in epoch milliseconds. */
+  time: Schema.optional(Schema.Struct({ from: Schema.Number, to: Schema.Number })),
   /** Why there is no pull request, or why CI was left failing. */
   prNote: Schema.optional(Schema.String),
   /** What the task's own branch changes, not the merge. */
@@ -717,6 +719,9 @@ const roomFor = Effect.fnUntraced(function* (
           ok: Schema.Boolean,
           reason: Schema.optional(Schema.String),
           resetsAt: Schema.optional(Schema.String),
+          /** How full the account's 5-hour window was, which the report draws. */
+          account: Schema.optionalKey(Schema.String),
+          session: Schema.optionalKey(Schema.Number),
           /** The builder's uncommitted files before a review. */
           dirt: Schema.optional(Schema.String),
         }),
@@ -726,7 +731,10 @@ const roomFor = Effect.fnUntraced(function* (
         if (!room.ok) {
           return { task, now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
         }
-        if (and === undefined) return { task, now: Date.now(), ok: true };
+        const window = room.windows.find((each) => each.kind === "session");
+        const used =
+          window === undefined ? {} : { account: who.instanceId, session: window.usedPercent };
+        if (and === undefined) return { task, now: Date.now(), ok: true, ...used };
         // A reviewer has had no turn here yet when Codex cannot say what it enforces.
         const allowed = yield* agentCheck(night, who, night.project);
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
@@ -735,7 +743,7 @@ const roomFor = Effect.fnUntraced(function* (
         // Unreadable files park this task: failing the step would pause the whole night.
         return yield* and.pipe(
           Effect.match({
-            onSuccess: (dirt) => ({ task, now: Date.now(), ok: true, dirt }),
+            onSuccess: (dirt) => ({ task, now: Date.now(), ok: true, dirt, ...used }),
             onFailure: (error) => ({
               task,
               now: Date.now(),
@@ -1158,8 +1166,14 @@ const runTask = Effect.fnUntraced(function* (
   /** The threads this task's turns ran in, builder first. */
   const threads = new Set<string>();
 
-  const kept = () =>
-    thread === undefined ? about : { ...about, branch, threadId: thread.threadId, rounds };
+  let began: number | undefined;
+  let ended = 0;
+  const time = () => (began === undefined ? {} : { time: { from: began, to: ended } });
+  const kept = () => ({
+    ...about,
+    ...time(),
+    ...(thread === undefined ? {} : { branch, threadId: thread.threadId, rounds }),
+  });
   /** Whether the remote could be read at the last look. */
   let read = true;
   let moved: string | undefined;
@@ -1231,6 +1245,8 @@ const runTask = Effect.fnUntraced(function* (
       Effect.sync(() => Date.now()),
     );
     spent += Math.max(0, turned - building.now!);
+    began ??= building.now!;
+    ended = turned;
     ({ moved, read } = yield* look(night, `main-${suffix}`, found));
     if (moved !== undefined) return stopped();
     if (built.outcome === "failed") return parked(cut(built.reason, 2_000));
@@ -1328,6 +1344,7 @@ const runTask = Effect.fnUntraced(function* (
     );
     if (judged.outcome === "failed") return parked(judged.reason);
     spent += Math.max(0, judged.value.now - reviewing.now!);
+    ended = judged.value.now;
     ({ moved, read } = yield* look(night, `main-review-${turn}`, found));
     if (moved !== undefined) return stopped();
     if (judged.value.reason !== undefined) return parked(judged.value.reason);
@@ -1390,6 +1407,7 @@ const runTask = Effect.fnUntraced(function* (
         );
         if (captured.outcome === "failed") return parked(`No proof. ${captured.reason}`);
         spent += Math.max(0, captured.value.now - proving.now!);
+        ended = captured.value.now;
         proof = captured.value.proof;
         if (proof === undefined) return parked(`No proof. ${captured.value.reason}`);
         // The reviewer says whether it shows the task done, in the thread that read the change.
@@ -1440,6 +1458,7 @@ const runTask = Effect.fnUntraced(function* (
         );
         if (ruled.outcome === "failed") return parked(ruled.reason);
         spent += Math.max(0, ruled.value.now - looking.now!);
+        ended = ruled.value.now;
         ({ moved, read } = yield* look(night, `main-proof-${turn}`, found));
         if (moved !== undefined) return stopped();
         if (ruled.value.reason !== undefined) {
@@ -1647,6 +1666,11 @@ export default workflow(
       }
       work.state = done.state;
       work.over = done.over;
+      // A fix that CI asked for is more of the same task.
+      const first = work.landed?.time?.from;
+      if (first !== undefined && "time" in outcome && outcome.time !== undefined) {
+        outcome = { ...outcome, time: { from: first, to: outcome.time.to } };
+      }
       if (outcome.status !== "reviewed") {
         work.parked = outcome;
         return false;

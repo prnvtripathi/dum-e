@@ -174,7 +174,13 @@ export const replyAnswer = (text: string) => `From Telegram: ${shorten(text, ANS
 const taskLines = (label: string, tasks: NightReport["ready"]) =>
   tasks.length === 0
     ? []
-    : [`${label}: ${tasks.length}`, ...tasks.map((task) => `- ${oneLine(task.title) || "A task"}`)];
+    : [
+        `${label}: ${tasks.length}`,
+        ...tasks.flatMap((task) => [
+          `- ${oneLine(task.title) || "A task"}`,
+          ...(task.pullRequest === undefined ? [] : [`  ${oneLine(task.pullRequest.url, 200)}`]),
+        ]),
+      ];
 
 export const renderMorning = (
   report: NightReport,

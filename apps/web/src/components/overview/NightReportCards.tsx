@@ -13,6 +13,7 @@ import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ReportDialog, StartDialog } from "./NightReportDetail";
 
 const LINK =
   "rounded-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -76,13 +77,21 @@ function NightReportQuery({
   ) {
     return null;
   }
-  return <NightCard environmentId={environmentId} night={night} machine={machine} />;
+  return (
+    <NightCard
+      environmentId={environmentId}
+      night={night}
+      machine={machine}
+      onAnswered={query.refresh}
+    />
+  );
 }
 
 function NightCard(props: {
   environmentId: EnvironmentId;
   night: NightReport;
   machine: string | undefined;
+  onAnswered: () => void;
 }) {
   const gt = useGT();
   const { night, environmentId } = props;
@@ -148,6 +157,18 @@ function NightCard(props: {
       <Group title={gt`Status unknown`} count={night.unknown.length}>
         {rows(night.unknown)}
       </Group>
+      {night.start ? (
+        <StartDialog
+          environmentId={environmentId}
+          runId={night.runId}
+          start={night.start}
+          onAnswered={props.onAnswered}
+        />
+      ) : null}
+      {night.ready.length + night.failed.length + night.didNotRun.length > 0 ||
+      night.needsDecision.some((decision) => decision.task !== undefined) ? (
+        <ReportDialog environmentId={environmentId} night={night} />
+      ) : null}
     </section>
   );
 }
