@@ -68,7 +68,9 @@ const reasonFor = (code: number): string =>
       ? "another program uses this bot"
       : code === 429
         ? "too many requests"
-        : "Telegram refused the request";
+        : code === 403
+          ? "the bot is blocked there. Open its chat and press Start"
+          : "Telegram refused the request";
 
 const Reply = Schema.Struct({
   ok: Schema.Boolean,

@@ -149,6 +149,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   runStop: Schema.optionalKey(Schema.Boolean),
   /** Serves Telegram remote control and its settings. */
   telegram: Schema.optionalKey(Schema.Boolean),
+  /** Serves `telegram.sendTest`. */
+  telegramTest: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeDenyListStatus`. */
   denyListStatus: Schema.optionalKey(Schema.Boolean),
   otlpEndpointCheck: Schema.optionalKey(Schema.Boolean),

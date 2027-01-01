@@ -162,6 +162,9 @@ const makeWorld = () => ({
   } as PullRequestPreview,
   done: [] as Array<Array<string>>,
   canPlan: true,
+  /** The folder the night's settings name for the project, and what was saved in it. */
+  notesFolder: undefined as string | undefined,
+  notes: [] as Array<string>,
   /** Holds every answer to a request until it resolves, as a slow action would. */
   hold: undefined as Deferred.Deferred<void> | undefined,
 });
@@ -228,6 +231,8 @@ const fakeWorld = (world: World) =>
         });
         world.threads.set(threadId, { projectId, title: prompt });
       }),
+    notesFolder: () => Effect.sync(() => world.notesFolder),
+    saveNote: ({ text }) => Effect.sync(() => void world.notes.push(text)),
     outcome: (threadId) => Effect.sync(() => world.outcomes.get(threadId)),
     newestNight: Effect.sync(() =>
       world.night === null
@@ -1407,6 +1412,8 @@ const idle: ThreadState = {
   running: false,
   waiting: false,
   paused: false,
+  failed: false,
+  nightTask: false,
 };
 
 /** Starts a task from the phone and returns its thread, ready to be told about. */
@@ -1667,5 +1674,105 @@ it.live("refuses the default branch and a second remote, and says when a secret 
         reason: "main is the default branch.",
       });
     }).pipe(Effect.provide(GitVcsDriver.layer)),
+  ),
+);
+
+it.live("sends a test message in quiet hours, once in ten seconds, and says why it failed", () =>
+  run(
+    Effect.gen(function* () {
+      const fresh = yield* start;
+      yield* fresh.service.connect(token);
+      const unpaired = yield* Effect.flip(fresh.service.sendTest);
+      assert.include(unpaired.message, "Pair an account first");
+      yield* fresh.service.disconnect;
+
+      const context = yield* alerting;
+      const { fake, service } = context;
+      yield* service.updateSettings({
+        quietHours: { enabled: true, start: "00:00", end: "23:59" },
+      });
+      fake.fault("sendMessage", { kind: "refuse", code: 403 }, 1);
+      const refused = yield* Effect.flip(service.sendTest);
+      assert.include(refused.message, "the bot is blocked");
+      assert.notInclude(refused.message, secretPart);
+      // A failed one may be tried again at once.
+      yield* service.sendTest;
+      assert.equal(fake.sent.at(-1)!.text, "Test from Dum-E. Alerts reach this chat.");
+      const sent = fake.sent.length;
+      assert.include((yield* Effect.flip(service.sendTest)).message, "10 seconds");
+      assert.lengthOf(fake.sent, sent);
+    }),
+  ),
+);
+
+it.live("tries a failed thread again once, and names a night's task as one to skip", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { world } = context;
+      const threadId = yield* startedTask(context);
+      world.states.set(threadId, { ...idle, failed: true });
+      world.outcomes.set(threadId, "failed");
+      const failed = yield* told(context);
+      assert.deepEqual(
+        failed.buttons.map((button) => button.text),
+        ["Try again"],
+      );
+      assert.equal(yield* tap(context, failed.buttons[0]!), "Trying again.");
+      yield* tap(context, failed.buttons[0]!);
+      assert.deepEqual(world.done, [["instruct", threadId, "Try that again."]]);
+
+      const again = yield* startedTask(context);
+      world.states.set(again, { ...idle, failed: true });
+      world.outcomes.set(again, "failed");
+      const second = yield* told(context);
+      world.states.set(again, { ...idle, running: true });
+      assert.equal(yield* tap(context, second.buttons[0]!), "There is nothing to try again.");
+      assert.lengthOf(world.done, 1);
+
+      world.states.set("t1", { ...idle, running: true, nightTask: true });
+      world.requests.set("r1", command);
+      const asks = yield* told(context);
+      const skip = asks.buttons.at(-1)!;
+      assert.equal(skip.text, "Skip this task");
+      assert.equal(yield* tap(context, skip), "Skipped.");
+      assert.deepEqual(world.done.at(-1), ["stop", "t1"]);
+    }),
+  ),
+);
+
+it.live("saves a task for tonight only where the night looks for notes, and without a key", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { service, world } = context;
+      const without = yield* askFor(context, "shop: one");
+      assert.notInclude(
+        without.buttons.map((button) => button.text),
+        "Tonight",
+      );
+      world.notesFolder = "/work/ideas";
+      const tonight = (asked: typeof without) =>
+        asked.buttons.find((button) => button.text === "Tonight")!;
+      const asked = yield* askFor(context, "shop: fix the empty cart");
+      assert.deepEqual(
+        asked.buttons.map((button) => button.text),
+        ["Start now", "Plan first", "Tonight", "Cancel"],
+      );
+      const saved = "Saved for tonight. Run the evening checklist in the app to approve it.";
+      assert.equal(yield* tap(context, tonight(asked)), saved);
+      yield* tap(context, tonight(asked));
+      yield* tap(context, asked.buttons[0]!);
+      assert.deepEqual(world.notes, ["fix the empty cart"]);
+      assert.lengthOf(world.launches, 0);
+
+      const key = ["ghp", "x7Kq2mZp9RtVb4NcWs8LdYf3HgJa6TeUo1Xi"].join("_");
+      const held = yield* askFor(context, `shop: use ${key}`);
+      assert.include(yield* tap(context, tonight(held)), "like a key");
+      const late = yield* askFor(context, "shop: three");
+      yield* service.updateSettings({ allowedProjectIds: [] });
+      assert.include(yield* tap(context, tonight(late)), "no longer allowed");
+      assert.lengthOf(world.notes, 1);
+    }),
   ),
 );

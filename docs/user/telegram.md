@@ -11,6 +11,7 @@ Telegram account.
 3. Press **Pair**, then open the link (or scan the code) on your phone and press **Start**. The link works once and for
    5 minutes.
 4. The app shows the account that used the link. Press **Confirm** only if it is yours.
+5. Press **Send a test message** to see that it arrives. It is sent in quiet hours too, and says why if it fails.
 
 The same can be done for the first two steps in a terminal, on the server's machine:
 
@@ -39,7 +40,7 @@ Messages from other accounts, groups and forwarded messages are ignored. `/stop`
 
 Send `project: what to do`, for example `shop: fix the empty cart`. The project name is the one in the app, in any
 case, and it must be ticked in the allowed list. The bot shows the project, agent, model, mode and your text, with
-**Start now**, **Plan first** (for agents that can plan) and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
+**Start now**, **Plan first** (for agents that can plan), **Tonight** and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
 
 - The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or Supervised
   when the agent has no Auto. A project without a Git repository runs in its folder.
@@ -53,6 +54,13 @@ A name that is unknown, not allowed or used by two projects gets the same answer
 
 The agent writes a plan and does not build yet. The bot sends the plan, cut to one message, with **Implement**, which
 does what the app's button does, once. To ask for changes, reply to the plan.
+
+### Tonight
+
+**Tonight** starts nothing. It saves your text as a new note in the folder that the project's
+[overnight settings](./overnight.md#pick-tasks-from-your-sources) name under `sources`, where the evening's task list finds
+it, and you approve it in the app. Without such a folder there is no button. Text that holds something like a key is not
+saved, and a folder that is a link is refused.
 
 ## Alerts
 
@@ -90,11 +98,13 @@ that thread instructions. A reply more than 5 minutes old is shown back to you a
 Replying to a question still answers it.
 
 - **Stop the agent** while it is working, like Stop in the app. Messages already queued wait.
+- **Skip this task** instead of it, for a task that a night is building. The night goes on with the next one.
 - **Resume** when a run limit or quota paused it.
+- **Try again** when its last turn failed. It sends “Try that again.”
 - **Open pull request** when it has changes in its own worktree. The bot shows the repository, branch, base and title
   first, because publishing can make them public. Nothing is published before you tap **Open**.
 
-While a thread waits for a permission or an answer, **Stop the agent** is the only one of these.
+While a thread waits for a permission or an answer, **Stop the agent** (or **Skip this task**) is the only one of these.
 
 These need **Allow commands from Telegram** and a project that is still allowed. A thread with Full access takes only
 **Stop the agent**, and nothing sent from the phone raises a thread's mode. No pull request is opened from the default branch,

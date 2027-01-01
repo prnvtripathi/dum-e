@@ -49,6 +49,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.telegramConfirm]: "server",
   [WS_METHODS.telegramCancelPairing]: "server",
   [WS_METHODS.telegramReconnect]: "server",
+  [WS_METHODS.telegramSendTest]: "server",
   [WS_METHODS.telegramSettings]: "server",
   [WS_METHODS.subscribeTelegram]: "server",
   [WS_METHODS.runStopStop]: "server",

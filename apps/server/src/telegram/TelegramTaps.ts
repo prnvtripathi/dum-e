@@ -10,7 +10,12 @@ import type * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramThreads from "./TelegramThreads.ts";
 import type * as TelegramApi from "./TelegramApi.ts";
 
-const START_LABELS = { start: "Start now", plan: "Plan first", cancel: "Cancel" } as const;
+const START_LABELS = {
+  start: "Start now",
+  plan: "Plan first",
+  tonight: "Tonight",
+  cancel: "Cancel",
+} as const;
 const LABELS = { ...START_LABELS, ...TelegramThreads.THREAD_LABELS };
 
 type Action = keyof typeof LABELS;
@@ -80,14 +85,17 @@ export const make = (
   ) {
     const startId = yield* transport.randomId;
     const proposed = yield* transport.run<
-      { text: string; startId?: string; canPlan?: boolean },
+      { text: string; startId?: string; canPlan?: boolean; canSave?: boolean },
       unknown
     >(starts.propose({ startId, ...input }), sender, { text: FAILED });
     if (Option.isNone(proposed)) return;
-    const { text, startId: saved, canPlan } = proposed.value;
-    const actions: ReadonlyArray<keyof typeof START_LABELS> = canPlan
-      ? ["start", "plan", "cancel"]
-      : ["start", "cancel"];
+    const { text, startId: saved, canPlan, canSave } = proposed.value;
+    const actions: ReadonlyArray<keyof typeof START_LABELS> = [
+      "start",
+      ...(canPlan ? (["plan"] as const) : []),
+      ...(canSave ? (["tonight"] as const) : []),
+      "cancel",
+    ];
     yield* reply(
       sender,
       text,
@@ -119,7 +127,9 @@ export const make = (
     const started =
       action === "cancel"
         ? starts.cancel(value)
-        : starts.confirm(value, action === "plan" ? "plan" : "default");
+        : action === "tonight"
+          ? starts.tonight(value)
+          : starts.confirm(value, action === "plan" ? "plan" : "default");
     return started.pipe(
       Effect.map((result): Outcome => ({
         text: result.text,

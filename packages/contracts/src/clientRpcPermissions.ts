@@ -120,6 +120,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.telegramConfirm]: AuthSettingsWriteScope,
   [WS_METHODS.telegramCancelPairing]: AuthSettingsWriteScope,
   [WS_METHODS.telegramReconnect]: AuthSettingsWriteScope,
+  [WS_METHODS.telegramSendTest]: AuthSettingsWriteScope,
   [WS_METHODS.telegramSettings]: AuthSettingsWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;

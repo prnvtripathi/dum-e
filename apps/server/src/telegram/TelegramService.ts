@@ -47,6 +47,7 @@ const PAIRING_ATTEMPTS = 5;
 const OLD_AFTER_MS = Duration.toMillis(Duration.minutes(5));
 const BUTTON_LASTS = Duration.hours(12);
 const ACTIONS_PER_MINUTE = 10;
+const TEST_EVERY_MS = 10_000;
 const LONG_POLL_SECONDS = 30;
 const POLL_LIMIT = 100;
 const MAX_BACKOFF_MS = 60_000;
@@ -204,6 +205,8 @@ export class TelegramService extends Context.Service<
     readonly updateSettings: (
       input: TelegramSettingsInput,
     ) => Effect.Effect<TelegramState, TelegramError>;
+    /** Sends one message now, whatever the hour, and fails with why it did not arrive. */
+    readonly sendTest: Effect.Effect<TelegramState, TelegramError>;
     /** Looks for alerts now, and resolves once they were sent or dropped. */
     readonly look: Effect.Effect<void>;
     /** Resolves once queued actions ran and every queued reply was sent or dropped. */
@@ -241,6 +244,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
   const looking = yield* Semaphore.make(1);
   let pairing: Pairing | null = null;
   let recentActions: Array<number> = [];
+  let testedAt = Number.NEGATIVE_INFINITY;
   /** Set while Telegram refuses sends for good: the bot is blocked, or the chat is gone. */
   let refused: { readonly wait: number; readonly until: number } | null = null;
 
@@ -1037,6 +1041,24 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     }),
   );
 
+  const sendTest: TelegramService["Service"]["sendTest"] = change(
+    Effect.gen(function* () {
+      const row = yield* connection;
+      const token = yield* readToken;
+      if (row.userId === null || token === undefined) return yield* fail("Pair an account first.");
+      if ((yield* nowMs) - testedAt < TEST_EVERY_MS) {
+        return yield* fail("A test was just sent. Wait 10 seconds.");
+      }
+      yield* api.sendMessage(token, {
+        chatId: row.userId,
+        text: "Test from Dum-E. Alerts reach this chat.",
+      });
+      testedAt = yield* nowMs;
+      refused = null;
+      return yield* publish;
+    }),
+  );
+
   const updateSettings: TelegramService["Service"]["updateSettings"] = (input) =>
     change(
       Effect.gen(function* () {
@@ -1065,6 +1087,7 @@ export const make = Effect.fnUntraced(function* (options: TelegramOptions = {}) 
     cancelPairing,
     reconnect,
     updateSettings,
+    sendTest,
     look: lookNow.pipe(Effect.andThen(sender.drain)),
     drain,
   });

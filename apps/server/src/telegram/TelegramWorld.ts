@@ -22,11 +22,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
 import * as DecisionLog from "../decisionLog/DecisionLog.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -42,7 +44,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as NightReportReader from "../workflows/NightReport.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { type AlertRequest, oneLine, wholeCommand } from "./alertContent.ts";
+import { type AlertRequest, localTime, oneLine, wholeCommand } from "./alertContent.ts";
+import * as TelegramNotes from "./TelegramNotes.ts";
 import { startMode } from "./TelegramStarts.ts";
 
 export interface AlertProject {
@@ -118,6 +121,13 @@ export class TelegramWorld extends Context.Service<
       readonly runtimeMode: RuntimeMode;
       readonly interactionMode: "default" | "plan";
     }) => Effect.Effect<void, TelegramError>;
+    /** Where the night looks for this project's notes, if its settings name a folder. */
+    readonly notesFolder: (projectId: string) => Effect.Effect<string | undefined>;
+    readonly saveNote: (input: {
+      readonly projectId: string;
+      readonly folder: string;
+      readonly text: string;
+    }) => Effect.Effect<void, TelegramError>;
     /** How the thread's last turn ended. Undefined while it has not. */
     readonly outcome: (
       threadId: string,
@@ -141,6 +151,18 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const workflowFiles = Option.getOrElse(
+      yield* ServerConfig.workflowsOverride,
+      () => config.workflowsDir,
+    );
+    /** Beside the night's own files. The override may name one workflow file instead of a folder. */
+    const nightSettings = path.join(
+      path.extname(workflowFiles) === "" ? workflowFiles : path.dirname(workflowFiles),
+      "overnight",
+      "settings.json",
+    );
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const hub = yield* MilestoneHub.MilestoneHub;
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -430,6 +452,32 @@ export const layer = Layer.effect(
       }
     });
 
+    const notes = Context.make(FileSystem.FileSystem, fileSystem).pipe(
+      Context.add(Path.Path, path),
+      Context.add(GitVcsDriver.GitVcsDriver, git),
+    );
+    const notesFolder = Effect.fn("TelegramWorld.notesFolder")(function* (projectId: string) {
+      const project = yield* findProject(projectId);
+      return project === undefined
+        ? undefined
+        : yield* TelegramNotes.findFolder(nightSettings, project.workspaceRoot).pipe(
+            Effect.provideContext(notes),
+          );
+    });
+
+    const saveNote = Effect.fn("TelegramWorld.saveNote")(function* (
+      input: Parameters<TelegramWorld["Service"]["saveNote"]>[0],
+    ) {
+      const day = localTime(DateTime.toEpochMillis(yield* DateTime.now)).slice(0, 10);
+      yield* TelegramNotes.saveNote({ ...input, day }).pipe(Effect.provideContext(notes));
+      yield* decisions.record({
+        kind: "approval",
+        outcome: "allowed_once",
+        action: `Save for tonight: ${oneLine(input.text, 200)}`,
+        projectId: ProjectId.make(input.projectId),
+      });
+    });
+
     const outcome = Effect.fn("TelegramWorld.outcome")(function* (threadId: string) {
       if ((yield* thread(threadId)) === undefined) return "ended" as const;
       const [run] = yield* sql<{ status: string }>`
@@ -452,6 +500,8 @@ export const layer = Layer.effect(
       stopped: Effect.map(runGate.current, (stop) => stop !== null),
       newThreadId,
       startTask,
+      notesFolder,
+      saveNote,
       outcome,
       projects,
       thread,

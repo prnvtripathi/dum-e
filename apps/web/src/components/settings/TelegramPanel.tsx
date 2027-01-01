@@ -55,13 +55,17 @@ export function TelegramPanel() {
       {message !== null || environmentId === null ? (
         <p className="text-sm text-muted-foreground">{message}</p>
       ) : (
-        <Telegram key={environmentId} environmentId={environmentId} />
+        <Telegram
+          key={environmentId}
+          environmentId={environmentId}
+          canTest={config?.environment.capabilities.telegramTest === true}
+        />
       )}
     </SettingsPageContainer>
   );
 }
 
-function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
+function Telegram({ environmentId, canTest }: { environmentId: EnvironmentId; canTest: boolean }) {
   const gt = useGT();
   const query = useEnvironmentQuery(telegramEnvironment.state({ environmentId, input: {} }));
   const connect = useAtomCommand(telegramEnvironment.connect);
@@ -71,6 +75,8 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
   const cancelPairing = useAtomCommand(telegramEnvironment.cancelPairing);
   const reconnect = useAtomCommand(telegramEnvironment.reconnect);
   const updateSettings = useAtomCommand(telegramEnvironment.settings);
+  const sendTest = useAtomCommand(telegramEnvironment.sendTest);
+  const [tested, setTested] = useState(false);
   const [token, setToken] = useState("");
   const [link, setLink] = useState<TelegramPairResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -82,6 +88,7 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
   ) => {
     setBusy(true);
     setError(null);
+    setTested(false);
     const result = await command();
     setBusy(false);
     if (result._tag === "Success") return done?.(result.value);
@@ -144,6 +151,16 @@ function Telegram({ environmentId }: { environmentId: EnvironmentId }) {
             pairing={state.pairing}
             link={link !== null && link.expiresAt === state.pairing?.expiresAt ? link.link : null}
             busy={busy}
+            tested={tested}
+            onTest={
+              canTest
+                ? () =>
+                    void run(
+                      () => sendTest(target),
+                      () => setTested(true),
+                    )
+                : null
+            }
             onPair={() => void run(() => pair(target), setLink)}
             onConfirm={(userId) => void run(() => confirm({ environmentId, input: { userId } }))}
             onCancelPairing={() => void run(() => cancelPairing(target))}
@@ -297,6 +314,10 @@ function Connected(props: {
   pairing: TelegramState["pairing"];
   link: string | null;
   busy: boolean;
+  /** The last test message arrived at Telegram. */
+  tested: boolean;
+  /** Null on a server that cannot send one. */
+  onTest: (() => void) | null;
   onPair: () => void;
   onConfirm: (userId: number) => void;
   onCancelPairing: () => void;
@@ -343,7 +364,19 @@ function Connected(props: {
           description={
             <span className="break-words">
               {connection.account.name} ({connection.account.userId})
+              {props.tested ? (
+                <span role="status" className="block">
+                  <T>Sent. Look at your phone.</T>
+                </span>
+              ) : null}
             </span>
+          }
+          control={
+            props.onTest === null ? undefined : (
+              <Button size="sm" variant="outline" disabled={busy} onClick={props.onTest}>
+                <T>Send a test message</T>
+              </Button>
+            )
           }
         />
       ) : candidate !== null ? (

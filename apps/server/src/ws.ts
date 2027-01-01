@@ -1283,6 +1283,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.telegramConfirm,
   WS_METHODS.telegramCancelPairing,
   WS_METHODS.telegramReconnect,
+  WS_METHODS.telegramSendTest,
   WS_METHODS.telegramSettings,
   WS_METHODS.subscribeTelegram,
   WS_METHODS.runLimitLiftSet,
@@ -2443,6 +2444,8 @@ export const layerServerConfigWsRpc = (options: {
           Effect.flatMap(telegram, (service) => service.cancelPairing),
         [WS_METHODS.telegramReconnect]: (_input) =>
           Effect.flatMap(telegram, (service) => service.reconnect),
+        [WS_METHODS.telegramSendTest]: (_input) =>
+          Effect.flatMap(telegram, (service) => service.sendTest),
         [WS_METHODS.telegramSettings]: (input) =>
           Effect.flatMap(telegram, (service) => service.updateSettings(input)),
         [WS_METHODS.subscribeTelegram]: (_input) =>
