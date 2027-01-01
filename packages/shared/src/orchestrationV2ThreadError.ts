@@ -7,6 +7,9 @@ import type {
 import * as DateTime from "effect/DateTime";
 
 type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;
+/** What a manual continuation says when the person adds nothing. */
+export const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
+
 /** Only error items are read, so callers may pass items stripped of other fields. */
 type FailureScanTurnItem =
   | ErrorTurnItem

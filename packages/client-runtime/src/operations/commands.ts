@@ -1,5 +1,6 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
+import { MANUAL_CONTINUATION_FALLBACK_TEXT } from "@dume/shared/orchestrationV2ThreadError";
 import { remapComposerContextAttachments } from "@dume/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@dume/contracts/agentTools";
 import {
@@ -918,7 +919,6 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
 
 // Servers without native resume dispatch command.text verbatim; newer ones clear
 // it when manualContinuationOfRunId is set.
-const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,

@@ -16,6 +16,8 @@ import {
   requestFingerprint,
 } from "./alertContent.ts";
 import type * as TelegramStore from "./TelegramStore.ts";
+import * as TelegramThreads from "./TelegramThreads.ts";
+import type { TelegramThreadWorld } from "./TelegramThreadWorld.ts";
 import type { AlertProject, TelegramWorld } from "./TelegramWorld.ts";
 
 const KEEP_ROWS = Duration.days(30);
@@ -66,6 +68,8 @@ interface Candidate {
 
 export const make = (
   world: TelegramWorld["Service"],
+  threadWorld: TelegramThreadWorld["Service"],
+  threads: ReturnType<typeof TelegramThreads.make>,
   store: Effect.Success<typeof TelegramStore.makeStore>,
   transport: AlertTransport,
 ) => {
@@ -105,8 +109,9 @@ export const make = (
     const joined: Array<{ key: string; text: string }> = [];
     let silent = true;
     for (const candidate of candidates) {
+      // A message about one thread goes alone, so a reply to it says which.
       const alone =
-        candidate.requestId !== undefined || (candidate.message.buttons?.length ?? 0) > 0;
+        candidate.threadId !== undefined || (candidate.message.buttons?.length ?? 0) > 0;
       if (!(yield* claim(candidate, candidate.message.text))) continue;
       if (alone) {
         yield* transport.deliver(candidate.message, [candidate.key]);
@@ -137,14 +142,14 @@ export const make = (
       const answerable = rendered.replyable || rendered.buttons.length > 0;
       candidates.push({
         key,
-        message: { text: rendered.text, buttons: rendered.buttons },
+        threadId: open.threadId,
+        message: {
+          text: rendered.text,
+          buttons: [...rendered.buttons, ...(yield* threads.buttons(open.threadId))],
+        },
         // Only a message that can be answered from here is followed up.
         ...(answerable
-          ? {
-              threadId: open.threadId,
-              requestId: open.requestId,
-              fingerprint: requestFingerprint(request),
-            }
+          ? { requestId: open.requestId, fingerprint: requestFingerprint(request) }
           : {}),
       });
     }
@@ -230,7 +235,16 @@ export const make = (
     return candidates;
   });
 
-  /** The end of a task started from Telegram, kept until the phone has it. */
+  /** A message about one thread, with what can be done to it now. */
+  const aboutThread = Effect.fnUntraced(function* (key: string, threadId: string, text: string) {
+    return {
+      key,
+      threadId,
+      message: { text, buttons: yield* threads.buttons(threadId) },
+    } satisfies Candidate;
+  });
+
+  /** The end or pause of a task started from Telegram, kept until the phone has it. */
   const startCandidates = Effect.fnUntraced(function* (
     settings: TelegramSettings,
     projects: ReadonlyMap<string, AlertProject>,
@@ -244,25 +258,34 @@ export const make = (
         if (alert.messageId !== null) yield* store.toldStart(start.startId);
         continue;
       }
-      const outcome = yield* world.outcome(start.threadId);
-      if (outcome === undefined) continue;
       const project = projects.get(start.projectId);
       const thread = yield* world.thread(start.threadId);
-      if (
-        outcome === "ended" ||
-        settings.alertLevel === "stuck" ||
-        project === undefined ||
-        thread === undefined
-      ) {
+      const named =
+        project === undefined || thread === undefined
+          ? undefined
+          : `${oneLine(project.title)} · ${oneLine(thread.title)}`;
+      if (named !== undefined && (yield* threadWorld.state(start.threadId))?.paused === true) {
+        const paused = `paused:${start.startId}`;
+        if ((yield* store.alert(paused)) === undefined) {
+          candidates.push(
+            yield* aboutThread(paused, start.threadId, `Your task is paused: ${named}`),
+          );
+        }
+        continue;
+      }
+      const outcome = yield* world.outcome(start.threadId);
+      if (outcome === undefined) continue;
+      if (outcome === "ended" || settings.alertLevel === "stuck" || named === undefined) {
         yield* store.toldStart(start.startId);
         continue;
       }
-      candidates.push({
-        key,
-        message: {
-          text: `Your task ${outcome === "failed" ? "failed" : "finished"}: ${oneLine(project.title)} · ${oneLine(thread.title)}`,
-        },
-      });
+      candidates.push(
+        yield* aboutThread(
+          key,
+          start.threadId,
+          `Your task ${outcome === "failed" ? "failed" : "finished"}: ${named}`,
+        ),
+      );
     }
     return candidates;
   });
@@ -276,15 +299,23 @@ export const make = (
     for (const event of ended.slice(-FINISHED_LISTED)) {
       const project = event.projectId === null ? undefined : projects.get(event.projectId);
       const thread = event.threadId === null ? undefined : yield* world.thread(event.threadId);
-      if (project === undefined || thread === undefined) continue;
+      const threadId = event.threadId;
+      if (project === undefined || thread === undefined || threadId === null) continue;
       // A task started from here is told once, as itself.
-      if (event.threadId !== null && (yield* store.startUntold(event.threadId))) continue;
-      candidates.push({
-        key: `run:${event.runId}`,
-        message: {
-          text: `${event.outcome === "failed" ? "Failed" : "Finished"}: ${oneLine(project.title)} · ${oneLine(thread.title)}`,
-        },
-      });
+      if (yield* store.startUntold(threadId)) continue;
+      const key = `run:${event.runId}`;
+      if ((yield* store.alert(key)) !== undefined) continue;
+      const paused = (yield* threadWorld.state(threadId))?.paused === true;
+      // A turn that was only stopped is not news.
+      if (event.outcome === "interrupted" && !paused) continue;
+      const word = paused ? "Paused" : event.outcome === "failed" ? "Failed" : "Finished";
+      candidates.push(
+        yield* aboutThread(
+          key,
+          threadId,
+          `${word}: ${oneLine(project.title)} · ${oneLine(thread.title)}`,
+        ),
+      );
     }
     for (const window of yield* world.quota) {
       if (window.usedPercent < LOW_QUOTA_PERCENT) continue;
@@ -313,7 +344,9 @@ export const make = (
       event.type === "thread.run_settled" &&
       !event.isSubagentChild &&
       event.workflowRunId === undefined &&
-      (event.outcome === "completed" || event.outcome === "failed")
+      (event.outcome === "completed" ||
+        event.outcome === "failed" ||
+        event.outcome === "interrupted")
     ) {
       finished.push(event);
       if (finished.length > FINISHED_LISTED) finished.shift();
