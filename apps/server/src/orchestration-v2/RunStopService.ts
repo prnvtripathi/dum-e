@@ -46,8 +46,14 @@ export class RunStopService extends Context.Service<
   {
     readonly state: Effect.Effect<RunStopState>;
     readonly changes: Stream.Stream<RunStopState>;
-    /** Saves the stop, stops the threads, then closes every agent session. Safe to repeat. */
-    readonly stop: (from: string) => Effect.Effect<RunStopResult, RunStopError>;
+    /**
+     * Saves the stop, stops the threads, then closes every agent session. Safe to repeat.
+     * `alongside` is saved together with the stop.
+     */
+    readonly stop: (
+      from: string,
+      alongside?: Parameters<RunGate.RunGate["Service"]["stop"]>[1],
+    ) => Effect.Effect<RunStopResult, RunStopError>;
     /** Lets work start again. It starts none itself. */
     readonly release: Effect.Effect<RunStopState, RunStopError>;
     /** At startup, sweeps again for a stop a crash may have cut short. Never fails. */
@@ -270,9 +276,13 @@ export const make = Effect.gen(function* () {
   const inTurn = <A, E>(effect: Effect.Effect<A, E>) =>
     turn.withPermit(effect).pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join));
 
-  const stopAndSweep = Effect.fnUntraced(function* (from: string, waitForInterrupts: boolean) {
+  const stopAndSweep = Effect.fnUntraced(function* (
+    from: string,
+    waitForInterrupts: boolean,
+    alongside?: Parameters<RunGate.RunGate["Service"]["stop"]>[1],
+  ) {
     // Saved first: a failure to save is reported, but the sweep still runs.
-    const saved = yield* Effect.exit(runGate.stop(from));
+    const saved = yield* Effect.exit(runGate.stop(from, alongside));
     const report = yield* sweep(waitForInterrupts);
     const recorded = yield* Effect.exit(runGate.record(report));
     // Recording saves the whole stop, so only both failing leaves it unsaved.
@@ -292,14 +302,14 @@ export const make = Effect.gen(function* () {
   return RunStopService.of({
     state,
     changes: Stream.map(runGate.changes, (stop) => ({ stop })),
-    stop: Effect.fn("RunStopService.stop")(function* (from) {
+    stop: Effect.fn("RunStopService.stop")(function* (from, alongside) {
       return yield* inTurn(
         Effect.gen(function* () {
           // Stopping again changes nothing, so only the first is a decision.
           const stopped = (yield* runGate.current) !== null;
           // A named way in, such as Telegram, is the actor itself, not what a device said.
           const named = (yield* DecisionActor).kind === "rule";
-          const result = yield* stopAndSweep(from, true);
+          const result = yield* stopAndSweep(from, true, alongside);
           if (!stopped) {
             yield* recordDecision({
               kind: "stop",

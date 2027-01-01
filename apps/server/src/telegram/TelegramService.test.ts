@@ -20,7 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -83,7 +83,17 @@ interface Calls {
   /** Holds every command until it resolves. */
   gate: Deferred.Deferred<void> | undefined;
   entered: Deferred.Deferred<void> | undefined;
+  /** Resolves once a stop is saved, and then holds its answer for good. */
+  saved: Deferred.Deferred<void> | undefined;
 }
+
+const noCalls = (): Calls => ({
+  stops: 0,
+  actors: [],
+  gate: undefined,
+  entered: undefined,
+  saved: undefined,
+});
 
 const fakeActions = (calls: Calls) =>
   Layer.succeed(TelegramService.TelegramActions, {
@@ -93,12 +103,18 @@ const fakeActions = (calls: Calls) =>
         if (calls.gate !== undefined) yield* Deferred.await(calls.gate);
         return yield* effect;
       }),
-    stopEverything: Effect.gen(function* () {
-      calls.stops += 1;
-      const actor = yield* DecisionActor;
-      calls.actors.push(actor.kind === "rule" ? actor.name : actor.kind);
-      return "Stopped.";
-    }),
+    stopEverything: (alongside) =>
+      Effect.gen(function* () {
+        calls.stops += 1;
+        const actor = yield* DecisionActor;
+        calls.actors.push(actor.kind === "rule" ? actor.name : actor.kind);
+        yield* Effect.orDie(alongside);
+        if (calls.saved !== undefined) {
+          yield* Deferred.succeed(calls.saved, undefined);
+          return yield* Effect.never;
+        }
+        return "Stopped.";
+      }),
     status: Effect.succeed("All quiet."),
   });
 
@@ -267,7 +283,7 @@ const start = Effect.gen(function* () {
     Effect.promise(() => startFakeTelegram()),
     (server) => Effect.promise(() => server.close()),
   );
-  const calls: Calls = { stops: 0, actors: [], gate: undefined, entered: undefined };
+  const calls = noCalls();
   const api = yield* TelegramApi.make(fake.url);
   const world = makeWorld();
   /** A server as it starts, on the same database. */
@@ -281,8 +297,18 @@ const start = Effect.gen(function* () {
     Effect.provideService(TelegramApi.TelegramApi, api),
     Effect.provide(Layer.mergeAll(fakeActions(calls), fakeWorld(world), fakeThreads(world))),
   );
-  const service = yield* boot;
-  return { fake, calls, world, boot, service, sql: yield* SqlClient.SqlClient };
+  const first = yield* Scope.fork(yield* Effect.scope);
+  const service = yield* boot.pipe(Scope.provide(first));
+  return {
+    fake,
+    calls,
+    world,
+    boot,
+    service,
+    /** Ends the first server wherever it is. */
+    crash: Scope.close(first, Exit.void),
+    sql: yield* SqlClient.SqlClient,
+  };
 });
 
 const wait = <A>(run: () => Promise<A>) => Effect.promise(run);
@@ -430,23 +456,116 @@ it.live("asks before an old /stop, uses a button once, and stops past the rate l
   ),
 );
 
-it.live("moves the offset on only after the command ended", () =>
+it.live("keeps a command until it ended, and nothing of a stranger", () =>
   run(
     Effect.gen(function* () {
       const context = yield* paired;
       const { fake, calls, sql, service } = context;
+      const kept = sql<{ updateId: number }>`
+        SELECT update_id AS "updateId" FROM telegram_updates
+      `.pipe(Effect.map((rows) => rows.map((row) => row.updateId)));
+      yield* deliver(context, () => fake.message(STRANGER, "/stop"));
       calls.gate = yield* Deferred.make<void>();
       calls.entered = yield* Deferred.make<void>();
       const id = fake.message(ME, "/stop");
       yield* Deferred.await(calls.entered);
-      const offset = sql<{ offset: number }>`
-        SELECT update_offset AS "offset" FROM telegram_connection
-      `.pipe(Effect.map(([row]) => row!.offset));
-      assert.isAtMost(yield* offset, id);
+      assert.deepEqual(yield* kept, [id]);
       yield* Deferred.succeed(calls.gate, undefined);
       yield* wait(() => fake.dealtWith(id));
-      assert.equal(yield* offset, id + 1);
       yield* service.drain;
+      assert.deepEqual(yield* kept, []);
+      assert.equal(calls.stops, 1);
+    }),
+  ),
+);
+
+/** A server started after the first one ended, once it dealt with what that one left. */
+const restarted = (context: Effect.Success<typeof start>) =>
+  Effect.gen(function* () {
+    yield* context.crash;
+    const polled = context.fake.requested("getUpdates");
+    const service = yield* context.boot;
+    yield* wait(() => polled);
+    yield* service.drain;
+    return service;
+  });
+
+it.live("does a tap and a reply that were waiting when the server ended, once", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, sql } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      world.requests.set("r2", { ...command, threadId: "t2", command: "npm test" });
+      yield* service.look;
+      world.requests.set("r3", { ...question, threadId: "t3" });
+      yield* service.look;
+      world.hold = yield* Deferred.make<void>();
+      const [first, second, asked] = fake.sent.slice(1);
+      fake.tap(ME, first!.buttons[0]!.data);
+      fake.tap(ME, second!.buttons[0]!.data);
+      const last = fake.reply(ME, asked!.messageId, "Postgres");
+      yield* wait(() => fake.dealtWith(last));
+      assert.lengthOf(world.responses, 0);
+
+      yield* context.crash;
+      world.hold = undefined;
+      const again = yield* restarted(context);
+      const done = world.responses.map(({ requestId }) => requestId);
+      assert.deepEqual(done, ["r1", "r2", "r3"]);
+      assert.deepEqual(yield* sql`SELECT * FROM telegram_updates`, []);
+      yield* deliver({ fake, service: again }, () => fake.tap(ME, second!.buttons[0]!.data));
+      assert.lengthOf(world.responses, 3);
+    }),
+  ),
+);
+
+it.live("asks again about a tap kept for more than five minutes", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world, sql } = context;
+      world.requests.set("r1", command);
+      yield* service.look;
+      world.hold = yield* Deferred.make<void>();
+      const id = fake.tap(ME, fake.sent[1]!.buttons[0]!.data);
+      yield* wait(() => fake.dealtWith(id));
+      yield* context.crash;
+      world.hold = undefined;
+      yield* sql`UPDATE telegram_updates SET received_at = '2000-01-01T00:00:00.000Z'`;
+      const again = yield* restarted(context);
+      assert.lengthOf(world.responses, 0);
+      const ask = fake.sent.at(-1)!;
+      assert.equal(ask.text, "That tap is old. Tap again.");
+      yield* deliver({ fake, service: again }, () => fake.tap(ME, ask.buttons[0]!.data));
+      assert.lengthOf(world.responses, 1);
+    }),
+  ),
+);
+
+it.live("stops once for one /stop, whether the server ended before or after saving it", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* paired;
+      const { fake, calls } = context;
+      calls.gate = yield* Deferred.make<void>();
+      calls.entered = yield* Deferred.make<void>();
+      fake.message(ME, "/stop");
+      yield* Deferred.await(calls.entered);
+      yield* context.crash;
+      assert.equal(calls.stops, 0);
+      calls.gate = undefined;
+      calls.saved = yield* Deferred.make<void>();
+      const second = yield* Scope.fork(yield* Effect.scope);
+      yield* context.boot.pipe(Scope.provide(second));
+      yield* Deferred.await(calls.saved);
+      assert.equal(calls.stops, 1);
+      yield* Scope.close(second, Exit.void);
+      calls.saved = undefined;
+      // Released in the app since: the same message must not stop it all again.
+      yield* restarted(context);
+      assert.equal(calls.stops, 1);
     }),
   ),
 );
@@ -467,6 +586,7 @@ it.live("disconnects with Telegram down, and ends a command already waiting", ()
       yield* Effect.yieldNow;
       assert.equal(calls.stops, 0);
       assert.deepEqual(yield* sql`SELECT * FROM telegram_buttons`, []);
+      assert.deepEqual(yield* sql`SELECT * FROM telegram_updates`, []);
       const secrets = yield* ServerSecretStore.ServerSecretStore;
       assert.equal((yield* secrets.get("telegram-bot-token"))._tag, "None");
     }),
@@ -610,7 +730,7 @@ it.live("never lets the token reach a log, a span, an error or the database", ()
           Effect.provideService(TelegramApi.TelegramApi, real),
           Effect.provide(
             Layer.mergeAll(
-              fakeActions({ stops: 0, actors: [], gate: undefined, entered: undefined }),
+              fakeActions(noCalls()),
               fakeWorld(makeWorld()),
               fakeThreads(makeWorld()),
             ),

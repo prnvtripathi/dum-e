@@ -59,6 +59,12 @@ export interface TelegramAlertRow {
 export const makeStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
+  const setOffset = (connectionId: string, offset: number) =>
+    sql`
+      UPDATE telegram_connection SET update_offset = ${offset}
+      WHERE connection_id = ${connectionId}
+    `;
+
   const read = sql<TelegramConnectionRow>`
     SELECT connection_id AS "connectionId", bot_username AS "botUsername", user_id AS "userId",
       user_name AS "userName", update_offset AS "offset", paused, last_poll_at AS "lastPollAt"
@@ -124,11 +130,32 @@ export const makeStore = Effect.gen(function* () {
         UPDATE telegram_connection SET user_id = ${userId}, user_name = ${name}
         WHERE connection_id = ${connectionId}
       `,
-    setOffset: (connectionId: string, offset: number) =>
-      sql`
-        UPDATE telegram_connection SET update_offset = ${offset}
-        WHERE connection_id = ${connectionId}
+    setOffset,
+    /** Saves what the account sent and moves the offset past it, so Telegram sends it no more. */
+    keepUpdate: (input: {
+      connectionId: string;
+      updateId: number;
+      payload: string;
+      receivedAt: string;
+    }) =>
+      sql.withTransaction(
+        // Nothing is kept for a connection that ended meanwhile.
+        sql`
+          INSERT OR IGNORE INTO telegram_updates (connection_id, update_id, payload, received_at)
+          SELECT connection_id, ${input.updateId}, ${input.payload}, ${input.receivedAt}
+          FROM telegram_connection WHERE connection_id = ${input.connectionId}
+        `.pipe(Effect.andThen(setOffset(input.connectionId, input.updateId + 1))),
+      ),
+    openUpdates: (connectionId: string) =>
+      sql<{ updateId: number; payload: string; receivedAt: string }>`
+        SELECT update_id AS "updateId", payload, received_at AS "receivedAt"
+        FROM telegram_updates WHERE connection_id = ${connectionId} ORDER BY update_id
       `,
+    finishUpdate: (connectionId: string, updateId: number) =>
+      sql`
+        DELETE FROM telegram_updates
+        WHERE connection_id = ${connectionId} AND update_id = ${updateId}
+      `.pipe(Effect.asVoid),
     setLastPoll: (connectionId: string, at: string) =>
       sql`
         UPDATE telegram_connection SET last_poll_at = ${at} WHERE connection_id = ${connectionId}
@@ -278,6 +305,7 @@ export const forgetConnection = Effect.gen(function* () {
       Effect.andThen(sql`DELETE FROM telegram_buttons`),
       Effect.andThen(sql`DELETE FROM telegram_alerts`),
       Effect.andThen(sql`DELETE FROM telegram_starts`),
+      Effect.andThen(sql`DELETE FROM telegram_updates`),
     ),
   );
   yield* secrets.remove(TELEGRAM_TOKEN_SECRET);
