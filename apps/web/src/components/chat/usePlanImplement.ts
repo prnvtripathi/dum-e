@@ -13,7 +13,7 @@ import { thrownErrorMessage } from "@dume/client-runtime/errors";
 import { scopeThreadRef } from "@dume/client-runtime/environment";
 import type { EnvironmentId, PlanId, ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import type { RuntimeMode } from "@dume/contracts/providerPolicy";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import { type RefObject, useState } from "react";
 
@@ -64,11 +64,12 @@ export function usePlanImplement(input: {
   readonly modelName: string;
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   /** Shows the switch off until the client's shell has caught up with the server. */
-  readonly settleInteractionMode: (mode: "default", sequence: number) => void;
+  readonly settleInteractionMode: (threadKey: string, mode: "default", sequence: number) => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -114,15 +115,14 @@ export function usePlanImplement(input: {
     );
   };
 
-  const settle = (result: { readonly sequence?: number | undefined }) => {
-    if (result.sequence !== undefined) input.settleInteractionMode("default", result.sequence);
-  };
-
   const run = async (inNewThread: boolean) => {
+    // The route may change while the server answers.
+    const threadKey = input.routeThreadKey;
+    const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const thread = input.serverThread;
     const composer = input.composerRef.current;
     // The route's send lock, shared with the composer.
-    const { sendInFlight: lock } = draftSendState(input.routeThreadKey);
+    const { sendInFlight: lock } = draftSendState(threadKey);
     if (!input.supported || !thread || !active || !composer) return;
     if (blockedReason !== null || lock.current) return;
     // Reads the composer's agent and model; the draft and its attachments stay as they are.
@@ -165,6 +165,12 @@ export function usePlanImplement(input: {
         },
       });
 
+    const settle = (result: { readonly sequence?: number | undefined }) => {
+      if (result.sequence !== undefined) {
+        input.settleInteractionMode(threadKey, "default", result.sequence);
+      }
+    };
+
     const build = async () => {
       if (!inNewThread) {
         const result = await start(thread.id);
@@ -203,14 +209,31 @@ export function usePlanImplement(input: {
       settle(started.value);
       const threadRef = scopeThreadRef(environmentId, threadId);
       await waitForThreadShell(threadRef);
-      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+      const open = () =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+        });
+      // latestLocation also holds a pending navigation away.
+      if (router.latestLocation.pathname === sourcePathname) {
+        open();
+        return;
+      }
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt`Implementing the plan in a new thread`,
+          actionProps: { children: gt`Open`, onClick: open },
+        }),
+      );
     };
 
     lock.current = true;
-    setBusyKey(input.routeThreadKey);
+    setBusyKey(threadKey);
     await build().finally(() => {
       lock.current = false;
-      setBusyKey(null);
+      // Another thread's Implement may be running by now.
+      setBusyKey((current) => (current === threadKey ? null : current));
     });
   };
 
