@@ -20,7 +20,7 @@ export interface TelegramConnectionRow {
   readonly lastPollAt: string;
 }
 
-export const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
+const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   alertLevel: "balanced",
   quietHours: { enabled: true, start: "23:00", end: "07:00" },
   allowedProjectIds: [],

@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime";
 
 import { removeSecrets, shorten } from "../decisionLog/redact.ts";
 
-export const MESSAGE_MAX = 3_500;
+const MESSAGE_MAX = 3_500;
 const COMMAND_MAX = 3_000;
 const ANSWER_MAX = 2_000;
 const LABEL_MAX = 60;
