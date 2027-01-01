@@ -10,7 +10,7 @@ import type * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramThreads from "./TelegramThreads.ts";
 import type * as TelegramApi from "./TelegramApi.ts";
 
-const START_LABELS = { start: "Start now", cancel: "Cancel" } as const;
+const START_LABELS = { start: "Start now", plan: "Plan first", cancel: "Cancel" } as const;
 const LABELS = { ...START_LABELS, ...TelegramThreads.THREAD_LABELS };
 
 type Action = keyof typeof LABELS;
@@ -79,23 +79,21 @@ export const make = (
     sender: Sender,
   ) {
     const startId = yield* transport.randomId;
-    const proposed = yield* transport.run<{ text: string; startId?: string }, unknown>(
-      starts.propose({ startId, ...input }),
-      sender,
-      { text: FAILED },
-    );
+    const proposed = yield* transport.run<
+      { text: string; startId?: string; canPlan?: boolean },
+      unknown
+    >(starts.propose({ startId, ...input }), sender, { text: FAILED });
     if (Option.isNone(proposed)) return;
-    const { text, startId: saved } = proposed.value;
+    const { text, startId: saved, canPlan } = proposed.value;
+    const actions: ReadonlyArray<keyof typeof START_LABELS> = canPlan
+      ? ["start", "plan", "cancel"]
+      : ["start", "cancel"];
     yield* reply(
       sender,
       text,
       saved === undefined
         ? undefined
-        : (["start", "cancel"] as const).map((action) => ({
-            text: LABELS[action],
-            action,
-            value: saved,
-          })),
+        : actions.map((action) => ({ text: LABELS[action], action, value: saved })),
     );
   });
 
@@ -118,7 +116,10 @@ export const make = (
         .tap(action, value, `telegram:thread:${groupId}`)
         .pipe(Effect.map((result): Outcome => ({ ...result, ack: "Done", done: true })));
     }
-    const started = action === "cancel" ? starts.cancel(value) : starts.confirm(value);
+    const started =
+      action === "cancel"
+        ? starts.cancel(value)
+        : starts.confirm(value, action === "plan" ? "plan" : "default");
     return started.pipe(
       Effect.map((result): Outcome => ({
         text: result.text,

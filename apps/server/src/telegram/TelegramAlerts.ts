@@ -17,7 +17,7 @@ import {
 } from "./alertContent.ts";
 import type * as TelegramStore from "./TelegramStore.ts";
 import * as TelegramThreads from "./TelegramThreads.ts";
-import type { TelegramThreadWorld } from "./TelegramThreadWorld.ts";
+import type { ReadyPlan, TelegramThreadWorld } from "./TelegramThreadWorld.ts";
 import type { AlertProject, TelegramWorld } from "./TelegramWorld.ts";
 
 const KEEP_ROWS = Duration.days(30);
@@ -244,10 +244,49 @@ export const make = (
     } satisfies Candidate;
   });
 
+  /** Plans of tasks started from here, which wait to be built. */
+  const planCandidates = Effect.fnUntraced(function* (
+    projects: ReadonlyMap<string, AlertProject>,
+    plans: ReadonlyArray<ReadyPlan>,
+  ) {
+    const candidates: Array<Candidate> = [];
+    for (const plan of plans) {
+      const key = `plan:${plan.planId}`;
+      if ((yield* store.alert(key)) !== undefined) continue;
+      const thread = yield* world.thread(plan.threadId);
+      const project = thread === undefined ? undefined : projects.get(thread.projectId);
+      if (thread === undefined || project === undefined) continue;
+      const about = yield* aboutThread(
+        key,
+        plan.threadId,
+        [
+          `The plan is ready: ${oneLine(project.title)} · ${oneLine(thread.title)}`,
+          "Reply to this message to ask for changes.",
+          "From the agent:",
+          plain(plan.markdown),
+        ].join("\n"),
+      );
+      const implement = (yield* store.settings).allowCommands
+        ? [
+            TelegramThreads.threadButton("thread-implement", {
+              threadId: plan.threadId,
+              planId: plan.planId,
+            }),
+          ]
+        : [];
+      candidates.push({
+        ...about,
+        message: { text: about.message.text, buttons: [...implement, ...about.message.buttons] },
+      });
+    }
+    return candidates;
+  });
+
   /** The end or pause of a task started from Telegram, kept until the phone has it. */
   const startCandidates = Effect.fnUntraced(function* (
     settings: TelegramSettings,
     projects: ReadonlyMap<string, AlertProject>,
+    planned: ReadonlySet<string>,
   ) {
     const candidates: Array<Candidate> = [];
     for (const start of yield* store.untoldStarts) {
@@ -258,6 +297,8 @@ export const make = (
         if (alert.messageId !== null) yield* store.toldStart(start.startId);
         continue;
       }
+      // A plan that waits is the news; the task has not finished.
+      if (planned.has(start.threadId)) continue;
       const project = projects.get(start.projectId);
       const thread = yield* world.thread(start.threadId);
       const named =
@@ -366,7 +407,13 @@ export const make = (
     yield* send(yield* requestCandidates(settings, [...projects.keys()]));
     yield* send(yield* nightCandidates(settings, projects));
     yield* send(yield* workflowCandidates(projects));
-    yield* send(yield* startCandidates(settings, projects));
+    const plans = yield* threadWorld.readyPlans(
+      (yield* store.recentStarts).map((start) => start.threadId),
+    );
+    yield* send(yield* planCandidates(projects, plans));
+    yield* send(
+      yield* startCandidates(settings, projects, new Set(plans.map((plan) => plan.threadId))),
+    );
     if (settings.alertLevel === "everything") yield* send(yield* newsCandidates(projects, ended));
   });
 

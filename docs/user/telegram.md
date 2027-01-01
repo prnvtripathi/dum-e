@@ -39,7 +39,7 @@ Messages from other accounts, groups and forwarded messages are ignored. `/stop`
 
 Send `project: what to do`, for example `shop: fix the empty cart`. The project name is the one in the app, in any
 case, and it must be ticked in the allowed list. The bot shows the project, agent, model, mode and your text, with
-**Start now** and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
+**Start now**, **Plan first** (for agents that can plan) and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
 
 - The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or asking
   for approval when the agent has no Auto. A project without a Git repository runs in its folder.
@@ -48,6 +48,11 @@ case, and it must be ticked in the allowed list. The bot shows the project, agen
 - The bot tells you when the task first finishes or fails, unless the alert level is Only when stuck.
 
 A name that is unknown, not allowed or used by two projects gets the same answer, which lists the allowed names.
+
+### Plan first
+
+The agent writes a plan and does not build yet. The bot sends the plan, cut to one message, with **Implement**, which
+does what the app's button does, once. To ask for changes, reply to the plan.
 
 ## Alerts
 
@@ -97,7 +102,7 @@ scan finds something.
 ## What Telegram can see
 
 Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command
-of a permission request with its folder, and a night's task titles and summary. Before text leaves, Dum-E removes keys
+of a permission request with its folder, a night's task titles and summary, and the text of a plan. Before text leaves, Dum-E removes keys
 of common shapes. It cannot recognise a plain password, and a quoted line of code can get through.
 
 ## Disconnect

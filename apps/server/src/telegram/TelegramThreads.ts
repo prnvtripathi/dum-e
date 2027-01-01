@@ -19,6 +19,7 @@ const Payload = Schema.fromJsonString(
   Schema.Struct({
     threadId: Schema.String,
     text: Schema.optionalKey(Schema.String),
+    planId: Schema.optionalKey(Schema.String),
     target: Schema.optionalKey(
       Schema.Struct({
         repository: Schema.String,
@@ -38,6 +39,7 @@ export const THREAD_LABELS = {
   "thread-pr": "Open pull request",
   "thread-open": "Open",
   "thread-send": "Send",
+  "thread-implement": "Implement",
   "thread-drop": "Cancel",
 } as const;
 export type ThreadAction = keyof typeof THREAD_LABELS;
@@ -53,7 +55,7 @@ export interface ThreadReply {
   readonly buttons?: ReadonlyArray<ThreadButton> | undefined;
 }
 
-const threadButton = (action: ThreadAction, payload: typeof Payload.Type): ThreadButton => ({
+export const threadButton = (action: ThreadAction, payload: typeof Payload.Type): ThreadButton => ({
   text: THREAD_LABELS[action],
   action,
   value: encodePayload(payload),
@@ -136,7 +138,7 @@ export const make = (
   const tap = Effect.fnUntraced(function* (action: ThreadAction, value: string, commandId: string) {
     const payload = decodePayload(value);
     if (payload._tag === "None") return { text: "This button no longer works." };
-    const { threadId, text, target } = payload.value;
+    const { threadId, text, planId, target } = payload.value;
     if (action === "thread-drop") return { text: "Cancelled." };
     const state = yield* check(threadId, action === "thread-stop");
     if (typeof state === "string") return { text: state };
@@ -153,6 +155,10 @@ export const make = (
           if (text === undefined) return { text: "This button no longer works." };
           yield* threads.instruct({ ...command, text });
           return { text: "Sent." };
+        case "thread-implement":
+          if (planId === undefined) return { text: "This button no longer works." };
+          yield* threads.implement({ ...command, planId });
+          return { text: "Implementing the plan." };
         case "thread-pr": {
           const preview = yield* threads.pullRequest(threadId);
           if (preview.type === "refused") return { text: preview.reason };

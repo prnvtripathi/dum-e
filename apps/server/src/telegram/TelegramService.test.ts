@@ -47,6 +47,7 @@ import { startMode } from "./TelegramStarts.ts";
 import { TelegramWorld } from "./TelegramWorld.ts";
 import {
   type PullRequestPreview,
+  type ReadyPlan,
   layer as TelegramThreadWorldLive,
   TelegramThreadWorld,
   type ThreadState,
@@ -121,6 +122,7 @@ const makeWorld = () => ({
     projectId: string;
     prompt: string;
     runtimeMode: RuntimeMode;
+    interactionMode: string;
     actor: string;
   }>,
   threads: new Map<string, { projectId: string; title: string }>(),
@@ -128,12 +130,14 @@ const makeWorld = () => ({
   nextThread: 0,
   states: new Map<string, ThreadState>(),
   changed: new Set<string>(),
+  plans: new Map<string, ReadyPlan>(),
   pullRequest: {
     type: "ready",
     target: { repository: "github.com/acme/shop", branch: "fix-cart", base: "main", title: "Cart" },
     uncommitted: false,
   } as PullRequestPreview,
   done: [] as Array<Array<string>>,
+  canPlan: true,
 });
 type World = ReturnType<typeof makeWorld>;
 
@@ -178,11 +182,12 @@ const fakeWorld = (world: World) =>
         agent: "Claude",
         model: "Sonnet",
         mode: world.mode,
+        canPlan: world.canPlan,
         inFolder: false,
       })),
     stopped: Effect.sync(() => world.stopped),
     newThreadId: () => Effect.sync(() => `thread-${(world.nextThread += 1)}`),
-    startTask: ({ commandId, threadId, projectId, prompt, runtimeMode }) =>
+    startTask: ({ commandId, threadId, projectId, prompt, runtimeMode, interactionMode }) =>
       Effect.gen(function* () {
         const actor = yield* DecisionActor;
         world.launches.push({
@@ -191,6 +196,7 @@ const fakeWorld = (world: World) =>
           projectId,
           prompt,
           runtimeMode,
+          interactionMode,
           actor: actor.kind === "rule" ? actor.name : actor.kind,
         });
         world.threads.set(threadId, { projectId, title: prompt });
@@ -220,6 +226,17 @@ const fakeThreads = (world: World) =>
       }),
     instruct: ({ threadId, text }) => did(world, "instruct", threadId, text),
     resume: ({ threadId }) => did(world, "resume", threadId).pipe(Effect.as(true)),
+    implement: ({ threadId, planId }) =>
+      Effect.gen(function* () {
+        if (!world.plans.delete(planId)) {
+          return yield* new TelegramError({ message: "That plan was already built or replaced." });
+        }
+        yield* did(world, "implement", threadId, planId);
+      }),
+    readyPlans: (threadIds) =>
+      Effect.sync(() =>
+        [...world.plans.values()].filter((plan) => threadIds.includes(plan.threadId)),
+      ),
     pullRequest: () => Effect.sync(() => world.pullRequest),
     openPullRequest: (threadId, target) =>
       did(world, "open", threadId, target.branch).pipe(
@@ -1005,7 +1022,7 @@ it.live("starts a task only after a tap, and only in an allowed project", () =>
       const [startNow] = asked.buttons;
       assert.deepEqual(
         asked.buttons.map((button) => button.text),
-        ["Start now", "Cancel"],
+        ["Start now", "Plan first", "Cancel"],
       );
       yield* deliver(context, () => fake.tap(STRANGER, startNow!.data));
       assert.lengthOf(world.launches, 0);
@@ -1018,13 +1035,14 @@ it.live("starts a task only after a tap, and only in an allowed project", () =>
             projectId: "p1",
             prompt: "fix the empty cart",
             runtimeMode: "auto",
+            interactionMode: "default",
             actor: "Telegram",
           },
         ],
       );
 
       const cancelled = yield* askFor(context, "shop: never mind");
-      assert.include(yield* tap(context, cancelled.buttons[1]!), "Cancelled");
+      assert.include(yield* tap(context, cancelled.buttons[2]!), "Cancelled");
       yield* tap(context, cancelled.buttons[0]!);
       assert.lengthOf(world.launches, 1);
     }),
@@ -1263,6 +1281,32 @@ it.live("resumes a paused task, and opens a pull request only after showing it",
       assert.include(yield* tap(context, preview.buttons[0]!), "pull/1");
       yield* tap(context, preview.buttons[0]!);
       assert.deepEqual(world.done, [["open", threadId, "fix-cart"]]);
+    }),
+  ),
+);
+
+it.live("sends a finished plan with Implement, which builds it once", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, world } = context;
+      const threadId = yield* startedTask(context, 1);
+      assert.equal(world.launches[0]!.interactionMode, "plan");
+      world.plans.set("plan-1", { planId: "plan-1", threadId, markdown: "# Cart\n1. Fix it" });
+      world.outcomes.set(threadId, "completed");
+      const plan = yield* told(context);
+      assert.include(plan.text, "The plan is ready");
+      assert.include(plan.text, "1. Fix it");
+      // The plan is the news, not that planning finished.
+      assert.notInclude(fake.sent.map((message) => message.text).join("\n"), "task finished");
+      assert.equal((yield* replyTo(context, plan, "use a guard")).text, "Sent.");
+      const [implement] = plan.buttons;
+      assert.include(yield* tap(context, implement!), "Implementing");
+      yield* tap(context, implement!);
+      assert.deepEqual(world.done, [
+        ["instruct", threadId, "use a guard"],
+        ["implement", threadId, "plan-1"],
+      ]);
     }),
   ),
 );

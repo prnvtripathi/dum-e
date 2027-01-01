@@ -1,9 +1,10 @@
 // The server's side of what the phone does to one thread: each action is the app's own path.
-import { CommandId, MessageId, ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
+import { CommandId, MessageId, PlanId, ProjectId, ThreadId } from "@dume/contracts/baseSchemas";
 import { GitCommandError } from "@dume/contracts/git";
 import { TelegramError } from "@dume/contracts/telegram";
 import { normalizeGitRemoteUrl } from "@dume/shared/git";
 import { MANUAL_CONTINUATION_FALLBACK_TEXT } from "@dume/shared/orchestrationV2ThreadError";
+import { buildPlanImplementationPrompt } from "@dume/shared/proposedPlanText";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import { oneLine } from "./alertContent.ts";
 const ACTIVE: ReadonlyArray<string> = ThreadManagementService.ACTIVE_RUN_STATUSES;
 /** Run limits that hold a thread until a person goes on. The agents limit frees itself. */
 const HELD_BY = ["time", "turns", "tokens"];
+const PLANS_LOOKED_AT = 50;
 
 const isGitCommandError = Schema.is(GitCommandError);
 const isHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
@@ -66,6 +68,12 @@ export type PullRequestPreview =
   | { readonly type: "open"; readonly url: string }
   | { readonly type: "refused"; readonly reason: string };
 
+export interface ReadyPlan {
+  readonly planId: string;
+  readonly threadId: string;
+  readonly markdown: string;
+}
+
 interface Command {
   readonly commandId: string;
   readonly threadId: string;
@@ -84,6 +92,14 @@ export class TelegramThreadWorld extends Context.Service<
     ) => Effect.Effect<void, TelegramError>;
     /** False when there was nothing held to go on with. */
     readonly resume: (input: Command) => Effect.Effect<boolean, TelegramError>;
+    /** The app's Implement. Refused once the plan was built or replaced. */
+    readonly implement: (
+      input: Command & { readonly planId: string },
+    ) => Effect.Effect<void, TelegramError>;
+    /** The finished plans of these threads that still wait to be built. */
+    readonly readyPlans: (
+      threadIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<ReadyPlan>>;
     readonly pullRequest: (threadId: string) => Effect.Effect<PullRequestPreview>;
     /** Opens exactly what `pullRequest` showed, or fails if that is no longer what would go out. */
     readonly openPullRequest: (
@@ -280,6 +296,61 @@ export const layer = Layer.effect(
       return true;
     });
 
+    const implement = Effect.fn("TelegramThreadWorld.implement")(function* (
+      input: Command & { readonly planId: string },
+    ) {
+      const shell = yield* shellOf(input.threadId);
+      const [plan] = yield* sql<{ markdown: string; status: string }>`
+        SELECT json_extract(payload_json, '$.markdown') AS "markdown", status
+        FROM orchestration_v2_projection_plans
+        WHERE plan_id = ${input.planId} AND thread_id = ${input.threadId}
+          AND kind = 'proposed_plan'
+      `.pipe(Effect.orDie);
+      if (shell === undefined || plan === undefined) return yield* failed("That plan is gone.");
+      const sent = yield* threads
+        .dispatch({
+          ...message(input, buildPlanImplementationPrompt(plan.markdown)),
+          sourcePlanRef: { threadId: shell.id, planId: PlanId.make(input.planId) },
+          dispatchMode: { type: "start_immediately" },
+        })
+        .pipe(
+          withinAuto,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.fail(
+                  failed(
+                    plan.status === "active"
+                      ? "The plan could not be built now. Check the app."
+                      : "That plan was already built or replaced.",
+                  ),
+                ),
+          ),
+        );
+      if (sent.replayed !== true) {
+        yield* record(`Implement the plan: ${oneLine(shell.title)}`, shell.projectId, shell.id);
+      }
+    });
+
+    const readyPlans = Effect.fn("TelegramThreadWorld.readyPlans")(function* (
+      threadIds: ReadonlyArray<string>,
+    ) {
+      if (threadIds.length === 0) return [];
+      return yield* sql<ReadyPlan>`
+        SELECT plan.plan_id AS "planId", plan.thread_id AS "threadId",
+          json_extract(plan.payload_json, '$.markdown') AS "markdown"
+        FROM orchestration_v2_projection_plans AS plan
+        WHERE ${sql.in("plan.thread_id", threadIds)}
+          AND plan.kind = 'proposed_plan' AND plan.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS run
+            WHERE run.thread_id = plan.thread_id
+              AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          )
+        LIMIT ${PLANS_LOOKED_AT}
+      `.pipe(Effect.orDie);
+    });
+
     const runGit = (cwd: string, args: ReadonlyArray<string>) =>
       git
         .execute({ operation: "TelegramThreadWorld", cwd, args, allowNonZeroExit: true })
@@ -419,6 +490,8 @@ export const layer = Layer.effect(
       stop,
       instruct,
       resume,
+      implement,
+      readyPlans,
       pullRequest,
       openPullRequest,
     });
