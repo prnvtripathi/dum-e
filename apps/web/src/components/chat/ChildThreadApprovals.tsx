@@ -5,6 +5,7 @@ import type { ScopedThreadRef } from "@dume/contracts/environment";
 import type { ChildThreadApproval } from "@dume/client-runtime/state/thread-requests";
 import {
   fullAccessOverrideExplanation,
+  WITHOUT_SANDBOX_NOTICE,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@dume/client-runtime/state/thread-requests";
 import {
@@ -63,6 +64,9 @@ function ChildApproval({
         <p className="mt-2 text-warning">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
+      ) : null}
+      {approval.withoutSandbox ? (
+        <p className="mt-2 text-warning">{messages(WITHOUT_SANDBOX_NOTICE)}</p>
       ) : null}
       {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
       {approval.fullAccessOverride ? (

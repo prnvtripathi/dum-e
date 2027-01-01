@@ -784,6 +784,28 @@ it.live("sends each request of an allowed project once, and nothing of any other
   ),
 );
 
+it.live("says when a command would run without the sandbox, and holds a tap to what it said", () =>
+  run(
+    Effect.gen(function* () {
+      const context = yield* alerting;
+      const { fake, service, world } = context;
+      world.requests.set("r1", { ...command, withoutSandbox: true });
+      world.requests.set("r2", command);
+      yield* service.look;
+      const [open, ordinary] = fake.sent.slice(-2);
+      assert.include(
+        open!.text,
+        "It asks to run without Claude's sandbox.\nFrom the agent:\nrm -rf build",
+      );
+      assert.notInclude(ordinary!.text, "sandbox");
+      world.requests.set("r2", { ...command, withoutSandbox: true });
+      yield* deliver(context, () => fake.tap(ME, ordinary!.buttons[0]!.data));
+      assert.include(fake.answers.at(-1), "has changed");
+      assert.lengthOf(world.responses, 0);
+    }),
+  ),
+);
+
 it.live("offers only Stop beside a request that must be answered in the app", () =>
   run(
     Effect.gen(function* () {

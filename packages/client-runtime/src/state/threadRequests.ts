@@ -64,6 +64,7 @@ export interface ThreadPendingApproval {
   readonly detail?: string;
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
+  readonly withoutSandbox?: true;
   readonly appName?: string;
   /** Set when Dum-E itself asks to run a repository's push hooks; `detail` is the same in one sentence. */
   readonly pushHooks?: ProviderApprovalPushHooks;
@@ -316,6 +317,8 @@ export function pushHooksApprovalRows(
     })),
   ];
 }
+
+export const WITHOUT_SANDBOX_NOTICE = msg("It asks to run without Claude's sandbox.");
 
 export const FULL_ACCESS_OVERRIDE_QUESTION = msg("Why am I being asked this?");
 
@@ -588,6 +591,7 @@ export function derivePendingThreadRequests(
       ...(item?.type === "approval_request" && item.fullAccessOverride
         ? { fullAccessOverride: item.fullAccessOverride }
         : {}),
+      ...(item?.type === "approval_request" && item.withoutSandbox ? { withoutSandbox: true } : {}),
       ...(item?.type === "approval_request" && item.appName ? { appName: item.appName } : {}),
       ...(item?.type === "approval_request" && item.pushHooks ? { pushHooks: item.pushHooks } : {}),
       ...(item?.type === "approval_request" && item.options !== undefined

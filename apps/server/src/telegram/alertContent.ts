@@ -68,6 +68,8 @@ export interface AlertRequest {
   readonly kind: "question" | "approval";
   /** Set only when the request is exactly this command, which the agent is about to run. */
   readonly command?: string | undefined;
+  /** The command asks to run outside Claude's sandbox. */
+  readonly withoutSandbox?: boolean | undefined;
   /** Set only for a question from an agent. */
   readonly questions?: ReadonlyArray<AlertQuestion> | undefined;
   /** It asks to push a branch and run the hooks of its repository. */
@@ -111,7 +113,7 @@ export const renderRequest = (request: AlertRequest, allowCommands: boolean): Re
     const text =
       command === undefined
         ? ""
-        : `${head(request)}\nFolder: ${plain(request.folder)}\nThe agent asks to run this command.\nFrom the agent:\n${command}`;
+        : `${head(request)}\nFolder: ${plain(request.folder)}\nThe agent asks to run this command.\n${request.withoutSandbox ? "It asks to run without Claude's sandbox.\n" : ""}From the agent:\n${command}`;
     const whole =
       command !== undefined &&
       !request.fullAccess &&
@@ -173,6 +175,8 @@ export const requestFingerprint = (request: AlertRequest) =>
     request.kind,
     request.command ?? null,
     request.questions ?? null,
+    // Added only when set, so what was sent before an update still matches.
+    ...(request.withoutSandbox ? ["without-sandbox"] : []),
   ]);
 
 /** A reply as the agent gets it: cut, and saying where it came from. */

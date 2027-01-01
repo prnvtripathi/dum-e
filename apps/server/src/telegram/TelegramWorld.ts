@@ -19,6 +19,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
@@ -139,6 +140,7 @@ export const layer = Layer.effect(
   TelegramWorld,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const fileSystem = yield* FileSystem.FileSystem;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const hub = yield* MilestoneHub.MilestoneHub;
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -225,6 +227,7 @@ export const layer = Layer.effect(
           approval?.fullAccessOverride !== undefined,
         kind: found.kind === "user_input" ? "question" : "approval",
         command: approval === undefined ? undefined : wholeCommand(approval.prompt, tool?.input),
+        withoutSandbox: approval?.withoutSandbox === true,
         pushesWithHooks: approval?.pushHooks !== undefined,
         questions: item?.type === "user_input_request" ? item.questions : undefined,
       };
@@ -472,6 +475,7 @@ export const layer = Layer.effect(
         Effect.provideService(VcsProcess.VcsProcess, vcsProcess),
         Effect.provideService(RunGate.RunGate, runGate),
         Effect.provideService(ProjectNotes.ProjectNotes, projectNotes),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
       ),
       workflowQuestions: workflows.questions.pipe(
         Effect.map((questions) =>

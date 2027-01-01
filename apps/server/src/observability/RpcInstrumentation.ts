@@ -226,6 +226,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectNotesSave]: "orchestration",
   [WS_METHODS.projectNotesDelete]: "orchestration",
   [WS_METHODS.decisionLogList]: "orchestration",
+  [WS_METHODS.runLimitLiftSet]: "orchestration",
+  [WS_METHODS.runLimitLiftState]: "orchestration",
   [WS_METHODS.projectsCreateFromThread]: "orchestration",
   [WS_METHODS.threadsMoveWorkspace]: "orchestration",
   [WS_METHODS.shellOpenInEditor]: "workspace",

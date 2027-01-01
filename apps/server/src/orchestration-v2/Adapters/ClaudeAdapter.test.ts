@@ -1714,6 +1714,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     const presentation = ClaudeAdapter.claudeApprovalPresentation({
       permissionMode: "bypassPermissions",
       prompt: 'Claude wants to run rm -r -- "$rr/$h"',
+      toolInput: {},
       callbackOptions: {
         decisionReason: "\u001b[33mDangerous rm on a path built from a variable\u001b[39m",
         suppressAlwaysAllowRule: true,
@@ -1727,6 +1728,20 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         { decision: "accept", label: "Approve" },
       ],
     });
+  });
+
+  it("says when a command asks to run without Claude's sandbox", () => {
+    const shown = (toolInput: Record<string, unknown>) =>
+      ClaudeAdapter.claudeApprovalPresentation({
+        permissionMode: "default",
+        prompt: "make",
+        toolInput,
+        callbackOptions: {},
+      });
+    assert.deepEqual(shown({ command: "make", dangerouslyDisableSandbox: true }), {
+      withoutSandbox: true,
+    });
+    assert.deepEqual(shown({ command: "make", dangerouslyDisableSandbox: false }), {});
   });
 
   // regression: #15892 #27854 explicit refusals stay user_reject and preserve user feedback
