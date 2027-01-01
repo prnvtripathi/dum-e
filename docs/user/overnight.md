@@ -1,6 +1,6 @@
 # Overnight tasks
 
-The `overnight` workflow builds up to five small tasks while you are away, one at a time, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It pushes nothing and leaves your other branches alone: you read that branch in the morning and merge it yourself.
+The `overnight` workflow builds up to five small tasks while you are away, one at a time, and combines each one that passes its checks and a review by a second model into a branch named `overnight/<date>`. It also pushes each combined task's own branch and opens a [pull request](#pull-requests) for it. It merges nothing and leaves your other branches alone: you decide in the morning.
 
 ## This is not a sandbox
 
@@ -89,12 +89,13 @@ dume workflow start overnight --key "$(date +%F)-1" --input "$(cat tonight.json)
 | `reviewer`       | The instance and model that reads each change. Another model than the builder's                                                                                         |
 | `setup`          | Commands run before the checks, on a fresh checkout each time                                                                                                           |
 | `checks`         | Commands that must all pass. An agent saying it is done counts for nothing                                                                                              |
-| `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from the night's branch                                                                      |
+| `needs`          | Numbers of earlier tasks. All must be combined first, and this task starts from their work and nothing else                                                             |
 | `mayChange`      | Protected files this task may change, as paths from the repository's root                                                                                               |
 | `base`           | What the tasks start from. The project folder's current commit by default                                                                                               |
 | `remote`         | The remote the secret scan compares against, `origin` by default                                                                                                        |
 | `limits`         | `taskMinutes` 120, `turnMinutes` 60, `checkMinutes` 20, `nightHours` 8, and the quota caps in percent: `session` 80 (5-hour limit) and `longer` 70 (weekly and monthly) |
 | `threadLinks`    | `false` leaves the build thread's ID off the merge commits                                                                                                              |
+| `pullRequests`   | `false` pushes nothing and opens no pull requests                                                                                                                       |
 | `writtenSummary` | `false` leaves out the model's line about the night, and sends nothing for it                                                                                           |
 
 The `--key` names the run: starting again with the same key returns that run and starts nothing, even one that stopped. Use a fresh key for each try: `-1`, then `-2`.
@@ -163,6 +164,14 @@ Each reviewed task is merged into `overnight/<date>` with a merge commit of its 
 
 Each merge commit ends with `Dume-Thread: workflow:<id>`, which opens the build thread ([commit links](./source-control.md)). The ID says nothing about you, but it is public once you push.
 
+## Pull requests
+
+Once a task is combined, the night pushes its branch and opens a pull request against the default branch, then waits up to an hour for CI. A task that needs one other is opened against that task's branch. One that needs several is opened against the default branch and shows their commits until they merge.
+
+A failing CI goes back to the builder, within the same two fix rounds. A task whose CI still fails is not listed as ready. If a pull request cannot be opened, the task stays on the night's branch and the result says why.
+
+Pushing runs your repository's CI on code an agent wrote, with whatever that CI can reach. Merging a pull request during the night moves the default branch, which [stops the night](#if-main-moves). To push nothing, set `"pullRequests": false`.
+
 ## If `main` moves
 
 The night notes where the default branch is, here and on the remote, and looks again after every agent turn. If either has moved, even by your own push, the night stops: it says from which commit to which, and combines nothing more. This notices a change and cannot prevent one. If the remote cannot be read, the night goes on, and the result says `main` is not confirmed unchanged.
@@ -223,4 +232,4 @@ Also drop the tasks that needed it, newest first. The night checked the branch w
 
 ## Try it without cost
 
-In a development copy of Dum-E, add `"trial": true` and use the Replay (dev) agent: `"builder": { "instanceId": "devReplay", "model": "worker" }` and `"reviewer": { "instanceId": "devReplay", "model": "reviewer" }`. Both follow `.dume-worker.json` in the repository instead of thinking. A review's prompt starts with `Review: <title>`, so put the rules for reviews above the rules for builds. A trial lets that agent, and nothing else, past the unattended-work check. All other checks still apply.
+In a development copy of Dum-E, add `"trial": true` and use the Replay (dev) agent: `"builder": { "instanceId": "devReplay", "model": "worker" }` and `"reviewer": { "instanceId": "devReplay", "model": "reviewer" }`. Both follow `.dume-worker.json` in the repository instead of thinking. A review's prompt starts with `Review: <title>`, so put the rules for reviews above the rules for builds. A trial lets that agent, and nothing else, past the unattended-work check. All other checks still apply. A trial pushes nothing and opens no pull requests unless you also set `"pullRequests": true`.

@@ -116,6 +116,7 @@ export const question = (night: {
   readonly branch: string;
   readonly threadLinks: boolean;
   readonly writtenSummary?: boolean | undefined;
+  readonly pullRequests?: boolean | undefined;
   readonly setup: ReadonlyArray<string>;
   readonly tasks: ReadonlyArray<PromptTask>;
   readonly limits: {
@@ -150,12 +151,19 @@ export const question = (night: {
         : []),
       ...capLines(night.limits),
       `- Combine what passes into ${code(night.branch)}${night.threadLinks ? ", each merge naming its build thread" : ""}`,
+      ...(night.pullRequests === true
+        ? [
+            `- **Pushes each combined task's branch to your git host and opens a pull request for it**, which runs its CI there. A failing CI goes back to the builder. Nothing is merged`,
+          ]
+        : []),
       ...(night.writtenSummary === true
         ? [`- Afterwards: ${modelName(night.reviewer)} writes one line about the night`]
         : []),
       `- Up to ${night.limits.nightHours} hours, ${night.limits.taskMinutes} minutes a task, from ${code(night.base.slice(0, 10))}`,
     ].join("\n"),
-    "Runs on this computer, under your account. Your branches are not changed and nothing is pushed.",
+    night.pullRequests === true
+      ? "Runs on this computer, under your account. Your branches are not changed, and only the night's task branches are pushed."
+      : "Runs on this computer, under your account. Your branches are not changed and nothing is pushed.",
     "What each task's builder is told to do, as written. A mark like ⟨U+202E⟩ stands for a character you would not see.",
     ...night.tasks.flatMap((task, index) => [
       `**Task ${index + 1}: ${plain(task.title)}**`,

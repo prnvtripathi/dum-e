@@ -593,6 +593,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
       Layer.provide(layerPullRequestService),
+      Layer.provide(layerGitManager),
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
   ),

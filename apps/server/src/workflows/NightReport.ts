@@ -74,12 +74,14 @@ const task = (input: {
   readonly rounds?: number | undefined;
   readonly openFindings?: number | undefined;
   readonly size?: NightReportTask["size"];
+  readonly pullRequest?: NightReportTask["pullRequest"];
 }): NightReportTask => {
   const threadId = string(input.threadId);
   return {
     title: line(input.title, TITLE_LENGTH) ?? "",
     ...(input.number === undefined ? {} : { number: input.number }),
     ...(input.detail === undefined ? {} : { detail: input.detail }),
+    ...(input.pullRequest === undefined ? {} : { pullRequest: input.pullRequest }),
     ...(threadId === undefined || threadId.length > TITLE_LENGTH ? {} : { threadId }),
     ...(input.rounds === undefined ? {} : { rounds: input.rounds }),
     ...(input.openFindings === undefined ? {} : { openFindings: input.openFindings }),
@@ -167,6 +169,17 @@ const withNotes = Effect.fnUntraced(function* (grouped: ReturnType<typeof group>
   };
 });
 
+function pullRequest(value: unknown): NightReportTask["pullRequest"] {
+  const found = fields(value);
+  const url = string(found?.url);
+  const ci = string(found?.ci);
+  // The page links to it, so nothing but a web address gets there.
+  if (url === undefined || !url.startsWith("https://")) return undefined;
+  return ci === "passing" || ci === "failing" || ci === "pending" || ci === "none"
+    ? { url, ci }
+    : undefined;
+}
+
 /** The tasks of a finished night, by what each asks of you. */
 function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>) {
   const decisions: Array<NightReportDecision> = [];
@@ -186,6 +199,7 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
       rounds: count(outcome.rounds),
       openFindings: list(outcome.findings)?.length,
       size: size(outcome.size),
+      pullRequest: pullRequest(outcome.pr),
     };
     // 1.1.0 nights say `asked: true`, with what kind of question at the start of the reason.
     const old = reason?.match(/^(blocked|tests_look_wrong): /);
@@ -198,8 +212,10 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
       });
       continue;
     }
-    const entry = task({ ...about, detail: firstLine(reason) });
-    if (status === "combined") ready.push(entry);
+    const entry = task({ ...about, detail: firstLine(reason ?? string(outcome.prNote)) });
+    // A task whose CI fails is never ready, though its work is on the night's branch.
+    if (status === "combined" && about.pullRequest?.ci !== "failing") ready.push(entry);
+    else if (status === "combined") failed.push(entry);
     else if (status === "parked") failed.push(entry);
     else if (status === "skipped" || status === "not_run") didNotRun.push(entry);
     else unknown.push(entry);

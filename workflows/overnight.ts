@@ -22,6 +22,7 @@ import {
 } from "./overnight/combine.ts";
 import { changedSize, commitOf, descendsFrom, git, worktreeOf } from "./overnight/git.ts";
 import {
+  block,
   buildBrief,
   cut,
   DEFAULT_CAPS,
@@ -43,6 +44,7 @@ import {
 } from "./overnight/settings.ts";
 
 const { workflow, step, agent, ask, sleep, stop, title, agents, quota, secrets, nightData } = Dume;
+const { pullRequests } = Dume;
 
 /** Beside this file, so that copying a new version of the workflow leaves it alone. */
 const SETTINGS = NodeURL.fileURLToPath(new URL("./overnight/settings.json", import.meta.url));
@@ -84,7 +86,7 @@ const Input = Schema.Struct({
   setup: Schema.optional(Commands),
   /** What every task starts from: the project folder's HEAD when left out. */
   base: Schema.optional(Text),
-  /** Where the secret scan reads a push would go. Nothing is pushed. */
+  /** Where the secret scan reads a push would go. */
   remote: Schema.optional(Text),
   limits: Schema.optional(
     Schema.Struct({
@@ -96,6 +98,8 @@ const Input = Schema.Struct({
       longer: Schema.optionalKey(Positive),
     }),
   ),
+  /** `false` pushes nothing and opens no pull requests, as in a trial left to itself. */
+  pullRequests: Schema.optional(Schema.Boolean),
   /** `false` leaves the build thread's line off the merge commits. */
   threadLinks: Schema.optional(Schema.Boolean),
   /** `false` leaves out the reviewer model's line about the night. */
@@ -126,6 +130,8 @@ const Night = Schema.Struct({
   /** The night's own branch, `overnight/<date>`. */
   branch: Schema.String,
   threadLinks: Schema.Boolean,
+  /** Absent in a night approved before pull requests, which then pushes nothing. */
+  pullRequests: Schema.optional(Schema.Boolean),
   /** Absent in a night approved before there was a line, which then writes none. */
   writtenSummary: Schema.optional(Schema.Boolean),
   // From `settings.json`, read once with the input. Absent when it says nothing.
@@ -191,6 +197,15 @@ const Outcome = Schema.Struct({
   merge: Schema.optional(Schema.String),
   /** The builder could not go on without an answer: `reason` holds its question. */
   asked: Schema.optional(Schema.Literals(["blocked", "tests_look_wrong"])),
+  /** The task's pull request and what its CI said last. */
+  pr: Schema.optional(
+    Schema.Struct({
+      url: Schema.String,
+      ci: Schema.Literals(["passing", "failing", "pending", "none"]),
+    }),
+  ),
+  /** Why there is no pull request, or why CI was left failing. */
+  prNote: Schema.optional(Schema.String),
   /** What the task's own branch changes, not the merge. */
   size: Schema.optional(
     Schema.Struct({ files: Schema.Number, added: Schema.Number, removed: Schema.Number }),
@@ -473,6 +488,8 @@ const prepare = (input: typeof Input.Type, runId: string) =>
       askedAt: now.getTime(),
       branch: combined,
       threadLinks: input.threadLinks ?? true,
+      // A trial is a rehearsal, so it publishes nothing unless asked to.
+      pullRequests: input.pullRequests ?? !guarded.trial,
       writtenSummary: input.writtenSummary ?? true,
       ...(protect?.length ? { protect } : {}),
       ...(never?.length ? { never } : {}),
@@ -880,9 +897,139 @@ const merge = (
     return failed(`Combined with the other tasks, it does not pass. ${output}`);
   });
 
+/** What a task starts from: only what it needs, so that its pull request shows little else. */
+const startOf = Effect.fnUntraced(function* (
+  night: typeof Night.Type,
+  number: number,
+  needed: ReadonlyArray<number>,
+  made: ReadonlyMap<number, { readonly commit: string }>,
+) {
+  if (needed.length < 2) {
+    return { from: needed.length === 0 ? night.base : made.get(needed[0]!)!.commit };
+  }
+  const joined = yield* step.try(
+    `from-${number}`,
+    {
+      returns: Schema.Struct({
+        from: Schema.optional(Schema.String),
+        reason: Schema.optional(Schema.String),
+      }),
+    },
+    promised(async () => {
+      let from = made.get(needed[0]!)!.commit;
+      for (const each of needed.slice(1)) {
+        const merged = await mergeCommit({
+          cwd: night.project,
+          onto: from,
+          commit: made.get(each)!.commit,
+          message: `Overnight task ${number}: start from task ${needed.join(", ")}`,
+        });
+        if ("conflicts" in merged) {
+          return {
+            reason: `What it needs conflicts in ${cut(merged.conflicts.join(", "), 2_000)}.`,
+          };
+        }
+        from = merged.commit;
+      }
+      return { from };
+    }),
+  );
+  return joined.outcome === "done" ? joined.value : { from: undefined, reason: joined.reason };
+});
+
+/** Merges a reviewed commit into the night's branch. `merge` is set when it got there. */
+const combine = Effect.fnUntraced(function* (
+  night: typeof Night.Type,
+  run: { readonly id: string },
+  input: {
+    readonly number: number;
+    readonly suffix: string;
+    readonly commit: string;
+    readonly threadId: string;
+    readonly tip: string | undefined;
+    readonly combined: ReadonlyArray<number>;
+    readonly nightEnd: number;
+    readonly found: MainAt;
+  },
+) {
+  const { project } = night;
+  const { suffix, tip, found } = input;
+  const result = (given: {
+    readonly merge?: string | undefined;
+    readonly reason?: string | undefined;
+    readonly moved?: string | undefined;
+  }) => given;
+  const merged = yield* step.try(
+    `merge-${suffix}`,
+    {
+      returns: Schema.Struct({
+        ok: Schema.Boolean,
+        commit: Schema.optional(Schema.String),
+        reason: Schema.optional(Schema.String),
+      }),
+    },
+    merge(night, {
+      key: `${run.id}/merge-${suffix}`,
+      number: input.number,
+      commit: input.commit,
+      threadId: input.threadId,
+      tip,
+      combined: input.combined,
+      nightEnd: input.nightEnd,
+    }),
+  );
+  if (merged.outcome === "failed" || !merged.value.ok) {
+    return result({ reason: merged.outcome === "failed" ? merged.reason : merged.value.reason });
+  }
+  const made = merged.value.commit!;
+  // Apart from the check, so that asking again after a restart only finds it done.
+  const move = yield* step.try(
+    `move-${suffix}`,
+    {
+      returns: Schema.Struct({
+        moved: Schema.optional(Schema.String),
+        reason: Schema.optional(Schema.String),
+      }),
+    },
+    promised(async () => {
+      // The checks took a while: nothing is combined once the default branch has moved.
+      const gone = mainMoved(
+        found,
+        await mainAt(project, night.remote, found.branch),
+        night.remote,
+      );
+      if (gone !== undefined) return { moved: gone };
+      const ref = { cwd: project, branch: night.branch, from: tip, to: made };
+      return { reason: await moveBranch(ref) };
+    }),
+  );
+  if (move.outcome === "failed") return result({ reason: move.reason });
+  if (move.value.moved !== undefined) return result({ moved: move.value.moved });
+  if (move.value.reason !== undefined) return result({ reason: move.value.reason });
+  return result({ merge: made });
+});
+
 const firstLine = (text: string) => cut(text.split("\n", 1)[0]!, 200);
 
 /** The night in words, which the run page and its lists show first. */
+const CI_MINUTES = 60;
+
+/** The pull request's words: what was asked, and what the night did with it. */
+const pullRequestBody = (
+  night: typeof Night.Type,
+  task: typeof Task.Type,
+  outcome: { readonly rounds?: number | undefined; readonly findings?: ReadonlyArray<unknown> },
+  shows: ReadonlyArray<number>,
+) =>
+  [
+    block(task.text),
+    `Built by ${night.builder.model} and reviewed by ${night.reviewer.model} in an unattended night, after ${outcome.rounds ?? 0} fix round(s), with ${outcome.findings?.length ?? 0} open finding(s).`,
+    `Checks that passed: ${task.checks.map((check) => `\`${check}\``).join(", ")}`,
+    ...(shows.length === 0
+      ? []
+      : [`This also shows the commits of task ${shows.join(", ")} until those merge.`]),
+  ].join("\n\n");
+
 const summarize = (
   night: typeof Night.Type,
   tasks: ReadonlyArray<typeof Outcome.Type>,
@@ -893,14 +1040,24 @@ const summarize = (
   return [
     tip === undefined
       ? `Nothing was combined, so ${night.branch} was not made.`
-      : `${count} of ${tasks.length} task(s) combined into ${night.branch}, at ${tip.slice(0, 10)}. Not pushed.`,
+      : `${count} of ${tasks.length} task(s) combined into ${night.branch}, at ${tip.slice(0, 10)}. ${night.branch} is not pushed.`,
     ...tasks.map(
       (task) =>
-        `${task.task}. ${task.status.replace("_", " ")}: ${task.title.replace(/\s+/g, " ")}${task.reason === undefined ? "" : ` (${firstLine(task.reason)})`}`,
+        `${task.task}. ${task.status.replace("_", " ")}: ${task.title.replace(/\s+/g, " ")}${task.reason === undefined ? "" : ` (${firstLine(task.reason)})`}${task.pr === undefined ? "" : ` ${task.pr.url} CI ${task.pr.ci}`}${task.prNote === undefined ? "" : ` (${firstLine(task.prNote)})`}`,
     ),
     main,
   ].join("\n");
 };
+
+interface Resume {
+  readonly thread: { readonly threadId: string } | undefined;
+  readonly rounds: number;
+  readonly spent: number;
+  readonly before: string | undefined;
+  readonly failures: ReadonlyArray<string>;
+  readonly feedback: string;
+  readonly sentBack: string;
+}
 
 /**
  * One task: build, then check and review, with up to two fix rounds in the builder's own thread.
@@ -913,19 +1070,21 @@ const runTask = Effect.fnUntraced(function* (
   from: string,
   nightEnd: number,
   found: MainAt,
+  /** Where an earlier call left the task, when its pull request's CI sent it back. */
+  resume?: Resume,
 ) {
   const { limits, project } = night;
   const task = night.tasks[number - 1]!;
   const branch = branchOf(night.date, number);
   const about = { task: number, title: task.title };
-  let thread: { readonly threadId: string } | undefined;
-  let rounds = 0;
-  let spent = 0;
-  let before: string | undefined;
-  let feedback: string | undefined;
+  let thread = resume?.thread;
+  let rounds = resume?.rounds ?? 0;
+  let spent = resume?.spent ?? 0;
+  let before = resume?.before;
+  let feedback = resume?.feedback;
   /** Why the last commit went back to the builder. */
-  let sentBack = "";
-  const failures = new Set<string>();
+  let sentBack = resume?.sentBack ?? "";
+  const failures = new Set(resume?.failures);
   /** The threads this task's turns ran in, builder first. */
   const threads = new Set<string>();
 
@@ -936,6 +1095,7 @@ const runTask = Effect.fnUntraced(function* (
   let moved: string | undefined;
   const parked = (reason: string, over?: string) => ({
     threads,
+    state: undefined,
     outcome: { ...kept(), status: "parked" as const, reason },
     over,
     moved,
@@ -984,6 +1144,7 @@ const runTask = Effect.fnUntraced(function* (
       return thread === undefined
         ? {
             threads,
+            state: undefined,
             outcome: { ...about, status: "not_run" as const, reason: building.over },
             over: building.over,
             moved,
@@ -1106,6 +1267,7 @@ const runTask = Effect.fnUntraced(function* (
     if (blocking.length === 0) {
       return {
         threads,
+        state: { thread, rounds, spent, before, failures: [...failures] },
         outcome: {
           ...kept(),
           status: "reviewed" as const,
@@ -1146,7 +1308,8 @@ export default workflow(
         unchanged: Schema.Literals(["confirmed", "moved", "not_confirmed"]),
         detail: Schema.String,
       }),
-      pushed: Schema.Literal(false),
+      /** Whether any task's branch was pushed. */
+      pushed: Schema.Boolean,
       tasks: Schema.Array(Outcome),
       used: Schema.optional(Used),
       /** A model's line about the night. */
@@ -1222,6 +1385,8 @@ export default workflow(
     let tip: string | undefined;
     let over: string | undefined;
     let moved: string | undefined;
+    /** Where each combined task ended, for those that need it. */
+    const made = new Map<number, { readonly commit: string; readonly pushed: boolean }>();
     for (const [index, task] of night.tasks.entries()) {
       const number = index + 1;
       const about = { task: number, title: task.title };
@@ -1236,96 +1401,148 @@ export default workflow(
         tasks.push({ ...about, status: "not_run", reason: over });
         continue;
       }
-      // A task that needs others starts from the night's branch, which holds them all.
-      const from = needed.length === 0 ? night.base : tip!;
-      const done = yield* runTask(night, run, number, from, nightEnd, found);
-      over = done.over;
-      moved = done.moved;
-      const [build] = done.threads;
-      if (build !== undefined) builds.push(build);
-      threads.push(...done.threads);
-      let outcome: typeof done.outcome & { readonly size?: (typeof Outcome.Type)["size"] } =
-        done.outcome;
-      if ("branch" in outcome) {
-        const reviewed = outcome.status === "reviewed" ? outcome.commit : undefined;
-        const measured = yield* step.try(
-          `size-${number}`,
-          { returns: Schema.Struct({ size: Outcome.fields.size }) },
-          promised(async () => {
-            const commit =
-              reviewed ?? (await commitOf(project, `refs/heads/${branchOf(night.date, number)}`));
-            const size =
-              commit === undefined ? undefined : await changedSize(project, from, commit);
-            return size === undefined || size.files === 0 ? {} : { size };
-          }),
-        );
-        if (measured.outcome === "done" && measured.value.size !== undefined) {
-          outcome = { ...outcome, size: measured.value.size };
-        }
-      }
-      if (outcome.status !== "reviewed") {
-        tasks.push(outcome);
+      const start = yield* startOf(night, number, needed, made);
+      if (start.from === undefined) {
+        tasks.push({ ...about, status: "parked", reason: start.reason });
         continue;
       }
-      const park = (reason: string) => tasks.push({ ...outcome, status: "parked", reason });
-      const merged = yield* step.try(
-        `merge-${number}`,
-        {
-          returns: Schema.Struct({
-            ok: Schema.Boolean,
-            commit: Schema.optional(Schema.String),
-            reason: Schema.optional(Schema.String),
-          }),
-        },
-        merge(night, {
-          key: `${run.id}/merge-${number}`,
+      const from = start.from;
+      /** The task as it stands on the night's branch, once it is there. */
+      let landed: typeof Outcome.Type | undefined;
+      let parked: typeof Outcome.Type | undefined;
+      let resume: Resume | undefined;
+      for (let pass = 0; ; pass++) {
+        const done = yield* runTask(night, run, number, from, nightEnd, found, resume);
+        over = done.over;
+        moved = done.moved;
+        const [build] = done.threads;
+        if (pass === 0 && build !== undefined) builds.push(build);
+        for (const each of done.threads) if (!threads.includes(each)) threads.push(each);
+        const suffix = pass === 0 ? `${number}` : `${number}-again-${pass}`;
+        let outcome: typeof done.outcome & { readonly size?: (typeof Outcome.Type)["size"] } =
+          done.outcome;
+        if ("branch" in outcome) {
+          const reviewed = outcome.status === "reviewed" ? outcome.commit : undefined;
+          const measured = yield* step.try(
+            `size-${suffix}`,
+            { returns: Schema.Struct({ size: Outcome.fields.size }) },
+            promised(async () => {
+              const commit =
+                reviewed ?? (await commitOf(project, `refs/heads/${branchOf(night.date, number)}`));
+              const size =
+                commit === undefined ? undefined : await changedSize(project, from, commit);
+              return size === undefined || size.files === 0 ? {} : { size };
+            }),
+          );
+          if (measured.outcome === "done" && measured.value.size !== undefined) {
+            outcome = { ...outcome, size: measured.value.size };
+          }
+        }
+        if (outcome.status !== "reviewed") {
+          parked = outcome;
+          break;
+        }
+        const added = yield* combine(night, run, {
           number,
+          suffix,
           commit: outcome.commit,
           threadId: outcome.threadId,
           tip,
           combined,
           nightEnd,
-        }),
-      );
-      if (merged.outcome === "failed" || !merged.value.ok) {
-        park(merged.outcome === "failed" ? merged.reason : merged.value.reason!);
+          found,
+        });
+        if (added.moved !== undefined) {
+          moved = added.moved;
+          over = `The night stopped: ${moved}`;
+        }
+        if (added.merge === undefined) {
+          parked = { ...outcome, status: "parked", reason: over ?? added.reason };
+          break;
+        }
+        tip = added.merge;
+        if (!combined.includes(number)) combined.push(number);
+        const before: typeof Outcome.Type.pr = landed?.pr;
+        landed = {
+          ...outcome,
+          status: "combined",
+          merge: tip,
+          ...(before === undefined ? {} : { pr: before }),
+        };
+        made.set(number, { commit: outcome.commit, pushed: before !== undefined });
+        if (night.pullRequests !== true || over !== undefined) break;
+
+        // One need that was pushed is a base to stack on; else the default branch.
+        const under = needed.length === 1 && made.get(needed[0]!)?.pushed === true;
+        const opened = yield* step.try(
+          `pr-${suffix}`,
+          { returns: Schema.Struct({ url: Schema.String }) },
+          pullRequests.create({
+            project,
+            branch: branchOf(night.date, number),
+            base: under ? branchOf(night.date, needed[0]!) : found.branch,
+            title: cut(task.title.replace(/\s+/g, " "), 200),
+            body: pullRequestBody(night, task, outcome, under ? [] : needed),
+          }),
+        );
+        if (opened.outcome === "failed") {
+          landed = { ...landed, prNote: cut(opened.reason, 2_000) };
+          break;
+        }
+        const url = opened.value.url;
+        made.set(number, { commit: outcome.commit, pushed: true });
+        const clock = yield* step(
+          `ci-from-${suffix}`,
+          { returns: Schema.Number },
+          Effect.sync(() => Date.now()),
+        );
+        const standing = yield* pullRequests.wait(
+          `ci-${suffix}`,
+          { project, url },
+          {
+            until: "checks",
+            timeout: Math.max(0, Math.min(CI_MINUTES * MINUTE, nightEnd - clock)),
+          },
+        );
+        const ci = Option.isSome(standing) ? standing.value.checks : ("pending" as const);
+        landed = { ...landed, pr: { url, ci } };
+        if (ci !== "failing") break;
+        const state = done.state!;
+        if (state.rounds >= FIX_ROUNDS) {
+          landed = { ...landed, prNote: "CI still fails after the fix rounds." };
+          break;
+        }
+        const read = yield* step.try(
+          `ci-failed-${suffix}`,
+          { returns: Schema.Struct({ failed: Schema.String }) },
+          pullRequests.read({ project, url }).pipe(
+            Effect.map((detail) => ({
+              failed: detail.checks
+                .filter((check) => check.status === "failure" || check.status === "cancelled")
+                .map((check) => `${check.name}${check.url ? ` ${check.url}` : ""}`)
+                .join("\n"),
+            })),
+          ),
+        );
+        const what = read.outcome === "done" ? read.value.failed : "";
+        const reason = `CI failed on ${url}. Read its logs with your tools.\n${what}`;
+        resume = {
+          ...state,
+          rounds: state.rounds + 1,
+          feedback: fixBrief("checks", reason),
+          sentBack: reason,
+        };
+      }
+      if (landed === undefined) {
+        tasks.push(parked!);
         continue;
       }
-      const made = merged.value.commit!;
-      // Apart from the check, so that asking again after a restart only finds it done.
-      const move = yield* step.try(
-        `move-${number}`,
-        {
-          returns: Schema.Struct({
-            moved: Schema.optional(Schema.String),
-            reason: Schema.optional(Schema.String),
-          }),
-        },
-        promised(async () => {
-          // The checks took a while: nothing is combined once the default branch has moved.
-          const gone = mainMoved(
-            found,
-            await mainAt(project, night.remote, found.branch),
-            night.remote,
-          );
-          if (gone !== undefined) return { moved: gone };
-          const input = { cwd: project, branch: night.branch, from: tip, to: made };
-          return { reason: await moveBranch(input) };
-        }),
+      // A fix that came to nothing leaves the task as it was combined, with CI still failing.
+      tasks.push(
+        parked === undefined
+          ? landed
+          : { ...landed, prNote: cut(`CI was not fixed. ${parked.reason ?? ""}`, 2_000) },
       );
-      if (move.outcome === "failed") {
-        park(move.reason);
-      } else if (move.value.moved !== undefined) {
-        moved = move.value.moved;
-        over = `The night stopped: ${moved}`;
-        park(over);
-      } else if (move.value.reason !== undefined) {
-        park(move.value.reason);
-      } else {
-        tip = made;
-        combined.push(number);
-        tasks.push({ ...outcome, status: "combined", merge: made });
-      }
     }
 
     const last = yield* look(night, "main-end", found);
@@ -1366,7 +1583,7 @@ export default workflow(
       branch: night.branch,
       commit: tip,
       main,
-      pushed: false as const,
+      pushed: tasks.some((task) => task.pr !== undefined),
       tasks,
     };
   }),

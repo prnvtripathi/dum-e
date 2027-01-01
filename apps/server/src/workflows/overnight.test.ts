@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import type { PullRequestDetail } from "@dume/contracts/pullRequest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { NightReport as NightReportContract } from "@dume/contracts/workflow";
@@ -435,6 +436,7 @@ interface Ran {
     readonly merge?: string;
     readonly rounds: number;
     readonly findings?: ReadonlyArray<{ readonly problem: string }>;
+    readonly pr?: { readonly url: string; readonly ci: string };
   }>;
 }
 
@@ -458,6 +460,7 @@ const runNight = Effect.fnUntraced(function* (
     readonly more?: object;
     readonly quota?: typeof room;
     readonly nightData?: NightData.NightData["Service"];
+    readonly forge?: WorkflowForge["Service"];
   } = {},
 ) {
   const prompts: Array<string> = [];
@@ -466,6 +469,8 @@ const runNight = Effect.fnUntraced(function* (
     options.quota ?? room,
     Checks.of({ ...safe, secrets: options.secrets ?? safe.secrets }),
     options.nightData,
+    undefined,
+    options.forge,
   );
   const { runId } = yield* workflows.start(
     "overnight",
@@ -474,6 +479,14 @@ const runNight = Effect.fnUntraced(function* (
   );
   yield* workflows.waitFor(runId, (run) => run.detail === "start-1");
   yield* workflows.answer(runId, "start-1", { choice: "Start" }, Effect.succeed(app));
+  // A wait on CI is ended by the sweep, which by itself comes round every 15 seconds.
+  if (options.forge !== undefined) {
+    yield* workflows.sweep.pipe(
+      Effect.andThen(Effect.sleep("100 millis")),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
   const done = yield* workflows.waitFor(
     runId,
     (run) => run.status === "completed" || run.status === "paused",
@@ -481,6 +494,63 @@ const runNight = Effect.fnUntraced(function* (
   assert.equal(done.status, "completed", done.detail ?? "");
   return { result: done.result as unknown as Ran, prompts };
 });
+
+it.live("each task gets a pull request, and a failing CI goes back to its builder", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const opened: Array<{ readonly branch: string; readonly base?: string | undefined }> = [];
+    const url = (branch: string) => `https://github.com/shop/shop/pull/${branch.slice(-1)}`;
+    const forge = WorkflowForge.of({
+      ...unavailable,
+      pullRequests: {
+        ...unavailable.pullRequests,
+        create: ({ branch, base }) =>
+          Effect.sync(() => {
+            opened.push({ branch, base });
+            return { url: url(branch) };
+          }),
+        // The first task's CI fails until its branch is pushed a second time.
+        read: (address) =>
+          Effect.sync(() => {
+            const of = "url" in address ? address.url : "";
+            const failing = of.endsWith("/1") && opened.length === 1;
+            return {
+              state: "open",
+              mergeability: "mergeable",
+              url: of,
+              checks: [{ name: "unit", status: failing ? "failure" : "success" }],
+            } as unknown as PullRequestDetail;
+          }),
+      },
+    });
+    const { result, prompts } = yield* runNight(
+      root,
+      [task("one"), task("two", { needs: [1] })],
+      writes({ one: { a: "a" }, two: { b: "b" } }),
+      { forge },
+    );
+    const [one, two] = result.tasks;
+    assert.deepStrictEqual(statuses(result), ["combined", "combined"]);
+    // The second task's pull request stacks on the first's branch.
+    assert.deepStrictEqual(opened, [
+      { branch: one!.branch, base: "main" },
+      { branch: one!.branch, base: "main" },
+      { branch: two!.branch, base: one!.branch },
+    ]);
+    assert.deepStrictEqual(
+      result.tasks.map((each) => each.pr),
+      [
+        { url: url(one!.branch), ci: "passing" },
+        { url: url(two!.branch), ci: "passing" },
+      ],
+    );
+    assert.equal(one!.rounds, 1);
+    assert.isTrue(prompts.some((prompt) => prompt.includes("CI failed on")));
+    // The fix is on the night's branch, and in what the second task started from.
+    git(root, "merge-base", "--is-ancestor", one!.commit!, result.commit!);
+    git(root, "merge-base", "--is-ancestor", one!.commit!, two!.commit!);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 /** One task through a whole night. */
 const nightOf = Effect.fnUntraced(function* (
@@ -552,8 +622,10 @@ it.live("each passing task becomes one merge commit on the night's branch", () =
     );
     assert.equal(git(root, "rev-parse", `${one}^1`), base);
     assert.equal(git(root, "rev-parse", `${one}^2`), result.tasks[0]!.commit);
-    // A task that needs both starts from the branch that holds both.
-    git(root, "merge-base", "--is-ancestor", two!, result.tasks[2]!.commit!);
+    // A task that needs both starts from their work, and nothing else.
+    for (const needed of [result.tasks[0]!, result.tasks[1]!]) {
+      git(root, "merge-base", "--is-ancestor", needed.commit!, result.tasks[2]!.commit!);
+    }
     // The line names the build thread, and a title cannot write one of its own.
     assert.equal(trailer(root, one!), `workflow:${"0".repeat(64)}`);
     assert.equal(trailer(root, three!), `workflow:${"4".padStart(64, "0")}`);

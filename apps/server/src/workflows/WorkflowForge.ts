@@ -27,6 +27,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as GitManager from "../git/GitManager.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -348,6 +349,14 @@ export class WorkflowForge extends Context.Service<
         action: PullRequestAction,
         options?: { readonly mergeMethod?: PullRequestMergeMethod | undefined },
       ) => Effect.Effect<void, WorkflowForgeError>;
+      /** Pushes `branch`, then opens its pull request or gives the one already open. */
+      readonly create: (input: {
+        readonly project: string;
+        readonly branch: string;
+        readonly title: string;
+        readonly body: string;
+        readonly base?: string | undefined;
+      }) => Effect.Effect<{ readonly url: string }, WorkflowForgeError>;
     };
   }
 >()("dume/workflows/WorkflowForge") {}
@@ -374,6 +383,7 @@ export const unavailable = WorkflowForge.of({
     read: missing("Pull requests"),
     comment: missing("Pull requests"),
     act: missing("Pull requests"),
+    create: missing("Pull requests"),
   },
 });
 
@@ -400,6 +410,7 @@ export const plainForge = (trackers: WorkflowForge["Service"]) =>
       read: plain(trackers.pullRequests.read),
       comment: plain(trackers.pullRequests.comment),
       act: plain(trackers.pullRequests.act),
+      create: plain(trackers.pullRequests.create),
     },
   });
 
@@ -409,6 +420,7 @@ export const layer = Layer.effect(
     const issues = yield* IssueService.IssueService;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const projects = yield* ProjectService.ProjectService;
+    const git = yield* GitManager.GitManager;
 
     const projectIdOf = Effect.fn("WorkflowForge.projectIdOf")(function* (project: string) {
       if (!isProjectPath(project)) return ProjectId.make(project);
@@ -677,6 +689,50 @@ export const layer = Layer.effect(
               ),
             );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
+        }),
+        create: Effect.fn("WorkflowForge.pullRequests.create")(function* (input) {
+          const projectId = yield* projectIdOf(input.project);
+          const project = yield* projects
+            .getShell(projectId)
+            .pipe(
+              Effect.mapError(
+                (cause) => new WorkflowForgeError({ reason: "Could not read the project", cause }),
+              ),
+            );
+          if (Option.isNone(project)) {
+            return yield* new WorkflowForgeError({ reason: `No project ${input.project}.` });
+          }
+          const opened = yield* git
+            .createPullRequest({
+              cwd: project.value.workspaceRoot,
+              headBranch: input.branch,
+              projectId,
+              title: input.title,
+              body: input.body,
+              baseBranch: input.base,
+              // Hooks are the repository's code, which an unattended run does not start.
+              pushHooks: "off",
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkflowForgeError({
+                    reason: `Could not open a pull request for ${input.branch}: ${cause.message}`,
+                    cause,
+                  }),
+              ),
+            );
+          const url = "url" in opened ? opened.url : undefined;
+          if (url === undefined) {
+            return yield* new WorkflowForgeError({
+              reason: `${input.branch} was pushed, but its pull request could not be read back.`,
+            });
+          }
+          yield* pullRequestTouched(yield* pullRequestRef({ project: input.project, url }), {
+            title: input.title,
+            url,
+          });
+          return { url };
         }),
       },
     });
