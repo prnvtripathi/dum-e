@@ -450,6 +450,7 @@ interface Ran {
     readonly rounds: number;
     readonly findings?: ReadonlyArray<{ readonly problem: string }>;
     readonly pr?: { readonly url: string; readonly ci: string };
+    readonly prNote?: string;
     readonly tests?: ReadonlyArray<{ readonly ok: boolean }>;
     readonly proof?: {
       readonly threadId: string;
@@ -514,7 +515,8 @@ const runNight = Effect.fnUntraced(function* (
     (run) => run.status === "completed" || run.status === "paused",
   );
   assert.equal(done.status, "completed", done.detail ?? "");
-  return { result: done.result as unknown as Ran, prompts };
+  const steps = (yield* workflows.get(runId)).steps.map((step) => step.name).toSorted();
+  return { result: done.result as unknown as Ran, prompts, steps };
 });
 
 it.live("each task gets a pull request, and a failing CI goes back to its builder", () =>
@@ -571,6 +573,108 @@ it.live("each task gets a pull request, and a failing CI goes back to its builde
     // The fix is on the night's branch, and in what the second task started from.
     git(root, "merge-base", "--is-ancestor", one!.commit!, result.commit!);
     git(root, "merge-base", "--is-ancestor", one!.commit!, two!.commit!);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** Pull requests whose CI says what `failing` does of the address and how many were opened. */
+const forgeWith = (failing: (url: string, opened: number) => boolean) => {
+  const opened: Array<string> = [];
+  const forge = WorkflowForge.of({
+    ...unavailable,
+    pullRequests: {
+      ...unavailable.pullRequests,
+      create: ({ branch }) =>
+        Effect.sync(() => {
+          opened.push(branch);
+          return { url: `https://github.com/shop/shop/pull/${branch.slice(-1)}` };
+        }),
+      read: (address) =>
+        Effect.sync(() => {
+          const url = "url" in address ? address.url : "";
+          const status = failing(url, opened.length) ? "failure" : "success";
+          return {
+            state: "open",
+            mergeability: "mergeable",
+            url,
+            checks: [{ name: "unit", status }],
+          } as unknown as PullRequestDetail;
+        }),
+    },
+  });
+  return { forge, opened };
+};
+
+it.live("an unfinished night finds its steps under the names it left them", () =>
+  Effect.gen(function* () {
+    const { root } = makeShop();
+    const { forge } = forgeWith((url, opened) => url.endsWith("/1") && opened === 1);
+    let reviews = 0;
+    const { result, steps } = yield* runNight(
+      root,
+      [
+        task("one", { proof: "screenshot" }),
+        task("two", { needs: [1] }),
+        task("try", { kind: "test", checks: [] }),
+      ],
+      ({ task: title, review, proof, round }) => {
+        if (proof) return { output: { status: "proved" } };
+        if (review) {
+          const blocks = title === "one" && round === 0 && reviews++ === 0;
+          return blocks ? { output: { status: "reviewed", findings: [finding(true)] } } : passes;
+        }
+        return title === "try"
+          ? { output: { status: "tested", items: [{ what: "empty cart", ok: true }] } }
+          : { files: { [title]: title } };
+      },
+      {
+        forge,
+        nightData: NightData.NightData.of({
+          ...NightData.unavailableNightData,
+          proof: () => Effect.succeed([{ kind: "screenshot" as const, path: "/shot.png" }]),
+        }),
+      },
+    );
+    assert.deepStrictEqual(statuses(result), ["combined", "combined", "tested"]);
+    // A step that a night left is found again by its name, so none may change.
+    const names = `@pool:overnight at-once-1 at-once-2 build-1 build-2 built-1 built-1-1 built-1-2 built-2
+      check-1 check-1-1 check-1-2 check-2 ci-1 ci-1-again-1 ci-2 ci-failed-1 ci-from-1
+      ci-from-1-again-1 ci-from-2 coverage-3 coverage-gate-3-1 covered-3 fix-1-1 fix-1-2 gate-1-1
+      gate-1-1-1 gate-1-2-1 gate-2-1 judge-1-1 judge-1-2 judge-gate-1-1-1 judge-gate-1-2-1
+      limits-end limits-start main-1 main-1-1 main-1-2 main-2 main-3 main-end main-proof-1-1
+      main-proof-1-2 main-review-1-0 main-review-1-1 main-review-1-2 main-review-2-0 main-start
+      merge-1 merge-1-again-1 merge-2 move-1 move-1-again-1 move-2 pr-1 pr-1-again-1 pr-2 prepare
+      proof-1-1 proof-1-2 proof-gate-1-1-1 proof-gate-1-2-1 proved-1-1 proved-1-2 review-1-0
+      review-1-1 review-1-2 review-2-0 review-gate-1-0-1 review-gate-1-1-1 review-gate-1-2-1
+      review-gate-2-0-1 reviewed-1-0 reviewed-1-1 reviewed-1-2 reviewed-2-0 ruled-1-1 ruled-1-2
+      size-1 size-1-again-1 size-2 start-1 test-3 test-gate-3-1 tested-3 used written`;
+    assert.deepStrictEqual(steps, names.split(/\s+/));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("a CI that is not fixed leaves the task combined, and says so", () =>
+  Effect.gen(function* () {
+    for (const givesUp of [false, true]) {
+      const { root } = makeShop();
+      const { forge, opened } = forgeWith(() => true);
+      const { result } = yield* runNight(
+        root,
+        [task("one")],
+        ({ review, round }) => {
+          if (review) return passes;
+          return givesUp && round > 0
+            ? { output: { status: "blocked", note: "no idea" } }
+            : { files: { one: `${round}` } };
+        },
+        { forge },
+      );
+      assert.deepStrictEqual(statuses(result), ["combined"]);
+      assert.equal(result.tasks[0]!.pr!.ci, "failing");
+      assert.equal(
+        result.tasks[0]!.prNote,
+        givesUp ? "CI was not fixed. no idea" : "CI still fails after the fix rounds.",
+      );
+      assert.equal(opened.length, givesUp ? 1 : 3);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
