@@ -316,6 +316,7 @@ export function useUpdateEverything(
             clearSavedUpdateEverythingResult();
           }
         }
+        releaseRunningWork?.();
         setUpdateEverythingRun(
           (run) =>
             run &&
@@ -328,10 +329,9 @@ export function useUpdateEverything(
         );
         showUpdateEverythingResult(result(await Promise.all(outcome.servers)), await getMessages());
       } catch (error) {
+        releaseRunningWork?.();
         setUpdateEverythingRun(() => null);
         throw error;
-      } finally {
-        releaseRunningWork?.();
       }
     },
   };
