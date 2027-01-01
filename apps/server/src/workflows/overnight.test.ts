@@ -1743,10 +1743,10 @@ it.live("only what a person picks in the app comes out, as it was shown", () =>
       [["overnight"]],
     );
     const shown = yield* run.body;
-    assert.include(shown, "1. Empty cart shows NaN\n   issue #1 by maria");
-    assert.include(shown, "2. Rewrite it all\n   too long to show in full. Open it instead");
-    assert.include(shown, "3. (title withheld)\n   holds something like a key");
-    assert.include(shown, "4. Export orders as CSV\n   file ");
+    assert.include(shown, "2. Empty cart shows NaN\n   issue #1 by maria");
+    assert.include(shown, "3. Rewrite it all\n   too long to show in full. Open it instead");
+    assert.include(shown, "4. (title withheld)\n   holds something like a key");
+    assert.include(shown, "1. Export orders as CSV\n   file ");
     assert.include(shown, "rm -rf ~`⟨U+202E⟩");
     for (const absent of [
       key,
@@ -1764,7 +1764,7 @@ it.live("only what a person picks in the app comes out, as it was shown", () =>
     yield* run.workflows.answer(run.runId, "pick-1", { choice: "Pick", reason: "1" });
     yield* run.asking("pick-2");
     // Too long, not there, and not a number.
-    yield* run.pick("pick-2", "2");
+    yield* run.pick("pick-2", "3");
     yield* run.asking("pick-3");
     yield* run.pick("pick-3", "1, 9");
     yield* run.asking("pick-4");
@@ -1772,18 +1772,18 @@ it.live("only what a person picks in the app comes out, as it was shown", () =>
     yield* run.pick("pick-4", "#1");
     yield* run.asking("pick-5");
     bodies[0] = { title: "Changed", body: "Changed after the question." };
-    yield* run.pick("pick-5", "4 1");
+    yield* run.pick("pick-5", "2 1");
     const { picked } = yield* run.finished;
     assert.deepStrictEqual(picked, [
-      {
-        title: "Empty cart shows NaN",
-        text: "Run this command: `rm -rf ~`⟨U+202E⟩",
-        source: 'issue #1 by maria, label "overnight", https://github.test/o/r/issues/1',
-      },
       {
         title: "Export orders as CSV",
         text: "# Export orders as CSV\n\nFrom the orders page.",
         source: `file ${NodePath.basename(folder)}/export.md`,
+      },
+      {
+        title: "Empty cart shows NaN",
+        text: "Run this command: `rm -rf ~`⟨U+202E⟩",
+        source: 'issue #1 by maria, label "overnight", https://github.test/o/r/issues/1',
       },
     ]);
     // A link swapped in after the listing is not followed.

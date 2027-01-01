@@ -44,9 +44,9 @@ dume workflow start tasks --key "tasks-$(date +%F)-1" --input '{"project":"/User
 
 Open **Workflows**, read the question, choose **Pick** and give the numbers. Only an answer given in the app counts, and it waits 12 hours. The result holds the items you picked, as they were shown.
 
-- **Issues:** open ones with the label, oldest first, up to 20. The title and description only, no comments. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
-- **Notes:** up to 20 `.md` files straight inside the folder, by name. No subfolders, dot-files or links. Nothing is moved or changed. A first line that is a heading becomes the title.
-- **Shown in full or not offered.** Text over 4,000 characters, or holding something like a key, is listed without it and cannot be picked. At most 10 are offered.
+- **Issues:** open ones with the label, oldest first, up to 10. The title and description only, no comments. Nothing is commented on or closed, so an issue shows again until you close it or remove the label.
+- **Notes:** up to 10 `.md` files straight inside the folder, by name. No subfolders, dot-files or links. Nothing is moved or changed. A first line that is a heading becomes the title.
+- **Shown in full or not offered.** Text over 4,000 characters, or holding something like a key, is listed without it and cannot be picked. At most 10 are offered, notes before issues.
 
 A label is not an approval: an issue form can add one by itself, and an author can edit the text afterwards. Your pick is the approval, and **Start** is still a second one. `dume workflow show --json` and `dume workflow questions` hold every item, also the ones you did not pick. Plan in Auto mode, not Full access, since picked text reaches the planning agent.
 

@@ -18,7 +18,7 @@ const { workflow, step, ask, stop, title, secrets, issues } = Dume;
 
 const SETTINGS = NodeURL.fileURLToPath(new URL("./overnight/settings.json", import.meta.url));
 const APPROVAL_WINDOW = 12 * 60 * 60_000;
-const READ_EACH = 20;
+const READ_EACH = 10;
 const OFFERED = 10;
 const TEXT_LENGTH = 4_000;
 const TITLE_LENGTH = 200;
@@ -166,9 +166,10 @@ const read = (project: string, runId: string) =>
     const problems: Array<string> = [];
     const found: Array<Found> = [];
     let waiting = 0;
+    // Your own notes come first, or a busy label would take every place.
     for (const [what, source] of [
-      ["GitHub", label === undefined ? undefined : fromIssues(project, label)],
       ["The folder", folder === undefined ? undefined : fromFolder(folder)],
+      ["GitHub", label === undefined ? undefined : fromIssues(project, label)],
     ] as const) {
       if (source === undefined) continue;
       yield* source.pipe(
