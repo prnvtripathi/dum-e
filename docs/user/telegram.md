@@ -1,7 +1,7 @@
 # Telegram remote control
 
 From your phone, see what a Dum-E server is doing, [stop everything](./stop-everything.md), get alerts, answer
-agents and start tasks. The server asks Telegram for messages, so it needs no public address. One bot controls one server, for one
+agents, start tasks and follow them up. The server asks Telegram for messages, so it needs no public address. One bot controls one server, for one
 Telegram account.
 
 ## Connect
@@ -39,7 +39,7 @@ Messages from other accounts, groups and forwarded messages are ignored. `/stop`
 
 Send `project: what to do`, for example `shop: fix the empty cart`. The project name is the one in the app, in any
 case, and it must be ticked in the allowed list. The bot shows the project, agent, model, mode and your text, with
-**Start now** and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
+**Start now**, **Plan first** (for agents that can plan) and **Cancel**. Nothing starts before you tap, and what you saw is what starts.
 
 - The task starts in a new worktree, with the project's default agent and mode. Full access becomes Auto, or asking
   for approval when the agent has no Auto. A project without a Git repository runs in its folder.
@@ -48,6 +48,11 @@ case, and it must be ticked in the allowed list. The bot shows the project, agen
 - The bot tells you when the task first finishes or fails, unless the alert level is Only when stuck.
 
 A name that is unknown, not allowed or used by two projects gets the same answer, which lists the allowed names.
+
+### Plan first
+
+The agent writes a plan and does not build yet. The bot sends the plan, cut to one message, with **Implement**, which
+does what the app's button does, once. To ask for changes, reply to the plan.
 
 ## Alerts
 
@@ -78,10 +83,26 @@ as soon as you write to the bot.
 Buttons work once, for 12 hours, and stop working when the request is answered in the app. A reply more than 5 minutes
 old is not sent until you confirm it. Answers appear in the [decision log](./decision-log.md) as Telegram.
 
+## Following up a thread
+
+A message saying that a thread finished, failed, paused or needs you has buttons for it. Reply to the message to send
+that thread instructions. A reply more than 5 minutes old is shown back to you and sent only when you tap **Send**.
+Replying to a question still answers it.
+
+- **Stop** while it is working, like Stop in the app. Messages already queued wait.
+- **Resume** when a run limit or quota paused it.
+- **Open pull request** when it has changes in its own worktree. The bot shows the repository, branch, base and title
+  first, because publishing can make them public. Nothing is published before you tap **Open**.
+
+These need **Allow commands from Telegram** and a project that is still allowed. A thread with Full access takes only
+**Stop**, and nothing sent from the phone raises a thread's mode. No pull request is opened from the default branch,
+when the repository has a remote for another repository (such as a fork's upstream) or push hooks, or when the secret
+scan finds something.
+
 ## What Telegram can see
 
 Telegram can read bot chats. Messages about allowed projects hold project names, thread titles, questions, the command
-of a permission request with its folder, and a night's task titles and summary. Before text leaves, Dum-E removes keys
+of a permission request with its folder, a night's task titles and summary, and the text of a plan. Before text leaves, Dum-E removes keys
 of common shapes. It cannot recognise a plain password, and a quoted line of code can get through.
 
 ## Disconnect

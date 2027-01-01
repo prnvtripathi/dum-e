@@ -8,6 +8,7 @@ import { DenyListGroup } from "@dume/contracts/denyList";
 import { ProviderInstanceId } from "@dume/contracts/providerInstance";
 import { isProviderAvailable } from "@dume/contracts/server";
 import * as HostProcess from "@dume/shared/HostProcess";
+import { findSecrets } from "@dume/shared/secretPatterns";
 import { runsGitWithoutConsole } from "@dume/shared/shell";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -246,9 +247,18 @@ export const agents = {
     }),
 };
 
-/** Inside `step` only: the answer changes. */
+/** `scan` inside `step` only: the answer changes. */
 export const secrets = {
   Result: SecretScanResult,
+  /** The kinds of key `text` holds, if any, and never the key. */
+  find: (text: string): ReadonlyArray<string> => [
+    ...new Set(
+      text
+        .split("\n")
+        .flatMap(findSecrets)
+        .map((found) => found.label),
+    ),
+  ],
   scan: (options: SecretScanOptions) =>
     Effect.flatMap(Checks, (checks) => {
       checkOptions("secrets.scan", options, ["cwd", "commit", "remote"]);
