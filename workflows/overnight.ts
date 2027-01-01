@@ -740,6 +740,8 @@ const roomFor = Effect.fnUntraced(function* (
   task: number,
   /** Names the steps, apart for each turn asked for. */
   name: string,
+  /** The step this makes room for, which is how the report finds the task's thread. */
+  turn: string,
   nightEnd: number,
   and: Effect.Effect<string | undefined, Error, never> | undefined,
 ) {
@@ -749,6 +751,7 @@ const roomFor = Effect.fnUntraced(function* (
       {
         returns: Schema.Struct({
           task: Schema.optionalKey(Schema.Number),
+          turn: Schema.optionalKey(Schema.String),
           now: Schema.Number,
           ok: Schema.Boolean,
           reason: Schema.optional(Schema.String),
@@ -763,23 +766,31 @@ const roomFor = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const room = yield* quotaCheck(night, who);
         if (!room.ok) {
-          return { task, now: Date.now(), ok: false, reason: room.reason, resetsAt: room.resetsAt };
+          return {
+            task,
+            turn,
+            now: Date.now(),
+            ok: false,
+            reason: room.reason,
+            resetsAt: room.resetsAt,
+          };
         }
         const window = room.windows.find((each) => each.kind === "session");
         const used =
           window === undefined ? {} : { account: who.instanceId, session: window.usedPercent };
-        if (and === undefined) return { task, now: Date.now(), ok: true, ...used };
+        if (and === undefined) return { task, turn, now: Date.now(), ok: true, ...used };
         // A reviewer has had no turn here yet when Codex cannot say what it enforces.
         const allowed = yield* agentCheck(night, who, night.project);
         if (!allowed.ok && !("notCheckedYet" in allowed)) {
-          return { task, now: Date.now(), ok: false, reason: allowed.reason };
+          return { task, turn, now: Date.now(), ok: false, reason: allowed.reason };
         }
         // Unreadable files park this task: failing the step would pause the whole night.
         return yield* and.pipe(
           Effect.match({
-            onSuccess: (dirt) => ({ task, now: Date.now(), ok: true, dirt, ...used }),
+            onSuccess: (dirt) => ({ task, turn, now: Date.now(), ok: true, dirt, ...used }),
             onFailure: (error) => ({
               task,
+              turn,
               now: Date.now(),
               ok: false,
               reason: cut(error.message, 2_000),
@@ -860,6 +871,7 @@ const turnFor = <
         input.who,
         input.task,
         `${input.gate}${after}`,
+        `${input.name}${after}`,
         input.nightEnd,
         input.and,
       );
@@ -1198,6 +1210,8 @@ const judgeTest = (
     if (run === undefined || threadId === undefined) {
       return none(cut(input.failed ?? "The agent gave nothing.", 2_000));
     }
+    const allowed = yield* agentCheck(night, night.builder, input.cwd);
+    if (!allowed.ok) return none(allowed.reason);
     const items = (run.items ?? []).slice(0, KEPT_TESTS).map((item) => ({
       what: cut(item.what),
       ok: item.ok,
@@ -1391,6 +1405,8 @@ const runTest = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const none = (why: string) => ({ now: Date.now(), reason: why, findings: [] });
       if (verdict.outcome === "failed") return none(`No review: ${cut(verdict.reason)}`);
+      const allowed = yield* agentCheck(night, night.reviewer, project);
+      if (!allowed.ok) return none(`No review to go by. ${allowed.reason}`);
       const review = verdict.value;
       if (review.status === "blocked" || review.findings === undefined) {
         return none(`The reviewer could not tell: ${cut(review.note ?? "no note")}`);

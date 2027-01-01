@@ -475,6 +475,7 @@ const runNight = Effect.fnUntraced(function* (
   script: Script,
   options: {
     readonly secrets?: (typeof safe)["secrets"];
+    readonly agent?: (typeof safe)["agent"];
     readonly more?: object;
     readonly quota?: typeof room;
     readonly nightData?: NightData.NightData["Service"];
@@ -485,7 +486,10 @@ const runNight = Effect.fnUntraced(function* (
   const workflows = yield* startRuntime(
     builders(prompts, script),
     options.quota ?? room,
-    Checks.of({ ...safe, secrets: options.secrets ?? safe.secrets }),
+    Checks.of({
+      agent: options.agent ?? safe.agent,
+      secrets: options.secrets ?? safe.secrets,
+    }),
     options.nightData,
     undefined,
     options.forge,
@@ -651,6 +655,42 @@ it.live("a test task reports what it found, changes nothing, and is reviewed for
     assert.equal(result.commit, undefined);
     assert.include(result.summary, "1 bug(s) found");
     assert.isTrue(prompts.some((prompt) => prompt.includes("the total is lost")));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** Says that the deny list of one account was not seen at work yet. */
+const unconfirmed =
+  (account: string): (typeof safe)["agent"] =>
+  ({ instanceId }) =>
+    Effect.succeed(
+      instanceId === account
+        ? {
+            ok: false as const,
+            reason: "The deny list is not checked yet.",
+            notCheckedYet: true as const,
+          }
+        : { ok: true as const },
+    );
+
+it.live("a test task counts only once its agents' deny lists are confirmed", () =>
+  Effect.gen(function* () {
+    for (const account of ["claudeAgent", "codex"]) {
+      const { root } = makeRepo("shop");
+      git(root, "remote", "add", "origin", "../nowhere");
+      const { result } = yield* runNight(
+        root,
+        [task("try", { kind: "test", checks: [] })],
+        ({ review }) =>
+          review
+            ? passes
+            : { output: { status: "tested", items: [{ what: "empty cart", ok: true }] } },
+        { agent: unconfirmed(account) },
+      );
+      assert.deepStrictEqual(statuses(result), ["parked"], account);
+      assert.include(result.tasks[0]!.reason, "not checked yet");
+      // What was found stays only when it was the reviewer that could not be confirmed.
+      assert.equal(result.tasks[0]!.tests?.length, account === "codex" ? 1 : undefined);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -1542,7 +1582,7 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
         },
       },
       [
-        { name: "a", startedAt: "a", result: { task: 2, now: 1, ok: true } },
+        { name: "a", startedAt: "a", result: { task: 2, now: 1, ok: true, turn: "b" } },
         { name: "b", startedAt: "b", threadId: "builder", result: null },
         { name: "c", startedAt: "c", threadId: "reviewer", result: null },
         { name: "d", startedAt: "d", result: { outcome: "done", value: { moved: "main moved." } } },
@@ -1557,6 +1597,39 @@ it.effect("the morning report groups, orders, and guesses nothing", () =>
         ["wrong_test", "Why?"],
       ],
     );
+
+    const gate = (number: number, startedAt: string, turn?: string) => ({
+      name: `g${number}${startedAt}`,
+      startedAt,
+      result: { task: number, now: 1, ok: true, ...(turn === undefined ? {} : { turn }) },
+    });
+    const turn = (name: string, startedAt: string, threadId: string) => ({
+      name,
+      startedAt,
+      threadId,
+      result: null,
+    });
+    const running = { status: "running", endedAt: null };
+    const two = [
+      gate(1, "a", "x"),
+      gate(2, "b", "y"),
+      turn("x", "c", "one"),
+      turn("y", "d", "two"),
+    ];
+    const parallel = (yield* reportOn(running, two))!;
+    assert.equal(parallel.current?.task.number, 2);
+    assert.equal(parallel.current?.task.threadId, "two");
+    // In review, the link is still to the thread that builds it.
+    const reviewing = (yield* reportOn(running, [
+      ...two,
+      gate(2, "e", "z"),
+      turn("z", "f", "reviewer"),
+    ]))!;
+    assert.equal(reviewing.current?.task.threadId, "two");
+    // A night from before gates named their turn: no link, not a guessed one.
+    const older = (yield* reportOn(running, [gate(1, "a"), gate(2, "b"), turn("x", "c", "one")]))!;
+    assert.equal(older.current?.task.number, 2);
+    assert.equal(older.current?.task.threadId, undefined);
 
     const refused = (yield* reportOn(
       { status: "stopped", detail: "The unchanged code does not pass." },

@@ -311,32 +311,29 @@ function group(outcomes: ReadonlyArray<unknown>, planned: ReadonlyArray<unknown>
 }
 
 /**
- * The task of the step started last, and its first thread, which builds it. Steps say their task in
- * their value: the names are the workflow file's own.
+ * The task of the step started last, and its first thread, which builds it. A step's value says its
+ * task, and the step it makes room for: the names are the workflow file's own. Without that step
+ * there is no thread, since the tasks beside it have theirs too.
  */
 function currentTask(steps: ReadonlyArray<WorkflowStep>, planned: ReadonlyArray<unknown>) {
   let number: number | undefined;
   let latest = "";
-  const since = new Map<number, string>();
   for (const step of steps) {
     const of = count(stepValue(step)?.task);
-    if (of === undefined) continue;
-    const first = since.get(of);
-    if (first === undefined || step.startedAt < first) since.set(of, step.startedAt);
-    if (step.startedAt >= latest) {
-      latest = step.startedAt;
-      number = of;
-    }
+    if (of === undefined || step.startedAt < latest) continue;
+    latest = step.startedAt;
+    number = of;
   }
   if (number === undefined) return undefined;
-  const from = since.get(number)!;
-  const [build] = steps
-    .filter((step) => step.threadId !== undefined && step.startedAt >= from)
-    .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt));
+  const threads = new Map(steps.map((step) => [step.name, step.threadId]));
+  const [threadId] = steps
+    .filter((step) => count(stepValue(step)?.task) === number)
+    .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt))
+    .flatMap((step) => threads.get(string(stepValue(step)?.turn) ?? "") ?? []);
   const about = task({
     number,
     title: fields(planned[number - 1])?.title,
-    threadId: build?.threadId,
+    threadId,
   });
   return { task: about, ...(planned.length === 0 ? {} : { total: planned.length }) };
 }
